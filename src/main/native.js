@@ -14,6 +14,7 @@ const GWL_STYLE = -16;
 const GWL_EXSTYLE = -20;
 const WS_EX_TOOLWINDOW = 0x80;
 const WS_EX_NOACTIVATE = 0x08000000;
+const WS_EX_TRANSPARENT = 0x20;
 const WS_CAPTION = 0x00c00000;
 const WM_CLOSE = 0x10;
 const SWP_NOSIZE = 0x1;
@@ -621,6 +622,52 @@ N.appWindowRects = () =>
       f.GetWindowRect(w.hwnd, r);
       return r;
     });
+
+// For each display (physical rects), is the window on top there a fullscreen one (a game,
+// a video, F11)? Walks the windows front to back; the first real window that takes up a
+// good part of a display decides for that display. Maximized windows never count, nor do
+// overlays (tool windows, click-through or cloaked windows) or our own windows.
+N.fullscreenOn = (rects) => {
+  const res = rects.map(() => null);
+  if (!ok || !rects.length) return res.map(() => false);
+  let open = rects.length;
+  const own = process.pid;
+  f.EnumWindows((hwnd) => {
+    if (!open) return false;
+    try {
+      if (!f.IsWindowVisible(hwnd) || f.IsIconic(hwnd)) return true;
+      const ex = Number(f.GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+      if (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) return true;
+      if (windowPid(hwnd) === own || isCloaked(hwnd)) return true;
+      const r = {};
+      if (!f.GetWindowRect(hwnd, r)) return true;
+      const cls = className(hwnd);
+      const desktop = cls === 'Progman' || cls === 'WorkerW';
+      for (let i = 0; i < rects.length; i++) {
+        if (res[i] !== null) continue;
+        const d = rects[i];
+        const iw = Math.min(r.right, d.x + d.width) - Math.max(r.left, d.x);
+        const ih = Math.min(r.bottom, d.y + d.height) - Math.max(r.top, d.y);
+        if (!desktop && (iw <= 0 || ih <= 0 || iw * ih < d.width * d.height * 0.25)) continue;
+        open--;
+        if (desktop) {
+          res[i] = false;
+          continue;
+        }
+        const covers = r.left <= d.x && r.top <= d.y && r.right >= d.x + d.width && r.bottom >= d.y + d.height;
+        const style = Number(f.GetWindowLongPtrW(hwnd, GWL_STYLE));
+        res[i] = covers && (style & WS_CAPTION) !== WS_CAPTION && !f.IsZoomed(hwnd);
+      }
+    } catch {
+      /* skip */
+    }
+    return true;
+  }, 0);
+  return res.map(Boolean);
+};
+
+// Is any mouse button held right now?
+N.anyButtonDown = () => ok && [0x01, 0x02, 0x04].some((vk) => (f.GetAsyncKeyState(vk) & 0x8000) !== 0);
 
 // Is the primary mouse button physically held? (respects swapped buttons)
 N.primaryButtonDown = () => {

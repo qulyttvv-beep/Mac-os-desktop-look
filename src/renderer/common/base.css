@@ -58,6 +58,11 @@
   box-sizing: border-box;
 }
 
+/* an element with the hidden attribute is gone, whatever display its class sets */
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;

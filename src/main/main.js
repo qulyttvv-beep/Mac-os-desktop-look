@@ -121,7 +121,6 @@ let spotlight;
 let launchpad;
 let tray;
 const widgets = {};
-let fullscreenDisplay = null;
 let shortcut = null;
 let liveWall = null;
 let audioEvents = 0;
@@ -137,6 +136,21 @@ const sendMenubars = (channel, ...args) => {
 
 function broadcast(channel, ...args) {
   for (const w of allWindows()) w.webContents.send(channel, ...args);
+}
+
+// Small rolling log of what the shell decided (%APPDATA%\Mac Desktop\debug.log), so a
+// misbehaving Dock or menu can be traced afterwards. Capped at ~256 KB.
+let logFile = null;
+function log(...parts) {
+  const line = `${new Date().toISOString()} ${parts.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')}\n`;
+  console.warn(line.trimEnd());
+  try {
+    if (!logFile) logFile = path.join(app.getPath('userData'), 'debug.log');
+    if (fs.existsSync(logFile) && fs.statSync(logFile).size > 256 * 1024) fs.renameSync(logFile, logFile + '.1');
+    fs.appendFileSync(logFile, line);
+  } catch {
+    /* logging must never break anything */
+  }
 }
 
 function debounce(fn, ms) {
@@ -245,7 +259,7 @@ function makeWin(page, opts, query = {}) {
   // If a window's renderer ever dies, bring the page back.
   win.webContents.on('render-process-gone', (_e, d) => {
     if (d.reason === 'clean-exit') return;
-    console.warn(`[${page}] renderer gone (${d.reason}), reloading`);
+    log(`[${page}] renderer gone (${d.reason}), reloading`);
     setTimeout(() => !win.isDestroyed() && win.webContents.reload(), 800);
   });
   return win;
@@ -338,7 +352,7 @@ function syncMenubars() {
       w.hookWindowMessage(taskbarCreatedMsg, () => setTimeout(shellRestarted, 1500));
     }
     w.once('ready-to-show', () => {
-      if (fullscreenDisplay !== d.id) w.showInactive();
+      if (!fullscreenIds.has(d.id)) w.showInactive();
       applyReserve(true);
     });
     menubars.set(d.id, w);
@@ -347,7 +361,7 @@ function syncMenubars() {
 
 const taskbarCreatedMsg = native.taskbarCreatedMessage();
 const shellRestarted = debounce(() => {
-  console.warn('[shell] Explorer restarted: reserving the menu bar and dock strips again');
+  log('[shell] Explorer restarted: reserving the menu bar and dock strips again');
   for (const w of [...menubars.values(), dock]) {
     if (w && !w.isDestroyed()) {
       native.appbarForget(native.hwndOf(w));
@@ -369,7 +383,7 @@ function checkReserve() {
     if (!d || w.isDestroyed()) continue;
     if (d.workArea.y >= d.bounds.y + MENUBAR_H - 1) continue;
     reserveFixedAt = Date.now();
-    console.warn('[menubar] reserved strip missing, registering again');
+    log('[menubar] reserved strip missing, registering again');
     native.appbarForget(native.hwndOf(w));
     w._reserveKey = '';
     applyReserve(true);
@@ -713,15 +727,18 @@ function applyDockReserve() {
 // With hiding on and several displays, the dock appears on whichever display you push
 // the pointer against the bottom edge of (macOS behaviour).
 function pollDockDisplay() {
-  if (!dock || dock.isDestroyed() || !settings.get('dock.autohide') || fullscreenDisplay != null) return;
+  if (!dock || dock.isDestroyed() || !settings.get('dock.autohide')) return;
   const all = screen.getAllDisplays();
   if (all.length < 2) return;
   const p = screen.getCursorScreenPoint();
   const d = screen.getDisplayNearestPoint(p);
-  if (d.id === dockDisplay().id || p.y < d.bounds.y + d.bounds.height - 3) return;
+  // a fullscreen display calls the Dock up through pollReveal instead
+  if (d.id === dockDisplay().id || fullscreenIds.has(d.id) || p.y < d.bounds.y + d.bounds.height - 3) return;
   dockDisplayId = d.id;
+  log('[dock] moved to display', d.id);
   dock.setBounds(dockBounds());
   sendPos(dock);
+  placeDock();
   if (!glassFrame) dock.webContents.send('wallpaper');
   dock.webContents.send('dock:reveal');
 }
@@ -758,6 +775,7 @@ function createDock() {
   dock.once('ready-to-show', () => {
     dock.showInactive();
     applyDockReserve();
+    placeDock();
   });
 }
 
@@ -1453,77 +1471,141 @@ function setGlassFromImage(img, frame) {
 
 // ---------------------------------------------------------------------------
 // Pollers
+// Displays whose front window is fullscreen (a game, a video, F11). Their menu bar and the
+// Dock (while it's there) step aside, like on a Mac; every other display keeps them.
+let fullscreenIds = new Set();
+
 function pollForeground() {
   const fg = native.foreground();
-  if (!fg || fg.own) return;
-  const prev = apps.lastFg;
-  apps.lastFg = fg;
-  if (!prev || prev.hwnd !== fg.hwnd || prev.title !== fg.title) sendMenubars('foreground', foregroundInfo());
-  // A fullscreen app (game, video, F11) hides the menu bar and dock on *its* display only.
-  let fsId = null;
-  for (const d of screen.getAllDisplays()) {
-    if (native.isFullscreen(fg.hwnd, screen.dipToScreenRect(null, d.bounds))) fsId = d.id;
+  if (fg && !fg.own) {
+    const prev = apps.lastFg;
+    apps.lastFg = fg;
+    if (!prev || prev.hwnd !== fg.hwnd || prev.title !== fg.title) sendMenubars('foreground', foregroundInfo());
+    // another app came to the front (a click elsewhere, Alt+Tab…): menus and Start close
+    if (prev && prev.hwnd !== fg.hwnd) dismissMenus();
   }
-  if (fsId !== fullscreenDisplay) {
-    fullscreenDisplay = fsId;
-    for (const [id, w] of menubars) {
-      if (w.isDestroyed()) continue;
-      if (id === fsId) w.hide();
-      else {
-        placeMenubar(w, displayById(id));
-        w.showInactive();
-      }
+  const ds = screen.getAllDisplays();
+  const flags = native.fullscreenOn(ds.map((d) => screen.dipToScreenRect(null, d.bounds)));
+  const ids = new Set(ds.filter((_d, i) => flags[i]).map((d) => d.id));
+  if (ids.size === fullscreenIds.size && [...ids].every((id) => fullscreenIds.has(id))) return;
+  fullscreenIds = ids;
+  log('[fullscreen] displays', [...ids], 'foreground', fg && fg.base);
+  revealed.clear();
+  for (const [id, w] of menubars) {
+    if (w.isDestroyed()) continue;
+    if (ids.has(id)) w.hide();
+    else if (!w.isVisible()) {
+      placeMenubar(w, displayById(id));
+      w.showInactive();
     }
-    if (dock && !dock.isDestroyed()) {
-      if (dockDisplay().id === fsId) dock.hide();
-      else {
-        dock.setBounds(dockBounds());
-        dock.showInactive();
-      }
+  }
+  placeDock();
+  if (popupAnchor && popupAnchor.display && ids.has(popupAnchor.display.id)) hidePopup();
+  if (liveWall) liveWall.setFullscreen(ids.size > 0);
+}
+
+// The Dock window is hidden only while its display shows something fullscreen (unless the
+// pointer called it up there).
+function placeDock() {
+  if (!dock || dock.isDestroyed()) return;
+  const id = dockDisplay().id;
+  if (fullscreenIds.has(id) && !revealed.has('dock:' + id)) {
+    if (dock.isVisible()) {
+      log('[dock] hidden: display', id, 'is fullscreen');
+      dock.hide();
     }
-    if (fsId != null) hidePopup();
-    if (liveWall) liveWall.setFullscreen(fsId != null);
-    barRevealed = false;
+  } else if (!dock.isVisible()) {
+    log('[dock] shown on display', id);
+    dock.setBounds(dockBounds());
+    dock.showInactive();
   }
 }
 
-// Over a fullscreen app the menu bar is hidden, like on a Mac — and like on a Mac it
-// slides in when the pointer rests against the top edge, and leaves again after.
-let barRevealed = false;
+// Over a fullscreen app the menu bar and the Dock are hidden — and like on a Mac they slide
+// in when the pointer rests against the top / bottom edge, and leave again after. Never
+// while a button is held (dragging, a game's edge-scrolling) or in games that hide the pointer.
+const revealed = new Map(); // 'bar:<display id>' | 'dock:<display id>' -> { away }
+let edgeKey = null;
 let edgeSince = 0;
-let awaySince = 0;
-function pollBarReveal() {
-  if (fullscreenDisplay == null) return;
-  const w = menubars.get(fullscreenDisplay);
-  const d = displayById(fullscreenDisplay);
-  if (!w || w.isDestroyed() || !d) return;
+const inRect = (p, r) => p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height;
+
+function pollReveal() {
+  if (!fullscreenIds.size) return;
   const p = screen.getCursorScreenPoint();
-  const onDisplay = p.x >= d.bounds.x && p.x < d.bounds.x + d.bounds.width && p.y >= d.bounds.y && p.y < d.bounds.y + d.bounds.height;
+  const d = screen.getDisplayNearestPoint(p);
   const now = Date.now();
-  if (!barRevealed) {
-    // Only for a pointer that rests on the very top edge: never while a button is held
-    // (dragging, a game's edge-scrolling) and never in games that hide the pointer.
-    if (onDisplay && p.y <= d.bounds.y + 1 && !native.primaryButtonDown() && native.cursorVisible()) {
-      if (!edgeSince) edgeSince = now;
-      if (now - edgeSince > 450) {
-        barRevealed = true;
-        awaySince = 0;
+  let key = null;
+  if (fullscreenIds.has(d.id) && inRect(p, d.bounds)) {
+    if (p.y <= d.bounds.y + 1 && menubars.has(d.id)) key = 'bar:' + d.id;
+    else if (p.y >= d.bounds.y + d.bounds.height - 2 && dock && !dock.isDestroyed()) key = 'dock:' + d.id;
+  }
+  if (key && !revealed.has(key) && !native.anyButtonDown() && native.cursorVisible()) {
+    if (edgeKey !== key) {
+      edgeKey = key;
+      edgeSince = now;
+    } else if (now - edgeSince > 450) {
+      revealed.set(key, { away: 0 });
+      log('[reveal]', key);
+      if (key.startsWith('bar:')) {
+        const w = menubars.get(d.id);
         placeMenubar(w, d);
         w.showInactive();
         w.moveTop();
+      } else {
+        dockDisplayId = d.id;
+        dock.setBounds(dockBounds());
+        sendPos(dock);
+        dock.showInactive();
+        dock.moveTop();
+        dock.webContents.send('dock:reveal');
       }
-    } else edgeSince = 0;
-    return;
+    }
+  } else if (!key) edgeKey = null;
+
+  // take back what was called up once the pointer has been away from it for a moment
+  for (const [k, st] of revealed) {
+    const isBar = k.startsWith('bar:');
+    const dd = displayById(Number(k.split(':')[1]));
+    if (!dd) {
+      revealed.delete(k);
+      continue;
+    }
+    const near = inRect(p, dd.bounds) && (isBar ? p.y < dd.bounds.y + MENUBAR_H + 30 : p.y > dd.bounds.y + dd.bounds.height - dockHeight() - 10);
+    const busy = isBar ? !!(popupKind && popup && popup.isVisible()) : dockInteractive;
+    if (near || busy) st.away = 0;
+    else if (!st.away) st.away = now;
+    else if (now - st.away > 700) {
+      revealed.delete(k);
+      if (!fullscreenIds.has(dd.id)) continue;
+      if (isBar) {
+        const w = menubars.get(dd.id);
+        if (w && !w.isDestroyed()) w.hide();
+      } else placeDock();
+    }
   }
-  const near = onDisplay && p.y < d.bounds.y + MENUBAR_H + 30;
-  const menuOpen = popupKind && popup && popup.isVisible();
-  if (near || menuOpen) awaySince = 0;
-  else if (!awaySince) awaySince = now;
-  else if (now - awaySince > 600) {
-    barRevealed = false;
-    edgeSince = 0;
-    w.hide();
-  }
+}
+
+// Menus, Start and Spotlight close when you click anywhere else — even when Windows never
+// gave them the keyboard focus (then there's no blur to close them).
+let buttonsWereDown = false;
+function pollDismiss() {
+  const down = native.anyButtonDown();
+  const pressed = down && !buttonsWereDown;
+  buttonsWereDown = down;
+  if (!pressed) return;
+  const p = screen.getCursorScreenPoint();
+  const outside = (w) => w && !w.isDestroyed() && w.isVisible() && !w._menuOpen && !inRect(p, w.getBounds());
+  // clicks on the menu bar are its own business (it opens / switches / closes menus)
+  const onBar = [...menubars.values()].some((w) => !w.isDestroyed() && w.isVisible() && inRect(p, w.getBounds()));
+  if (outside(popup) && !onBar && Date.now() - popupShownAt > 150) hidePopup();
+  if (outside(startWin) && Date.now() - startShownAt > 150) hideStart();
+  if (outside(spotlight) && !onBar) spotlight.hide();
+}
+
+function dismissMenus() {
+  if (popup && !popup._menuOpen && Date.now() - popupShownAt > 300) hidePopup();
+  if (startWin && !startWin._menuOpen && Date.now() - startShownAt > 300) hideStart();
+  if (spotlight && !spotlight.isDestroyed() && spotlight.isVisible()) spotlight.hide();
 }
 
 let lastTrash = null;
@@ -1820,7 +1902,8 @@ async function start() {
   apps = new Apps(settings);
 
   app.setAppUserModelId('MacDesktop.Shell');
-  app.on('child-process-gone', (_e, d) => console.warn('[process gone]', d.type, d.reason, d.exitCode, d.name || ''));
+  app.on('child-process-gone', (_e, d) => log('[process gone]', d.type, d.reason, d.exitCode, d.name || ''));
+  log('[start] Mac Desktop', app.getVersion(), 'displays', screen.getAllDisplays().map((d) => d.bounds));
   buildWallpaper();
   registerIpc();
   helper.onEvent = (ev, msg) => {
@@ -1830,6 +1913,7 @@ async function start() {
       liveWall.send('wall:levels', msg);
     }
   };
+  helper.log = log;
   helper.start();
   applyWinKey();
 
@@ -1918,7 +2002,8 @@ async function start() {
   setInterval(pollDockDisplay, 50);
   setInterval(pollDockPointer, 25);
   setInterval(keepBelowMenubar, 800);
-  setInterval(pollBarReveal, 60);
+  setInterval(pollReveal, 60);
+  setInterval(pollDismiss, 30);
   setInterval(() => apps.pollRunning(), 1000);
   setInterval(pollSlow, 3000);
   setInterval(() => apps.refreshIndex(), 10 * 60 * 1000);

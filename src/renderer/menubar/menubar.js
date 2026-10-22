@@ -17,11 +17,38 @@ wifiEl.innerHTML = Icons.glyph('wifi');
 const MENUS_FINDER = ['File', 'Edit', 'View', 'Go', 'Window', 'Help'];
 const MENUS_APP = ['File', 'Edit', 'View', 'Window', 'Help'];
 
+// Rebuilt only when the app (or Finder-ness) changes — not on every window-title change,
+// which some apps do constantly and which made the menus flicker under the pointer.
+let shownMenus = '';
 function renderMenus() {
-  appEl.textContent = fg.name;
+  if (appEl.textContent !== fg.name) appEl.textContent = fg.name;
   const list = fg.finder ? MENUS_FINDER : MENUS_APP;
-  menusEl.innerHTML = list.map((m) => `<div class="item" data-kind="menu:${m}">${m}</div>`).join('');
+  const key = list.join('|');
+  if (key !== shownMenus) {
+    shownMenus = key;
+    menusEl.innerHTML = list.map((m) => `<div class="item" data-kind="menu:${m}">${m}</div>`).join('');
+  }
   markActive();
+}
+
+// The whole height of the bar is clickable — including the very top edge, where the
+// pointer ends up when you throw it upwards (the items themselves are only 22px tall).
+function itemAt(e) {
+  const direct = e.target.closest && e.target.closest('.item');
+  if (direct) return direct;
+  let best = null;
+  let bestD = 8; // also forgive a few pixels between items
+  for (const el of bar.querySelectorAll('.item')) {
+    if (el.hidden) continue;
+    const r = el.getBoundingClientRect();
+    if (!r.width) continue;
+    const d = e.clientX < r.left ? r.left - e.clientX : e.clientX > r.right ? e.clientX - r.right : 0;
+    if (d < bestD) {
+      bestD = d;
+      best = el;
+    }
+  }
+  return best;
 }
 
 // Tell the main process where each menu sits, for hover-switching while a menu is open.
@@ -46,7 +73,7 @@ function anchorFor(el) {
 
 bar.addEventListener('mousedown', (e) => {
   if (e.button !== 0) return;
-  const it = e.target.closest('.item');
+  const it = itemAt(e);
   if (!it) return;
   if (it.dataset.act === 'spotlight') {
     api.invoke('act', { type: 'open', what: 'spotlight' });
@@ -56,15 +83,18 @@ bar.addEventListener('mousedown', (e) => {
   api.send('menu:toggle', { kind: it.dataset.kind, ...anchorFor(it) });
 });
 
-bar.addEventListener('mouseover', (e) => {
+bar.addEventListener('mousemove', (e) => {
   if (!openKind) return;
-  const it = e.target.closest('.item[data-kind]');
-  if (!it || it.dataset.kind === openKind) return;
+  const it = itemAt(e);
+  if (!it || !it.dataset.kind || it.dataset.kind === openKind || it.dataset.kind === hoverSent) return;
+  hoverSent = it.dataset.kind;
   api.send('menu:hover', { kind: it.dataset.kind, ...anchorFor(it) });
 });
 
+let hoverSent = null;
 api.on('popup:state', (k) => {
   openKind = k;
+  hoverSent = null;
   markActive();
 });
 

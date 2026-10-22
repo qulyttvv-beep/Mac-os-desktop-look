@@ -13,6 +13,7 @@ class Helper {
     this.onEvent = null; // unsolicited events from the helper (e.g. 'winkey')
     this.sticky = new Map(); // switches (keyboard hook, audio loopback) replayed after a restart
     this.restarts = 0;
+    this.log = (...a) => console.warn(...a); // replaced by the app's debug log
   }
 
   start() {
@@ -49,7 +50,7 @@ class Helper {
         if (msg.ok) p.resolve(msg.data);
         else p.reject(new Error(msg.error || 'helper error'));
       });
-      this.proc.stderr.on('data', (d) => console.warn('[helper]', String(d).trim()));
+      this.proc.stderr.on('data', (d) => this.log('[helper]', String(d).trim()));
       this.proc.on('exit', (code) => {
         resolve(false);
         for (const p of this.pending.values()) p.reject(new Error('helper exited'));
@@ -57,7 +58,7 @@ class Helper {
         this.proc = null;
         this.ready = null;
         if (this.stopped) return;
-        console.warn('[helper] exited with', code);
+        this.log('[helper] exited with', code);
         // the Windows key and music reactivity live in the helper: bring it back
         if (this.restarts++ < 5) setTimeout(() => !this.stopped && this.start(), 2000 * this.restarts);
       });
