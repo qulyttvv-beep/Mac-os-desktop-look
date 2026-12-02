@@ -23,7 +23,8 @@ const SEP_W = 13;
 const BOTTOM_PAD = 7;
 
 let state = { apps: [], trashFull: false };
-let S = 52;
+let S0 = 52; // icon size from the settings
+let S = 52; // icon size in use: smaller when that many icons wouldn't fit the display
 let M = 1.75;
 let autohide = true;
 let shown = true;
@@ -105,8 +106,30 @@ function render() {
     if (itemsEl.children[i] !== el) itemsEl.insertBefore(el, itemsEl.children[i] || null);
   });
   order = next;
+  fitSize();
   relayout();
 }
+
+// Like on a Mac, a Dock with more icons than fit across the display shrinks its icons
+// instead of running off both edges.
+const EDGE = 12;
+function fitSize() {
+  let n = 0;
+  let seps = 0;
+  for (const el of order) el.classList.contains('sep') ? seps++ : n++;
+  let s = S0;
+  if (n) {
+    const avail = window.innerWidth - EDGE * 2 - PADX * 2 - seps * SEP_W - (n + seps - 1) * GAP;
+    s = Math.max(24, Math.min(S0, Math.floor(avail / n)));
+  }
+  if (s === S) return;
+  S = s;
+  document.documentElement.style.setProperty('--S', S + 'px');
+}
+window.addEventListener('resize', () => {
+  fitSize();
+  relayout();
+});
 
 // ------------------------------------------------------------ magnification
 function relayout() {
@@ -121,8 +144,8 @@ function relayout() {
   const left0 = (window.innerWidth - totalBase) / 2 + PADX;
   const m = (M - 1) * amp;
   maxSize = S;
-  order.forEach((el, i) => {
-    if (el.classList.contains('sep')) return;
+  const sizes = order.map((el, i) => {
+    if (el.classList.contains('sep')) return SEP_W;
     let scale = 1;
     if (m > 0 && mouseX != null) {
       const d = Math.abs(mouseX - (left0 + centers[i])) / (S * 3.1);
@@ -135,9 +158,41 @@ function relayout() {
       el.style.width = px;
       el.style.height = px;
     }
+    return sz;
   });
+  anchor(sizes, centers, left0, totalBase);
   placeTip();
 }
+
+// The row grows around its centre, so near the ends the magnified icon used to slide out
+// from under the pointer (by ~20 px at the first icon). Shift the Dock so the spot under
+// the pointer stays put while the icons around it grow — the way the Mac's Dock leans
+// towards the side you're on.
+let shiftX = 0;
+function anchor(sizes, centers, left0, totalBase) {
+  let shift = 0;
+  if (amp > 0 && mouseX != null && sizes.length) {
+    const u = mouseX - left0; // pointer in the unmagnified row
+    let k = 0;
+    while (k < sizes.length - 1 && u > centers[k] + baseW(k) / 2 + GAP / 2) k++;
+    const f = Math.max(0, Math.min(1, (u - (centers[k] - baseW(k) / 2)) / baseW(k)));
+    let before = 0;
+    let total = 0;
+    sizes.forEach((w, i) => {
+      if (i < k) before += w + GAP;
+      total += w + (i ? GAP : 0);
+    });
+    const under = before + f * sizes[k]; // same spot in the magnified row
+    const grow = total + PADX * 2 - totalBase;
+    shift = u - under + grow / 2;
+    shift = Math.max(-grow / 2, Math.min(grow / 2, shift));
+  }
+  if (Math.abs(shift - shiftX) < 0.05) return;
+  shiftX = shift;
+  dockEl.style.transform = shift ? `translateX(${shift.toFixed(2)}px)` : '';
+  LiquidGlass.updateAll();
+}
+const baseW = (i) => (order[i] && order[i].classList.contains('sep') ? SEP_W : S);
 
 let raf = 0;
 function kick() {
@@ -246,6 +301,17 @@ api.on('dock:pointer', (p) => {
   if (!interactive) pointer(p.x, p.y, document.elementFromPoint(p.x, p.y));
 });
 
+// The main process made the Dock click-through again: the pointer left without this page
+// seeing a mouseleave (the window was hidden for a fullscreen app, or the page reloaded).
+api.on('dock:reset', () => {
+  interactive = false;
+  inside = false;
+  if (!menuOpen) scheduleHide();
+  hideTip();
+  LiquidGlass.highlight(lgDock, null);
+  kick();
+});
+
 document.addEventListener('mouseleave', () => {
   if (dragging) return;
   inside = false;
@@ -328,10 +394,11 @@ itemsEl.addEventListener('dragend', () => {
 
 // ------------------------------------------------------------ data
 function applySettings(s) {
-  S = s.dock.size;
+  S0 = s.dock.size;
+  S = 0;
   M = s.dock.magnify ? s.dock.magnifyScale : 1;
   autohide = s.dock.autohide;
-  document.documentElement.style.setProperty('--S', S + 'px');
+  fitSize();
   LiquidGlass.setEnabled(!!(s.appearance && s.appearance.liquidGlass));
   if (!autohide) show();
   else if (!inside) scheduleHide(800);

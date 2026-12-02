@@ -44,6 +44,10 @@
   max-height: 520px;
   overflow-y: auto;
 }
+#results.more {
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 30px), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 30px), transparent);
+}
 #results:empty {
   display: none;
 }

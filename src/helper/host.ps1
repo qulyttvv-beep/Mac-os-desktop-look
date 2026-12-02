@@ -1,16 +1,14 @@
 # Long-running helper for Mac Desktop. Reads one JSON request per line on stdin,
 # writes one JSON response per line on stdout. Handles COM-heavy work that is
-# awkward from Node: audio volume, jumbo icon extraction, Start-menu app list.
+# awkward from Node: audio, media, radios, theme, monitors, the Windows key and the music
+# levels. Batch work (app list, icons) lives in bulk.ps1 so it never holds these up.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
-Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+Add-Type -TypeDefinition @'
 using System;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
 [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -48,81 +46,6 @@ public static class MdAudio {
   public static void SetVolume(float v) { Marshal.ThrowExceptionForHR(Vol().SetMasterVolumeLevelScalar(v, System.Guid.Empty)); }
   public static bool GetMute() { bool m; Marshal.ThrowExceptionForHR(Vol().GetMute(out m)); return m; }
   public static void SetMute(bool m) { Marshal.ThrowExceptionForHR(Vol().SetMute(m, System.Guid.Empty)); }
-}
-
-public static class MdIcons {
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  struct SHFILEINFO {
-    public IntPtr hIcon; public int iIcon; public uint dwAttributes;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szDisplayName;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
-  }
-  [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-  static extern IntPtr SHGetFileInfo(IntPtr pidl, uint attr, ref SHFILEINFO psfi, uint cb, uint flags);
-  [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-  static extern int SHParseDisplayName(string name, IntPtr bc, out IntPtr pidl, uint sfgaoIn, out uint sfgaoOut);
-  [DllImport("shell32.dll", EntryPoint = "#727")]
-  static extern int SHGetImageList(int iImageList, ref Guid riid, out IntPtr ppv);
-  [DllImport("comctl32.dll")]
-  static extern IntPtr ImageList_GetIcon(IntPtr himl, int i, int flags);
-  [DllImport("user32.dll")]
-  static extern bool DestroyIcon(IntPtr h);
-  [DllImport("ole32.dll")]
-  static extern void CoTaskMemFree(IntPtr p);
-
-  public static bool Save(string name, string outPath) {
-    IntPtr pidl; uint o;
-    if (SHParseDisplayName(name, IntPtr.Zero, out pidl, 0, out o) != 0 || pidl == IntPtr.Zero) return false;
-    var info = new SHFILEINFO();
-    try {
-      // SHGFI_SYSICONINDEX | SHGFI_PIDL
-      if (SHGetFileInfo(pidl, 0, ref info, (uint)Marshal.SizeOf(info), 0x4000 | 0x8) == IntPtr.Zero) return false;
-    } finally { CoTaskMemFree(pidl); }
-    Guid iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
-    IntPtr himl;
-    if (SHGetImageList(4 /* SHIL_JUMBO */, ref iid, out himl) != 0) return false;
-    IntPtr hIcon = ImageList_GetIcon(himl, info.iIcon, 1 /* ILD_TRANSPARENT */);
-    if (hIcon == IntPtr.Zero) return false;
-    try {
-      using (var ico = Icon.FromHandle(hIcon))
-      using (var bmp = ico.ToBitmap()) {
-        Bitmap final = Trim(bmp);
-        final.Save(outPath, ImageFormat.Png);
-        if (!object.ReferenceEquals(final, bmp)) final.Dispose();
-      }
-    } finally { DestroyIcon(hIcon); }
-    return true;
-  }
-
-  // Apps without a 256px icon come back as a small icon in a big empty canvas: crop + upscale.
-  static Bitmap Trim(Bitmap b) {
-    int minX = b.Width, minY = b.Height, maxX = -1, maxY = -1;
-    var data = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-    int stride = data.Stride;
-    byte[] px = new byte[stride * b.Height];
-    Marshal.Copy(data.Scan0, px, 0, px.Length);
-    b.UnlockBits(data);
-    for (int y = 0; y < b.Height; y++)
-      for (int x = 0; x < b.Width; x++)
-        if (px[y * stride + x * 4 + 3] > 8) {
-          if (x < minX) minX = x; if (x > maxX) maxX = x;
-          if (y < minY) minY = y; if (y > maxY) maxY = y;
-        }
-    if (maxX < 0) return b;
-    int w = maxX - minX + 1, h = maxY - minY + 1;
-    if (w > b.Width * 0.6 || h > b.Height * 0.6) return b;
-    int side = Math.Max(w, h);
-    var outB = new Bitmap(256, 256, PixelFormat.Format32bppArgb);
-    using (var g = Graphics.FromImage(outB)) {
-      g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-      g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-      g.SmoothingMode = SmoothingMode.HighQuality;
-      float scale = 232f / side;
-      float dw = w * scale, dh = h * scale;
-      g.DrawImage(b, new RectangleF((256 - dw) / 2, (256 - dh) / 2, dw, dh), new RectangleF(minX, minY, w, h), GraphicsUnit.Pixel);
-    }
-    return outB;
-  }
 }
 '@
 
@@ -478,44 +401,6 @@ function Write-Response($obj) {
   [Console]::Out.Flush()
 }
 
-function Get-AppList {
-  $shell = New-Object -ComObject WScript.Shell
-  $roots = @(
-    (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'),
-    (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs')
-  )
-  $byName = @{}
-  foreach ($root in $roots) {
-    if (-not (Test-Path -LiteralPath $root)) { continue }
-    Get-ChildItem -LiteralPath $root -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {
-      try {
-        $target = $shell.CreateShortcut($_.FullName).TargetPath
-        if (-not $byName.ContainsKey($_.BaseName)) { $byName[$_.BaseName] = @{ lnk = $_.FullName; target = $target } }
-      } catch { }
-    }
-  }
-  $list = New-Object System.Collections.ArrayList
-  foreach ($a in (Get-StartApps)) {
-    $m = $byName[$a.Name]
-    $null = $list.Add([ordered]@{
-      name   = $a.Name
-      appId  = $a.AppID
-      lnk    = if ($m) { $m.lnk } else { $null }
-      target = if ($m) { $m.target } else { $null }
-    })
-  }
-  return , $list.ToArray()
-}
-
-function Get-Description($path) {
-  try {
-    $v = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($path)
-    if ($v.FileDescription -and $v.FileDescription.Trim()) { return $v.FileDescription.Trim() }
-    if ($v.ProductName -and $v.ProductName.Trim()) { return $v.ProductName.Trim() }
-  } catch { }
-  return $null
-}
-
 # Windows key -> our Start menu. A low-level keyboard hook on its own thread (with its own
 # message loop), so it never waits on anything else this helper does. A lone press of
 # Win is swallowed on release and replayed as Win+<unassigned key> (vk E8), which keeps
@@ -806,21 +691,6 @@ while ($true) {
       'volume.get' { $data = @{ level = [MdAudio]::GetVolume(); muted = [MdAudio]::GetMute() } }
       'volume.set' { [MdAudio]::SetVolume([float]$a.level); $data = $true }
       'mute.set' { [MdAudio]::SetMute([bool]$a.muted); $data = $true }
-      'icons' {
-        $done = New-Object System.Collections.ArrayList
-        foreach ($it in $a.items) {
-          $okIcon = $false
-          try { $okIcon = [MdIcons]::Save([string]$it.src, [string]$it.out) } catch { }
-          $null = $done.Add(@{ src = $it.src; ok = $okIcon })
-        }
-        $data = $done.ToArray()
-      }
-      'apps' { $data = Get-AppList }
-      'describe' {
-        $res = @{}
-        foreach ($p in $a.paths) { $res[[string]$p] = Get-Description $p }
-        $data = $res
-      }
       'brightness.get' {
         $b = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1
         $data = [int]$b.CurrentBrightness

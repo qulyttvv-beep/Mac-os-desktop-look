@@ -116,13 +116,18 @@ function formatClock(d) {
   return parts.join(' ');
 }
 
+// Checked every second rather than timed to the next minute: a long timer comes back late
+// after the PC wakes from sleep, and the clock then showed the wrong time for a while.
 let tickTimer = null;
 function tick() {
-  clearTimeout(tickTimer);
-  clockEl.textContent = formatClock(new Date());
-  const now = Date.now();
-  const s = settings && settings.menubar && settings.menubar.seconds;
-  tickTimer = setTimeout(tick, s ? 1000 - (now % 1000) + 5 : 60000 - (now % 60000) + 5);
+  const t = formatClock(new Date());
+  if (clockEl.textContent !== t) clockEl.textContent = t;
+  if (tickTimer) return;
+  // start on a second boundary so a clock with seconds ticks on time
+  tickTimer = setTimeout(() => {
+    tickTimer = setInterval(tick, 1000);
+    tick();
+  }, 1005 - (Date.now() % 1000));
 }
 
 // ---- battery ----

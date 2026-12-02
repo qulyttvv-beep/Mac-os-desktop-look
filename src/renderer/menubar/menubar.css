@@ -57,6 +57,10 @@
   height: 15px;
 }
 .item.app {
+  /* a block, not flex: an ellipsis needs it, and a long name then ends in "…" with its
+     padding intact instead of running into "File" */
+  display: block;
+  line-height: 22px;
   font-weight: 700;
   max-width: 260px;
   overflow: hidden;

@@ -68,7 +68,10 @@ function markKb() {
   pagesEl.querySelectorAll('.app').forEach((el) => el.classList.toggle('kb', !!query && +el.dataset.i === kbIndex));
 }
 
+let closeT = null;
 function open() {
+  // a close still running must not hide the Launchpad that is opening now
+  clearTimeout(closeT);
   closing = false;
   q.value = '';
   page = 0;
@@ -83,7 +86,7 @@ function close() {
   if (closing) return;
   closing = true;
   document.body.classList.remove('open');
-  setTimeout(() => api.send('launchpad:hidden'), 220);
+  closeT = setTimeout(() => api.send('launchpad:hidden'), 220);
 }
 
 function launch(id) {

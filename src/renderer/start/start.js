@@ -380,6 +380,8 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === 'Enter') {
     e.preventDefault();
     const els = kbItems();
+    // with nothing picked, Enter opens the top search result, but never a random pinned app
+    if (kb < 0 && !q.value.trim()) return;
     activate(els[Math.max(0, kb)]);
   } else if (arrows[e.key]) {
     // in the search box, left/right still move the caret

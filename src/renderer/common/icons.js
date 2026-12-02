@@ -40,6 +40,20 @@
     </svg>`;
   }
 
+  // gradients for letter tiles, in the system colours macOS uses
+  const GENERIC_COLORS = [
+    ['#6ac4ff', '#0a7aff'],
+    ['#8d8bff', '#5856d6'],
+    ['#d58cff', '#a64fd8'],
+    ['#ff7aa0', '#ff2d55'],
+    ['#ff8a7a', '#f2382d'],
+    ['#ffbe55', '#ff9500'],
+    ['#6be38a', '#26b14c'],
+    ['#5fd8d2', '#1fa6bb'],
+    ['#b3b3bb', '#62626d'],
+    ['#cfae88', '#9b7a55'],
+  ];
+
   const ICONS = {
     finder: () =>
       tile('#7fd3ff', '#1b74f0', () => `
@@ -151,8 +165,16 @@
       </svg>`;
     },
 
-    generic: (name) =>
-      tile('#a1a1aa', '#5b5b66', () => `<text x="50" y="64" font-size="40" font-weight="600" font-family="Segoe UI, sans-serif" text-anchor="middle" fill="#fff">${(name || '?').trim().charAt(0).toUpperCase()}</text>`),
+    // shown until an app's real icon is extracted (or if it can't be): a colour picked from
+    // the name, so Calculator, Camera, Claude and Clock aren't four identical gray "C" tiles
+    generic: (name) => {
+      const n = (name || '?').trim();
+      let hash = 0;
+      for (const ch of n.toLowerCase()) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+      const [top, bottom] = GENERIC_COLORS[hash % GENERIC_COLORS.length];
+      const letter = (n.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
+      return tile(top, bottom, () => `<text x="50" y="64" font-size="40" font-weight="600" font-family="Segoe UI, sans-serif" text-anchor="middle" fill="#fff">${letter}</text>`);
+    },
   };
 
   // 16px line glyphs for the menu bar & control center (currentColor).

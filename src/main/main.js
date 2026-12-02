@@ -93,8 +93,9 @@ if (!gotLock) {
 
 const { Settings } = require('./settings');
 const native = require('./native');
-const helper = require('./helper');
-const { Apps, defaultPinned } = require('./apps');
+const helpers = require('./helper');
+const helper = helpers.live;
+const { Apps, defaultPinned, setLog: setAppsLog } = require('./apps');
 const system = require('./system');
 const { LiveWallpaper } = require('./wallpaper');
 
@@ -139,19 +140,45 @@ function broadcast(channel, ...args) {
 }
 
 // Small rolling log of what the shell decided (%APPDATA%\Mac Desktop\debug.log), so a
-// misbehaving Dock or menu can be traced afterwards. Capped at ~256 KB.
+// misbehaving Dock or menu can be traced afterwards. Capped at ~256 KB. Lines are written
+// in the background (a burst of log lines never stalls the Dock or the menus).
 let logFile = null;
+let logBuf = '';
+let logTimer = null;
+function flushLog() {
+  logTimer = null;
+  const text = logBuf;
+  logBuf = '';
+  if (!text) return;
+  try {
+    if (!logFile) logFile = path.join(app.getPath('userData'), 'debug.log');
+  } catch {
+    return;
+  }
+  fs.stat(logFile, (_err, st) => {
+    const write = () => fs.appendFile(logFile, text, () => {});
+    if (st && st.size > 256 * 1024) fs.rename(logFile, logFile + '.1', write);
+    else write();
+  });
+}
 function log(...parts) {
   const line = `${new Date().toISOString()} ${parts.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')}\n`;
   console.warn(line.trimEnd());
-  try {
-    if (!logFile) logFile = path.join(app.getPath('userData'), 'debug.log');
-    if (fs.existsSync(logFile) && fs.statSync(logFile).size > 256 * 1024) fs.renameSync(logFile, logFile + '.1');
-    fs.appendFileSync(logFile, line);
-  } catch {
-    /* logging must never break anything */
-  }
+  logBuf += line;
+  if (!logTimer) logTimer = setTimeout(flushLog, 400);
 }
+
+// The same error over and over (a page that throws on every frame) is written 3 times, not
+// thousands: enough to see it, without pushing everything else out of the capped log.
+const logSeen = new Map();
+function logOnce(key, ...rest) {
+  const n = (logSeen.get(key) || 0) + 1;
+  if (logSeen.size > 500) logSeen.clear();
+  logSeen.set(key, n);
+  if (n <= 3) log(key, ...rest);
+}
+process.on('uncaughtException', (e) => logOnce(`[main] uncaught ${(e && e.stack) || e}`));
+process.on('unhandledRejection', (e) => logOnce(`[main] unhandled rejection ${(e && e.stack) || e}`));
 
 function debounce(fn, ms) {
   let t;
@@ -253,7 +280,7 @@ function makeWin(page, opts, query = {}) {
   win.on('move', () => sendPos(win));
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('console-message', (e) => {
-    if (e.level === 'error') console.warn(`[${page}]`, e.message, e.sourceId ? `(${path.basename(e.sourceId)}:${e.lineNumber})` : '');
+    if (e.level === 'error') logOnce(`[${page}] ${e.message}`, e.sourceId ? `(${path.basename(e.sourceId)}:${e.lineNumber})` : '');
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   // If a window's renderer ever dies, bring the page back.
@@ -451,14 +478,21 @@ function openPopup(kind, anchor) {
 // the popup holds focus.
 const menuRects = new Map(); // display id -> menu item rects
 let hoverTimer = null;
+let hoverSince = 0;
 function startHoverTracking() {
+  hoverSince = Date.now();
   if (hoverTimer) return;
   hoverTimer = setInterval(() => {
-    if (!popupKind || !popup.isVisible() || popupAnchor.center) {
+    // The popup is only shown once its content has been built and measured, which takes
+    // longer than one tick: wait for it instead of giving up (that turned menu switching
+    // off for a menu opened from scratch).
+    const pending = !popup.isVisible() && Date.now() - hoverSince < 1000;
+    if (!popupKind || popupAnchor.center || (!popup.isVisible() && !pending)) {
       clearInterval(hoverTimer);
       hoverTimer = null;
       return;
     }
+    if (pending) return;
     const d = popupAnchor.display || disp();
     const p = screen.getCursorScreenPoint();
     if (p.y < d.bounds.y || p.y >= d.bounds.y + MENUBAR_H || p.x < d.bounds.x || p.x >= d.bounds.x + d.bounds.width) return;
@@ -747,11 +781,35 @@ function pollDockDisplay() {
 // whenever it's over (or just left) the dock window: hover, magnification, edge reveal.
 let dockInteractive = false;
 let dockPtr = null;
+// Makes the Dock click-through again. Used when the page can't have said so itself: it was
+// reloaded, hidden for a fullscreen app while the pointer was on it, or never saw the pointer
+// leave. Until then its whole bottom strip would swallow clicks meant for the apps under it.
+let dockOutSince = 0;
+function resetDockInput() {
+  dockOutSince = 0;
+  dockPtr = null;
+  if (!dock || dock.isDestroyed()) return;
+  dock.setIgnoreMouseEvents(true);
+  if (dockInteractive) dock.webContents.send('dock:reset');
+  dockInteractive = false;
+}
+
 function pollDockPointer() {
-  if (!dock || dock.isDestroyed() || dockInteractive || !dock.isVisible()) return;
+  if (!dock || dock.isDestroyed() || !dock.isVisible()) return;
   const p = screen.getCursorScreenPoint();
   const b = dock.getBounds();
   const inside = p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
+  if (dockInteractive) {
+    // the page normally turns this off on mouseleave; if the pointer has been outside the
+    // window for a moment (no button held: dragging an icon out is allowed), do it here
+    if (inside || native.anyButtonDown()) dockOutSince = 0;
+    else if (!dockOutSince) dockOutSince = Date.now();
+    else if (Date.now() - dockOutSince > 300) {
+      log('[dock] input stuck on, made click-through again');
+      resetDockInput();
+    }
+    return;
+  }
   if (!inside && !dockPtr) return;
   const x = p.x - b.x;
   const y = inside ? p.y - b.y : -1000;
@@ -772,6 +830,9 @@ function createDock() {
   // feeds the dock the pointer position instead.
   dock.setIgnoreMouseEvents(true);
   dockInteractive = false;
+  // a reloaded page starts out thinking it is click-through
+  dock.webContents.on('did-finish-load', () => resetDockInput());
+  dock.on('hide', () => resetDockInput());
   dock.once('ready-to-show', () => {
     dock.showInactive();
     applyDockReserve();
@@ -786,10 +847,10 @@ const sendDock = debounce(() => {
 function dockMenu(id) {
   const tpl = [];
   if (id === 'trash') {
-    const full = native.recycleBin().items > 0;
+    apps.refreshTrash();
     tpl.push({ label: 'Open', click: () => apps.launch({ type: 'explorer', args: ['shell:RecycleBinFolder'] }) });
     tpl.push({ type: 'separator' });
-    tpl.push({ label: 'Empty Trash', enabled: full, click: () => (native.emptyRecycleBin(), setTimeout(sendDock, 600)) });
+    tpl.push({ label: 'Empty Trash', enabled: apps.trashFull, click: emptyTrash });
   } else if (id === 'downloads') {
     tpl.push({ label: 'Open "Downloads"', click: () => shell.openPath(app.getPath('downloads')) });
   } else {
@@ -1191,11 +1252,14 @@ function syncWidgets() {
 
 // ---------------------------------------------------------------------------
 // Spotlight & Launchpad
+let spotlightShownAt = 0;
 function createSpotlight() {
   spotlight = makeWin('spotlight', { width: 720, height: 110, focusable: true, alwaysOnTop: true });
   glassSubscribe(spotlight);
   spotlight.setAlwaysOnTop(true, 'screen-saver');
-  spotlight.on('blur', () => spotlight.hide());
+  // right after it is shown Windows may still be handing the focus over (the shortcut's
+  // own window, the foreground lock): a blur then is not you clicking away
+  spotlight.on('blur', () => Date.now() - spotlightShownAt > 250 && spotlight.hide());
 }
 
 function toggleSpotlight() {
@@ -1215,6 +1279,7 @@ function toggleSpotlight() {
   });
   sendPos(spotlight);
   spotlight.webContents.send('spotlight:show');
+  spotlightShownAt = Date.now();
   spotlight.show();
   spotlight.focus();
   setTimeout(() => {
@@ -1229,7 +1294,11 @@ function createLaunchpad() {
   const win = makeWin('launchpad', { ...cursorDisplay().bounds, focusable: true, alwaysOnTop: true });
   launchpad = win;
   win.setAlwaysOnTop(true, 'pop-up-menu');
-  win.on('blur', () => win.isVisible() && win.hide());
+  win.on('blur', () => {
+    if (!win.isVisible()) return;
+    launchpadBlurAt = Date.now();
+    win.hide();
+  });
   win.on('show', () => clearTimeout(launchpadIdle));
   win.on('hide', () => {
     clearTimeout(launchpadIdle);
@@ -1240,7 +1309,12 @@ function createLaunchpad() {
   });
 }
 
+// Clicking Launchpad's Dock icon while it is open first takes the focus away from it (it
+// hides on blur), so by the time the click arrives it is already closed: that click meant
+// "close", not "open again".
+let launchpadBlurAt = 0;
 function toggleLaunchpad() {
+  if (Date.now() - launchpadBlurAt < 400) return;
   if (!launchpad || launchpad.isDestroyed()) {
     createLaunchpad();
     launchpad.webContents.once('did-finish-load', () => setTimeout(openLaunchpad, 40));
@@ -1407,8 +1481,7 @@ async function doAction(a) {
       if (a.what === 'taskmgr') spawn('taskmgr.exe', [], { detached: true, stdio: 'ignore' }).unref();
       break;
     case 'emptyTrash':
-      native.emptyRecycleBin();
-      setTimeout(sendDock, 600);
+      emptyTrash();
       break;
     case 'quit':
       app.quit();
@@ -1438,7 +1511,7 @@ function buildWallpaper() {
     fs.writeFileSync(out, small.toJPEG(88));
     wallpaperUrl = require('url').pathToFileURL(out).href + '?v=' + Date.now();
   } catch (e) {
-    console.warn('[wallpaper]', e.message);
+    logOnce(`[wallpaper] ${e.message}`);
     wallpaperUrl = null;
   }
   setTimeout(collectGarbage, 50); // the decoded desktop picture can be large
@@ -1464,7 +1537,7 @@ function setGlassFromImage(img, frame) {
     wallpaperUrl = require('url').pathToFileURL(out).href + '?v=' + Date.now();
     broadcast('wallpaper');
   } catch (e) {
-    console.warn('[wallpaper] snapshot', e.message);
+    logOnce(`[wallpaper] snapshot ${e.message}`);
   }
   setTimeout(collectGarbage, 50);
 }
@@ -1608,13 +1681,13 @@ function dismissMenus() {
   if (spotlight && !spotlight.isDestroyed() && spotlight.isVisible()) spotlight.hide();
 }
 
-let lastTrash = null;
+function emptyTrash() {
+  native.emptyRecycleBin();
+  setTimeout(() => apps.refreshTrash() && sendDock(), 600);
+}
+
 function pollSlow() {
-  const full = native.recycleBin().items > 0;
-  if (full !== lastTrash) {
-    lastTrash = full;
-    sendDock();
-  }
+  if (apps.refreshTrash()) sendDock();
   if (settings.get('hideTaskbar')) native.taskbarShow(false);
   checkReserve();
   broadcast('power', native.powerStatus());
@@ -1691,7 +1764,7 @@ function registerIpc() {
   const arr = (v) => (Array.isArray(v) ? v : v ? [v] : []);
   const ask = (cmd, args) =>
     helper.call(cmd, args || {}, 15000).catch((e) => {
-      console.warn('[helper]', cmd, e.message);
+      logOnce(`[helper] ${cmd} ${e.message}`);
       return null;
     });
   ipcMain.handle('sys:audio:devices', async () => {
@@ -1893,7 +1966,12 @@ function cleanup() {
     /* ignore */
   }
   settings.saveNow();
-  helper.stop();
+  helpers.stop();
+  try {
+    if (logBuf && logFile) fs.appendFileSync(logFile, logBuf);
+  } catch {
+    /* ignore */
+  }
 }
 
 async function start() {
@@ -1913,9 +1991,11 @@ async function start() {
       liveWall.send('wall:levels', msg);
     }
   };
-  helper.log = log;
+  helpers.log = log;
+  setAppsLog(log);
   helper.start();
   applyWinKey();
+  apps.refreshTrash();
 
   syncMenubars();
   createPopup();
@@ -1958,7 +2038,9 @@ async function start() {
   if (settings.get('wallpaper.on')) setTimeout(() => liveWall.start(), 600);
 
   settings.onChange((p) => {
-    broadcastSettings();
+    // typing in the Notes widget saves its text every pause; no other window uses it, and
+    // sending all settings to every window made each one re-apply them while you typed
+    if (p !== 'widgets.notes.text') broadcastSettings();
     if (p.startsWith('dock.')) {
       if (p === 'dock.autohide' || p === 'dock.size') applyDockReserve();
       if (dock && !dock.isDestroyed()) {
@@ -2035,12 +2117,27 @@ async function start() {
 const broadcastSettings = debounce(() => broadcast('settings', settings.publicView()), 30);
 const appsChanged = debounce(() => {
   for (const w of [spotlight, launchpad]) if (w && !w.isDestroyed()) w.webContents.send('apps:changed');
+  // Start reloads everything (recent files too) when it opens, so only an open one needs it
+  if (startWin && !startWin.isDestroyed() && startWin.isVisible()) startWin.webContents.send('apps:changed');
 }, 400);
 
 // Tear the live wallpaper down first and give the GPU a moment to release its surfaces;
 // quitting while those windows are being destroyed can leave the process hanging.
 let wallReleased = false;
+let quitWatchdog = null;
 app.on('before-quit', (e) => {
+  // A shell that hangs while quitting keeps the single-instance lock, and then starting
+  // Mac Desktop again silently does nothing. Whatever happens, be gone within a few seconds.
+  if (!quitWatchdog) {
+    quitWatchdog = setTimeout(() => {
+      try {
+        cleanup();
+      } catch {
+        /* ignore */
+      }
+      app.exit(0);
+    }, 5000);
+  }
   if (!wallReleased && liveWall && liveWall.running) {
     e.preventDefault();
     wallReleased = true;

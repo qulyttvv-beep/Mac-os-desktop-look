@@ -60,7 +60,8 @@ async function weather(city, units) {
   if (hit && Date.now() - hit.t < 10 * 60 * 1000) return hit.data;
   try {
     const g = await fetch(
-      `https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=${encodeURIComponent(city)}`
+      `https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=${encodeURIComponent(city)}`,
+      { signal: AbortSignal.timeout(12000) } // a stalled connection must not leave the widget waiting for minutes
     ).then((r) => r.json());
     const place = g && g.results && g.results[0];
     if (!place) return { error: 'not-found' };
@@ -69,7 +70,8 @@ async function weather(city, units) {
       `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}` +
         `&current=temperature_2m,weather_code,is_day,apparent_temperature,wind_speed_10m,relative_humidity_2m` +
         `&daily=temperature_2m_max,temperature_2m_min,weather_code&hourly=temperature_2m,weather_code` +
-        `&forecast_days=2&timezone=auto&temperature_unit=${tempUnit}`
+        `&forecast_days=2&timezone=auto&temperature_unit=${tempUnit}`,
+      { signal: AbortSignal.timeout(12000) } // a stalled connection must not leave the widget waiting for minutes
     ).then((r) => r.json());
     if (!w || !w.current) return { error: 'failed' };
     const nowIdx = Math.max(0, (w.hourly.time || []).findIndex((t) => t >= w.current.time.slice(0, 13)));
@@ -133,7 +135,16 @@ async function about() {
   return aboutCache;
 }
 
-async function wifi() {
+// Every menu bar (one per display) and Control Center ask for this; one netsh run answers
+// them all for a few seconds.
+let wifiCache = null;
+function wifi() {
+  if (wifiCache && Date.now() - wifiCache.t < 8000) return wifiCache.p;
+  wifiCache = { t: Date.now(), p: readWifi() };
+  return wifiCache.p;
+}
+
+async function readWifi() {
   const out = await run('netsh', ['wlan', 'show', 'interfaces']);
   const ssid = /^\s*SSID\s*:\s*(.+)$/m.exec(out);
   const state = /^\s*State\s*:\s*(.+)$/m.exec(out);

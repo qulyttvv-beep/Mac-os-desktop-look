@@ -50,10 +50,16 @@ function score(name, query, extra = '') {
   const idx = n.indexOf(qq);
   if (idx >= 0) return 400 - idx - n.length * 0.1;
   if (extra && extra.split(' ').some((w) => w.startsWith(qq))) return 300;
-  let i = 0;
-  for (const c of n) {
-    if (c === qq[i]) i++;
-    if (i === qq.length) return 100 - n.length * 0.5;
+  // the letters in order (forgives a typo or a skipped letter), but only from the start of a
+  // word and without wide gaps: "chr" used to bring up "ArtCraft Launcher"
+  if (qq.length >= 3) {
+    for (let s = 0; s < n.length; s++) {
+      if (n[s] !== qq[0] || (s > 0 && /[a-z0-9]/.test(n[s - 1]))) continue;
+      let i = 1;
+      let j = s + 1;
+      for (; j < n.length && i < qq.length; j++) if (n[j] === qq[i]) i++;
+      if (i === qq.length && j - s <= qq.length + 3) return 100 - n.length * 0.5;
+    }
   }
   return 0;
 }
@@ -167,8 +173,17 @@ function render() {
 }
 
 function resize() {
-  requestAnimationFrame(() => api.send('spotlight:resize', panel.getBoundingClientRect().height + 16 + 30));
+  requestAnimationFrame(() => {
+    api.send('spotlight:resize', panel.getBoundingClientRect().height + 16 + 30);
+    moreBelow();
+  });
 }
+// a long list fades out at the bottom while there is more to scroll to (a row cut in half
+// looked like a glitch)
+function moreBelow() {
+  results.classList.toggle('more', results.scrollTop + results.clientHeight < results.scrollHeight - 2);
+}
+results.addEventListener('scroll', moreBelow, { passive: true });
 
 function setSel(i) {
   if (!items.length) return;

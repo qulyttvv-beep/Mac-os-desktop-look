@@ -208,7 +208,7 @@ async function loadWeather() {
   const t = (v) => `${Math.round(v)}°`;
   C.innerHTML = `
     <div>
-      <div class="wx-city">${esc(d.place)} ${ARROW}</div>
+      <div class="wx-city"><span class="wx-place">${esc(d.place)}</span> ${ARROW}</div>
       <div class="wx-temp">${t(d.temp)}</div>
     </div>
     <div>

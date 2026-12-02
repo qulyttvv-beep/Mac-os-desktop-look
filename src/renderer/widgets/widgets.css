@@ -165,6 +165,12 @@
   height: 9px;
   flex-shrink: 0;
 }
+/* text-overflow doesn't reach text sitting straight in a flex box: give the name its own box */
+.wx-place {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .wx-temp {
   font-size: 42px;
   font-weight: 300;

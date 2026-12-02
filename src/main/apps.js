@@ -6,7 +6,12 @@ const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const { spawn } = require('child_process');
 const EventEmitter = require('events');
-const helper = require('./helper');
+const { bulk } = require('./helper');
+
+// where failures go: the app's debug log once main.js has set it (a packaged app has no
+// console, so a console.warn is lost)
+let warn = (...a) => console.warn(...a);
+const setLog = (fn) => (warn = fn);
 const native = require('./native');
 
 const env = process.env;
@@ -21,7 +26,28 @@ const KNOWN_FOLDERS = {
   '{3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}': env.APPDATA,
   '{5E6C858F-0E22-4760-9AFE-EA3317B67173}': env.USERPROFILE,
 };
-const JUNK_NAME = /\b(uninstall|uninstaller|readme|read me|release notes|license|website|documentation|changelog|manual)\b/i;
+const JUNK_NAME = /\b(uninstall|uninstaller|readme|read me|release notes|license|website|documentation|changelog|manuals?)\b|^(?!get help$).+\shelp$/i;
+// Apps whose windows belong to a helper process: they count as the app itself (one Dock
+// icon, the right name and icon). Found by looking up from the helper's folder.
+const EXE_ALIAS = { 'steamwebhelper.exe': 'steam.exe' };
+const aliasCache = new Map();
+function aliasExe(exe, base) {
+  const target = EXE_ALIAS[base];
+  if (!target) return null;
+  if (aliasCache.has(exe)) return aliasCache.get(exe);
+  let found = null;
+  let dir = path.dirname(exe);
+  for (let i = 0; i < 5 && !found; i++) {
+    const p = path.join(dir, target);
+    if (fs.existsSync(p)) found = p;
+    dir = path.dirname(dir);
+  }
+  aliasCache.set(exe, found);
+  return found;
+}
+// "Viber(Compatibility Mode)", "App (x64)": what's in brackets isn't part of the app's name
+const NAME_NOISE = /\s*\((compatibility mode|x64|x86|64-bit|32-bit)\)\s*$/i;
+const cleanName = (n) => String(n || '').replace(NAME_NOISE, '').trim() || String(n || '');
 const JUNK_FILE = /\.(url|chm|txt|pdf|html?|rtf|md|ini|log|xml|json|hlp|msc)$/i;
 // Admin consoles and SDK tools clutter Launchpad; they're still reachable via the Start menu.
 const JUNK_LNK = /\\(Administrative Tools|Windows Tools|System Tools|Windows Kits|Accessibility)\\/i;
@@ -53,13 +79,22 @@ const lower = (s) => (s || '').toLowerCase();
 const baseOf = (p) => (p ? path.basename(p).toLowerCase() : '');
 
 // ---------------------------------------------------------------------------
+// Jumbo app icons, extracted by the bulk helper and normalized there to the Dock's squircle
+// (see src/helper/bulk.ps1), cached as PNG files. Icons the Dock shows are fetched first;
+// a failed batch (helper busy or restarting) is tried again instead of leaving icons blank
+// until the next launch.
+const ICON_DIR = 'icons2'; // v2: normalized icons ('icons' held the raw ones)
+const RETRY_FAILED_MS = 10 * 60 * 1000;
+
 class IconCache extends EventEmitter {
   constructor() {
     super();
-    this.dir = path.join(app.getPath('userData'), 'icons');
+    const base = app.getPath('userData');
+    this.dir = path.join(base, ICON_DIR);
     fs.mkdirSync(this.dir, { recursive: true });
+    fs.rm(path.join(base, 'icons'), { recursive: true, force: true }, () => {});
     this.ready = new Map(); // src -> url
-    this.failed = new Set();
+    this.failed = new Map(); // src -> when it failed
     this.queue = [];
     this.queued = new Set();
     this.running = false;
@@ -69,7 +104,8 @@ class IconCache extends EventEmitter {
     return path.join(this.dir, crypto.createHash('sha1').update(lower(src)).digest('hex') + '.png');
   }
 
-  get(src) {
+  // `urgent`: shown right now (the Dock), so it jumps the queue.
+  get(src, urgent = false) {
     if (!src) return null;
     const hit = this.ready.get(src);
     if (hit) return hit;
@@ -79,31 +115,53 @@ class IconCache extends EventEmitter {
       this.ready.set(src, url);
       return url;
     }
-    if (!this.failed.has(src) && !this.queued.has(src)) {
-      this.queued.add(src);
-      this.queue.push(src);
-      setImmediate(() => this.pump());
+    if (this.queued.has(src)) {
+      const i = urgent ? this.queue.indexOf(src) : -1;
+      if (i > 0) this.queue.unshift(...this.queue.splice(i, 1));
+      return null;
     }
+    const failedAt = this.failed.get(src);
+    if (failedAt && Date.now() - failedAt < RETRY_FAILED_MS) return null;
+    this.failed.delete(src);
+    this.queued.add(src);
+    if (urgent) this.queue.unshift(src);
+    else this.queue.push(src);
+    setImmediate(() => this.pump());
     return null;
   }
 
   async pump() {
     if (this.running) return;
     this.running = true;
+    let backoff = 0;
     try {
       while (this.queue.length) {
-        const batch = this.queue.splice(0, 24);
-        let res = [];
+        const batch = this.queue.splice(0, 10);
+        let res;
         try {
-          res = await helper.call('icons', { items: batch.map((src) => ({ src, out: this.fileFor(src) })) }, 120000);
+          res = await bulk.call('icons', { items: batch.map((src) => ({ src, out: this.fileFor(src) })) }, 90000);
         } catch (e) {
-          console.warn('[icons]', e.message);
+          // The helper itself failed (not one icon): put the batch back and try again soon.
+          warn('[icons] batch failed', e.message);
+          this.queue.unshift(...batch);
+          backoff = (backoff || 1000) * 2;
+          if (backoff > 16000) {
+            // give up for now; whatever is asked for again after a minute is retried
+            for (const src of this.queue.splice(0)) {
+              this.queued.delete(src);
+              this.failed.set(src, Date.now() - RETRY_FAILED_MS + 60000);
+            }
+            break;
+          }
+          await new Promise((r) => setTimeout(r, backoff));
+          continue;
         }
+        backoff = 0;
         if (!Array.isArray(res)) res = res ? [res] : [];
         const okSet = new Set(res.filter((r) => r && r.ok).map((r) => r.src));
         for (const src of batch) {
           this.queued.delete(src);
-          if (!okSet.has(src)) this.failed.add(src);
+          if (!okSet.has(src)) this.failed.set(src, Date.now());
         }
         this.emit('update');
       }
@@ -123,8 +181,11 @@ class Apps extends EventEmitter {
     this.index = [];
     this.byAppId = new Map();
     this.byExe = new Map();
+    this.indexGen = 0; // bumped when the index changes, so cached pin matches are redone
+    this.matchCache = new Map();
     this.running = [];
     this.runningSig = '';
+    this.trashFull = false;
     this.lastFg = null;
     this.namesFile = path.join(app.getPath('userData'), 'names.json');
     this.names = {};
@@ -140,9 +201,9 @@ class Apps extends EventEmitter {
   async refreshIndex() {
     let list;
     try {
-      list = await helper.call('apps', {}, 120000);
+      list = await bulk.call('apps', {}, 120000);
     } catch (e) {
-      console.warn('[apps] index failed', e.message);
+      warn('[apps] index failed', e.message);
       return;
     }
     if (!Array.isArray(list)) list = list ? [list] : [];
@@ -154,13 +215,14 @@ class Apps extends EventEmitter {
       if ((a.target && JUNK_FILE.test(a.target)) || JUNK_FILE.test(a.appId)) continue;
       const admin = !!((a.lnk && JUNK_LNK.test(a.lnk)) || (a.target && JUNK_TARGET.test(a.target)));
       if (/^https?:/i.test(a.appId)) continue;
-      const key = lower(a.name);
+      const name = cleanName(a.name);
+      const key = lower(name);
       if (seen.has(key)) continue;
       seen.add(key);
       const exe = a.target && /\.exe$/i.test(a.target) ? a.target : resolveAppIdPath(a.appId);
       out.push({
         id: a.appId,
-        name: a.name,
+        name,
         appId: a.appId,
         lnk: a.lnk || null,
         exe: exe || null,
@@ -173,6 +235,7 @@ class Apps extends EventEmitter {
     this.index = out;
     this.byAppId = new Map(out.map((a) => [lower(a.appId), a]));
     this.byExe = new Map(out.filter((a) => a.exe).map((a) => [lower(a.exe), a]));
+    this.indexGen += 1;
     this.emit('index');
   }
 
@@ -208,12 +271,12 @@ class Apps extends EventEmitter {
     const k = lower(exe);
     if (this.describing.has(k)) return;
     this.describing.add(k);
-    helper
+    bulk
       .call('describe', { paths: [exe] })
       .then((res) => {
         const d = res && res[exe];
         if (d) {
-          this.names[k] = d.length > 40 ? path.basename(exe, '.exe') : d;
+          this.names[k] = d.length > 40 ? path.basename(exe, '.exe') : cleanName(d);
           fs.writeFile(this.namesFile, JSON.stringify(this.names), () => {});
           this.runningSig = '';
           this.emit('names');
@@ -230,7 +293,7 @@ class Apps extends EventEmitter {
       if (idx) return idx.name;
       if (w.title && w.title.length < 40) return w.title.split(' - ').pop();
     }
-    return this.nameForExe(w.exe);
+    return this.nameForExe((!w.aumid && aliasExe(w.exe, w.base)) || w.exe);
   }
 
   // ---- running apps ----
@@ -238,6 +301,11 @@ class Apps extends EventEmitter {
     const wins = native.listAppWindows();
     const groups = new Map();
     for (const w of wins) {
+      const alias = !w.aumid && aliasExe(w.exe, w.base);
+      if (alias) {
+        w.exe = alias;
+        w.base = baseOf(alias);
+      }
       const key = w.aumid ? 'aumid:' + lower(w.aumid) : 'exe:' + lower(w.exe);
       let g = groups.get(key);
       if (!g) {
@@ -263,9 +331,33 @@ class Apps extends EventEmitter {
     }
   }
 
-  matches(item, r) {
+  // What a pinned item matches among running apps. A pin keeps the exe names known when it
+  // was made; added here is what the index knows now. Older pins of apps such as CADCraft
+  // stored only an app id like "{known folder}\vendor\app.exe", so they never got a running
+  // dot and showed up twice. Apps that start through Squirrel's Update.exe (Discord, Slack,
+  // Teams...) run an exe from a folder under it.
+  matchSpec(item) {
     const m = item.match || [];
-    return m.includes(r.base) || (r.aumid && m.includes(lower(r.aumid))) || m.includes(lower(r.exe));
+    const key = item.id + '|' + m.join(',');
+    let spec = this.matchCache.get(key);
+    if (spec && spec.gen === this.indexGen) return spec;
+    const names = new Set(m);
+    for (const x of m) if (x.includes('\\') && x.endsWith('.exe')) names.add(baseOf(x));
+    const a = item.id && item.id.startsWith('app:') ? this.byAppId.get(lower(item.id.slice(4))) : null;
+    const dirs = [];
+    if (a && a.base === 'update.exe') dirs.push(lower(path.dirname(a.exe)) + '\\');
+    else if (a && a.base) names.add(a.base);
+    names.delete('update.exe');
+    spec = { gen: this.indexGen, names, dirs };
+    if (this.matchCache.size > 300) this.matchCache.clear();
+    this.matchCache.set(key, spec);
+    return spec;
+  }
+
+  matches(item, r) {
+    const s = this.matchSpec(item);
+    const exe = lower(r.exe);
+    return s.names.has(r.base) || (r.aumid && s.names.has(lower(r.aumid))) || s.names.has(exe) || (!!exe && s.dirs.some((d) => exe.startsWith(d)));
   }
 
   dockModel() {
@@ -276,9 +368,9 @@ class Apps extends EventEmitter {
       rs.forEach((r) => used.add(r.key));
       return {
         id: p.id,
-        name: p.name,
+        name: cleanName(p.name),
         svg: p.svg || null,
-        icon: p.svg ? null : this.icons.get(p.iconSrc),
+        icon: p.svg ? null : this.icons.get(p.iconSrc, true),
         running: rs.length > 0,
         pinned: true,
       };
@@ -289,12 +381,21 @@ class Apps extends EventEmitter {
         id: 'run:' + r.key,
         name: r.name,
         svg: null,
-        icon: this.icons.get(r.iconSrc),
+        icon: this.icons.get(r.iconSrc, true),
         running: true,
         pinned: false,
       });
     }
-    return { apps: items, trashFull: native.recycleBin().items > 0 };
+    return { apps: items, trashFull: this.trashFull };
+  }
+
+  // Asking the shell about the Recycle Bin walks every drive's bin and can take a while
+  // with a big bin or a slow drive, so it's checked now and then, not on every Dock update.
+  refreshTrash() {
+    const full = native.recycleBin().items > 0;
+    if (full === this.trashFull) return false;
+    this.trashFull = full;
+    return true;
   }
 
   findItem(id) {
@@ -348,7 +449,7 @@ class Apps extends EventEmitter {
         shell.openExternal(spec.value).catch(() => {});
         break;
       case 'path':
-        shell.openPath(spec.value).then((err) => err && console.warn('[launch]', err));
+        shell.openPath(spec.value).then((err) => err && warn('[launch]', err));
         break;
       case 'appid':
         spawn('explorer.exe', [`shell:AppsFolder\\${spec.value}`], { detached: true, stdio: 'ignore' }).unref();
@@ -528,4 +629,4 @@ function defaultPinned() {
   return items;
 }
 
-module.exports = { Apps, defaultPinned };
+module.exports = { Apps, defaultPinned, setLog };

@@ -31,7 +31,12 @@ function h(html) {
 // for their shadow on every side.
 let panelTop = 3;
 let sizeRaf = 0;
+// While a popup is being built its size isn't reported: the main process shows the window
+// on the first size it gets, and that used to be the size of whatever was in the panel
+// before (Control Center briefly showing where the Wi-Fi menu should be).
+let building = false;
 function reportSize() {
+  if (building) return;
   cancelAnimationFrame(sizeRaf);
   sizeRaf = requestAnimationFrame(() => {
     const r = panel.getBoundingClientRect();
@@ -281,6 +286,7 @@ function slider(value, glyph, onInput, onGlyph) {
   s.addEventListener('pointerdown', (e) => {
     if (e.target.closest('.gl') && onGlyph) return onGlyph();
     s.setPointerCapture(e.pointerId);
+    s.classList.add('drag');
     set(fromEvent(e));
     onInput(value);
     const move = (ev) => {
@@ -288,11 +294,14 @@ function slider(value, glyph, onInput, onGlyph) {
       onInput(value);
     };
     const up = () => {
+      s.classList.remove('drag');
       s.removeEventListener('pointermove', move);
       s.removeEventListener('pointerup', up);
+      s.removeEventListener('pointercancel', up);
     };
     s.addEventListener('pointermove', move);
     s.addEventListener('pointerup', up);
+    s.addEventListener('pointercancel', up);
   });
   s.setValue = set;
   return s;
@@ -319,13 +328,31 @@ function throttle(fn, ms) {
 }
 
 // ---------------------------------------------------------------- control center
+const ccCache = {}; // what the last Control Center found: monitors, volume, devices, microphone
+
+// Fills the cache once in the background after start, so even the first Control Center
+// opens at its full size: monitor brightness over DDC/CI alone takes about a second.
+async function warmControl() {
+  const [mons, vol, dev] = await Promise.all([api.invoke('sys:monitors'), api.invoke('sys:volume'), api.invoke('sys:audio:devices')]);
+  if (!('mons' in ccCache)) ccCache.mons = mons || [];
+  if (!('vol' in ccCache)) ccCache.vol = vol;
+  if (!ccCache.dev && dev) {
+    ccCache.dev = dev;
+    if (dev.inputs.length) ccCache.mic = await api.invoke('sys:mic');
+  }
+}
+setTimeout(() => warmControl().catch(() => {}), 4000);
+
 async function buildControl(my) {
+  // settings first: the panel is only emptied once nothing is awaited any more, or the
+  // "Loading…" fallback could replace the grid while it is still being filled
+  const s = settings || (await api.invoke('settings:get'));
+  if (my !== token) return;
   setPanel('cc');
   const grid = h('<div class="cc-grid"></div>');
   grid.style.maxHeight = Math.max(320, screen.availHeight - 90) + 'px';
   content.innerHTML = '';
   content.appendChild(grid);
-  const s = settings || (await api.invoke('settings:get'));
   const linkTo = (el, value) => el.addEventListener('click', () => act(uri(value)));
 
   // ---------------------------------------------------------------- connectivity + toggles
@@ -390,7 +417,7 @@ async function buildControl(my) {
       <div class="np-txt"><div class="np-title" id="mt">Not Playing</div><div class="np-sub" id="ma"></div></div>
       <div class="media">
         <div class="btn" data-k="prev">${Icons.glyph('prev')}</div>
-        <div class="btn" data-k="toggle" id="pp">${Icons.glyph('playpause')}</div>
+        <div class="btn" data-k="toggle" id="pp">${Icons.glyph('play')}</div>
         <div class="btn" data-k="next">${Icons.glyph('next')}</div>
       </div>
     </div>`);
@@ -482,23 +509,40 @@ async function buildControl(my) {
     });
   });
 
-  api.invoke('sys:monitors').then((mons) => {
-    if (!alive() || !mons || !mons.length) return;
-    disp.hidden = false;
-    for (const m of mons) {
+  // Sections that depend on slow answers (monitor brightness over DDC/CI, audio devices)
+  // are drawn straight away from what the last Control Center saw, then refreshed — so the
+  // panel opens at its full size instead of growing and jumping under the pointer.
+  const renderMons = (mons) => {
+    disp.querySelectorAll(':scope > :not(.title)').forEach((el) => el.remove());
+    disp.hidden = !(mons && mons.length);
+    for (const m of mons || []) {
       const set = throttle((x) => api.invoke('sys:monitor:set', { index: m.index, value: Math.round(m.min + x * (m.max - m.min)) }), 160);
       if (mons.length > 1) disp.appendChild(h(`<div class="minilabel">${esc(m.label)}</div>`));
       disp.appendChild(slider(m.value, Icons.glyph('sun'), set));
     }
-    reportSize();
+  };
+  // compared with what this panel drew, not with the cache: the background warm-up may
+  // have filled the cache since
+  let shownMons = ccCache.mons ? JSON.stringify(ccCache.mons) : null;
+  if (ccCache.mons) renderMons(ccCache.mons);
+  api.invoke('sys:monitors').then((mons) => {
+    if (!alive()) return;
+    mons = mons || [];
+    ccCache.mons = mons;
+    if (JSON.stringify(mons) !== shownMons) {
+      shownMons = JSON.stringify(mons);
+      renderMons(mons);
+      reportSize();
+    }
   });
 
   // output volume + devices
   let muted = false;
-  api.invoke('sys:volume').then((v) => {
-    if (!alive()) return;
+  const renderVol = (v) => {
+    const box = snd.querySelector('#sndsl');
+    box.innerHTML = '';
     if (!v) {
-      snd.querySelector('#sndsl').appendChild(h('<div class="dim">Volume unavailable</div>'));
+      box.appendChild(h('<div class="dim">Volume unavailable</div>'));
       return;
     }
     muted = v.muted;
@@ -520,8 +564,19 @@ async function buildControl(my) {
         sl.querySelector('.gl').innerHTML = Icons.glyph(muted ? 'speakerMute' : 'speaker');
       }
     );
-    snd.querySelector('#sndsl').appendChild(sl);
-    reportSize();
+    box.appendChild(sl);
+  };
+  let shownVol = 'vol' in ccCache ? JSON.stringify(ccCache.vol ?? null) : null;
+  if ('vol' in ccCache) renderVol(ccCache.vol);
+  api.invoke('sys:volume').then((v) => {
+    if (!alive()) return;
+    ccCache.vol = v;
+    // don't rebuild a slider that's being dragged
+    if (JSON.stringify(v ?? null) !== shownVol && !snd.querySelector('.slider.drag')) {
+      shownVol = JSON.stringify(v ?? null);
+      renderVol(v);
+      reportSize();
+    }
   });
 
   const deviceList = (wrap, list, onPick) => {
@@ -536,30 +591,53 @@ async function buildControl(my) {
     }
   };
 
-  async function loadDevices() {
-    const dev = await api.invoke('sys:audio:devices');
-    if (!alive()) return;
+  const renderDevices = (dev) => {
     const out = dev.outputs.find((d) => d.isDefault);
     snd.querySelector('#outname').textContent = out ? out.name.replace(/\s*\(.*\)$/, '') : '';
     deviceList(snd.querySelector('#outs'), dev.outputs, (d) => api.invoke('sys:audio:default', d.id));
+    mic.hidden = !dev.inputs.length;
+    if (!dev.inputs.length) return;
+    const inn = dev.inputs.find((d) => d.isDefault);
+    mic.querySelector('#inname').textContent = inn ? inn.name.replace(/\s*\(.*\)$/, '') : '';
+    deviceList(mic.querySelector('#ins'), dev.inputs, (d) => api.invoke('sys:audio:default', d.id));
+  };
+  const renderMic = (m) => {
+    const box = mic.querySelector('#micsl');
+    box.innerHTML = '';
+    if (!m) return;
+    let mMuted = m.muted;
+    const setMic = throttle((x) => api.invoke('sys:mic:set', { level: x }), 60);
+    const ms = slider(m.level, Icons.glyph(mMuted ? 'micOff' : 'mic'), setMic, () => {
+      mMuted = !mMuted;
+      api.invoke('sys:mic:set', { muted: mMuted });
+      ms.querySelector('.gl').innerHTML = Icons.glyph(mMuted ? 'micOff' : 'mic');
+    });
+    box.appendChild(ms);
+  };
+  let shownDev = ccCache.dev ? JSON.stringify(ccCache.dev) : null;
+  let shownMic = null;
+  if (ccCache.dev) renderDevices(ccCache.dev);
+  if (ccCache.dev && ccCache.dev.inputs.length && ccCache.mic) {
+    renderMic(ccCache.mic);
+    shownMic = JSON.stringify(ccCache.mic);
+  }
+
+  async function loadDevices() {
+    const dev = await api.invoke('sys:audio:devices');
+    if (!alive() || !dev) return;
+    if (JSON.stringify(dev) !== shownDev) {
+      shownDev = JSON.stringify(dev);
+      renderDevices(dev);
+    }
+    ccCache.dev = dev;
     if (dev.inputs.length) {
-      mic.hidden = false;
-      const inn = dev.inputs.find((d) => d.isDefault);
-      mic.querySelector('#inname').textContent = inn ? inn.name.replace(/\s*\(.*\)$/, '') : '';
-      deviceList(mic.querySelector('#ins'), dev.inputs, (d) => api.invoke('sys:audio:default', d.id));
-      if (!mic.querySelector('.slider')) {
-        const m = await api.invoke('sys:mic');
-        if (m && alive()) {
-          let mMuted = m.muted;
-          const setMic = throttle((x) => api.invoke('sys:mic:set', { level: x }), 60);
-          const ms = slider(m.level, Icons.glyph(mMuted ? 'micOff' : 'mic'), setMic, () => {
-            mMuted = !mMuted;
-            api.invoke('sys:mic:set', { muted: mMuted });
-            ms.querySelector('.gl').innerHTML = Icons.glyph(mMuted ? 'micOff' : 'mic');
-          });
-          mic.querySelector('#micsl').appendChild(ms);
-        }
+      const m = await api.invoke('sys:mic');
+      if (!alive()) return;
+      if (JSON.stringify(m ?? null) !== shownMic && !mic.querySelector('.slider.drag')) {
+        shownMic = JSON.stringify(m ?? null);
+        renderMic(m);
       }
+      ccCache.mic = m;
     }
     reportSize();
   }
@@ -594,21 +672,30 @@ async function buildControl(my) {
   async function loadMedia() {
     const m = await api.invoke('sys:media');
     if (!alive()) return;
+    const same = JSON.stringify(m) === JSON.stringify(ccCache.media);
+    ccCache.media = m;
+    if (!same || !media._painted) paintMedia(m);
+  }
+  function paintMedia(m) {
+    media._painted = true;
     const art = media.querySelector('#art');
     if (!m) {
       media.querySelector('#mt').textContent = 'Not Playing';
       media.querySelector('#ma').textContent = '';
       art.innerHTML = Icons.glyph('music') || '';
       art.classList.remove('has');
+      media.querySelector('#pp').innerHTML = Icons.glyph('play');
       return reportSize();
     }
     media.querySelector('#mt').textContent = m.title || 'Unknown';
     media.querySelector('#ma').textContent = [m.artist, m.app].filter(Boolean).join(' — ');
-    art.innerHTML = m.art ? `<img src="${m.art}" alt="">` : '';
+    // no cover art: the note glyph, not an empty gray square
+    art.innerHTML = m.art ? `<img src="${m.art}" alt="">` : Icons.glyph('music') || '';
     art.classList.toggle('has', !!m.art);
     media.querySelector('#pp').innerHTML = Icons.glyph(m.playing ? 'pause' : 'play');
     reportSize();
   }
+  if (ccCache.media !== undefined) paintMedia(ccCache.media);
   loadMedia();
   const mediaTimer = setInterval(() => (alive() ? loadMedia() : clearInterval(mediaTimer)), 3000);
 }
@@ -941,7 +1028,7 @@ async function buildWallpaperPicker(my) {
 }
 
 // ---------------------------------------------------------------- dispatch
-api.on('popup:show', (msg) => {
+api.on('popup:show', async (msg) => {
   token = msg.token;
   kind = msg.kind;
   appInfo = msg.app || appInfo;
@@ -949,20 +1036,38 @@ api.on('popup:show', (msg) => {
   panel.style.top = panelTop + 'px';
   const my = token;
   disposePreviews();
-  if (kind === 'control') buildControl(my);
-  else if (kind === 'wallpaper') buildWallpaperPicker(my);
-  else if (kind === 'settings') buildSettings(my);
-  else if (kind === 'clock') buildClock(my);
-  else if (kind === 'wifi') buildWifi(my);
-  else if (kind === 'battery') buildBattery(my);
-  else if (kind === 'about') buildAbout(my);
-  else renderMenu(menuDefs(kind));
-  reportSize();
+  building = true;
+  // if its data is slow (netsh, a busy helper), open it anyway rather than keep you waiting
+  setTimeout(() => {
+    if (my !== token || !building) return;
+    building = false;
+    content.innerHTML = '<div class="dim" style="padding:10px 14px">Loading…</div>';
+    reportSize();
+  }, 450);
+  try {
+    if (kind === 'control') await buildControl(my);
+    else if (kind === 'wallpaper') await buildWallpaperPicker(my);
+    else if (kind === 'settings') await buildSettings(my);
+    else if (kind === 'clock') await buildClock(my);
+    else if (kind === 'wifi') await buildWifi(my);
+    else if (kind === 'battery') await buildBattery(my);
+    else if (kind === 'about') await buildAbout(my);
+    else renderMenu(menuDefs(kind));
+  } catch (e) {
+    console.error('[popup]', kind, e);
+  } finally {
+    if (my === token) building = false;
+  }
+  if (my === token) reportSize();
 });
 
 api.on('popup:hidden', () => {
   menuItems = [];
   disposePreviews();
+  // ends everything the closed popup was still doing (Control Center's Now Playing poll
+  // kept asking the helper every 3 s until some other popup was opened)
+  token = 0;
+  building = false;
 });
 api.on('settings', (s) => {
   settings = s;

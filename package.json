@@ -9,7 +9,7 @@
     "start": "node scripts/start.js",
     "stop": "node scripts/start.js --quit",
     "icon": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icon.ps1",
-    "package": "electron-packager . \"Mac Desktop\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=build/icon.ico --app-copyright=\"Mac Desktop\" --win32metadata.FileDescription=\"Mac Desktop\" --win32metadata.ProductName=\"Mac Desktop\" --ignore=^/dist --ignore=^/scripts --ignore=\"node_modules/koffi/build/koffi/(?!win32_x64)\" --ignore=\"node_modules/koffi/(src|doc|vendor)\"",
+    "package": "electron-packager . \"Mac Desktop\" --platform=win32 --arch=x64 --out=dist --overwrite --icon=build/icon.ico --app-copyright=\"Mac Desktop\" --win32metadata.FileDescription=\"Mac Desktop\" --win32metadata.ProductName=\"Mac Desktop\" --ignore=^/dist --ignore=^/release --ignore=^/scripts --ignore=\\.lnk$ --ignore=\"node_modules/koffi/build/koffi/(?!win32_x64)\" --ignore=\"node_modules/koffi/(src|doc|vendor)\"",
     "dist": "electron-builder --win nsis --x64"
   },
   "dependencies": {
