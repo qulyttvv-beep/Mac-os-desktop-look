@@ -1,0 +1,782 @@
+// The live wallpaper: ONE window spanning every display, embedded behind the desktop
+// icons, drawn on a thread and GPU device of its own (a busy UI never costs it a frame).
+// Renders below native resolution and lets the compositor scale it up; pauses when every
+// display is covered or the session is locked; drops to 30 fps beside a fullscreen game;
+// sends a small copy of each picture to the UI ~20x a second for the Liquid Glass.
+pub mod audio;
+pub mod flux;
+pub mod gpu;
+
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::util::{log_line, WStr};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub scene: String,
+    pub quality: String,
+    pub fps: u32, // 0 = every refresh
+    pub audio: bool,
+    pub mouse: bool,
+    pub kind: Option<u32>, // a fixed Flux pattern, or None for random
+}
+
+pub enum Cmd {
+    Config(Config),
+    Locked(bool),
+    Displays,
+    Stop,
+}
+
+/// What the wallpaper hands to the UI: a small picture of the whole span (BGRA,
+/// premultiplied = opaque) and the virtual-screen rect it covers (physical px).
+pub struct Backdrop {
+    pub w: u32,
+    pub h: u32,
+    pub px: Vec<u8>,
+    pub rect: (i32, i32, i32, i32),
+    pub seq: u64,
+}
+
+pub struct Shared {
+    pub backdrop: Mutex<Option<Backdrop>>,
+    pub notify: AtomicIsize, // UI window to post WM_APP+1 to when a new backdrop is ready
+    pub running: AtomicBool,
+    pub want_backdrop: AtomicBool,
+    pub diag_fps: std::sync::atomic::AtomicU32, // diagnostics: cap the frame rate (0 = off)
+    pub diag_pause: AtomicBool,                  // diagnostics: stop drawing
+    pub diag_bits: std::sync::atomic::AtomicU32, // diagnostics: 1 no audio, 2 no Flux frame, 4 no Present
+    pub mode: std::sync::atomic::AtomicU32, // 0 flip, 1 copy model (see Target)
+    pub frames: std::sync::atomic::AtomicU64, // frames presented so far
+}
+
+pub struct Wallpaper {
+    tx: Sender<Cmd>,
+    pub shared: Arc<Shared>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+pub const WM_BACKDROP: u32 = WM_APP + 1;
+
+impl Wallpaper {
+    pub fn start(cfg: Config, notify: HWND) -> Wallpaper {
+        let shared = Arc::new(Shared { backdrop: Mutex::new(None), notify: AtomicIsize::new(notify.0 as isize), running: AtomicBool::new(true), want_backdrop: AtomicBool::new(true), diag_fps: std::sync::atomic::AtomicU32::new(0), diag_pause: AtomicBool::new(false), diag_bits: std::sync::atomic::AtomicU32::new(0), mode: std::sync::atomic::AtomicU32::new(0), frames: std::sync::atomic::AtomicU64::new(0) });
+        let (tx, rx) = channel();
+        let s2 = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("wallpaper".into())
+            .spawn(move || {
+                unsafe {
+                    let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+                }
+                if let Err(e) = run(cfg, rx, s2.clone()) {
+                    log_line(&format!("[wall] stopped: {e}"));
+                }
+                s2.running.store(false, Ordering::Relaxed);
+            })
+            .ok();
+        Wallpaper { tx, shared, thread }
+    }
+    pub fn send(&self, c: Cmd) {
+        let _ = self.tx.send(c);
+    }
+    pub fn stop(mut self) {
+        let _ = self.tx.send(Cmd::Stop);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        refresh_desktop();
+    }
+}
+
+// ------------------------------------------------------------------ desktop embedding
+unsafe extern "system" fn enum_find(h: HWND, lp: LPARAM) -> BOOL {
+    if FindWindowExW(Some(h), None, w!("SHELLDLL_DefView"), PCWSTR::null()).is_ok() {
+        if let Ok(w) = FindWindowExW(None, Some(h), w!("WorkerW"), PCWSTR::null()) {
+            *(lp.0 as *mut HWND) = w;
+        }
+    }
+    TRUE
+}
+
+/// The window that paints the wallpaper. Windows 11 24H2+: a WorkerW child of Progman
+/// (under the icons). Older builds: a top-level WorkerW behind the icons' window.
+pub fn desktop_workerw() -> HWND {
+    unsafe {
+        let Ok(progman) = FindWindowW(w!("Progman"), PCWSTR::null()) else { return HWND::default() };
+        let mut res = 0usize;
+        SendMessageTimeoutW(progman, 0x052C, WPARAM(0xD), LPARAM(1), SMTO_NORMAL, 1000, Some(&mut res));
+        SendMessageTimeoutW(progman, 0x052C, WPARAM(0), LPARAM(0), SMTO_NORMAL, 1000, Some(&mut res));
+        if let Ok(c) = FindWindowExW(Some(progman), None, w!("WorkerW"), PCWSTR::null()) {
+            return c;
+        }
+        let mut found = HWND::default();
+        let _ = EnumWindows(Some(enum_find), LPARAM(&mut found as *mut HWND as isize));
+        found
+    }
+}
+
+pub fn refresh_desktop() {
+    let p = desktop_workerw();
+    if !p.is_invalid() {
+        unsafe {
+            let _ = RedrawWindow(Some(p), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        }
+    }
+}
+
+pub fn virtual_rect() -> (i32, i32, i32, i32) {
+    unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) }
+}
+
+unsafe extern "system" fn enum_mon(m: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> BOOL {
+    let v = &mut *(lp.0 as *mut Vec<RECT>);
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if GetMonitorInfoW(m, &mut mi).as_bool() {
+        v.push(mi.rcMonitor);
+    }
+    TRUE
+}
+
+/// Physical rects of every display.
+pub fn monitors() -> Vec<RECT> {
+    let mut v: Vec<RECT> = vec![];
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(enum_mon), LPARAM(&mut v as *mut _ as isize));
+    }
+    v
+}
+
+// ------------------------------------------------------------------ what covers the displays
+pub fn class_name(h: HWND) -> String {
+    let mut b = [0u16; 128];
+    let n = unsafe { GetClassNameW(h, &mut b) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+
+pub fn is_cloaked(h: HWND) -> bool {
+    let mut c = 0u32;
+    unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut c as *mut u32 as _, 4).is_ok() && c != 0 }
+}
+
+struct Occl {
+    own: u32,
+    rects: Vec<RECT>,
+    fs_mons: Vec<RECT>,
+    fs: Vec<Option<bool>>,
+}
+
+unsafe extern "system" fn enum_occl(h: HWND, lp: LPARAM) -> BOOL {
+    let o = &mut *(lp.0 as *mut Occl);
+    if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+        return TRUE;
+    }
+    let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+    if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0) != 0 {
+        return TRUE;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, Some(&mut pid));
+    if pid == o.own || is_cloaked(h) {
+        return TRUE;
+    }
+    let mut r = RECT::default();
+    if GetWindowRect(h, &mut r).is_err() {
+        return TRUE;
+    }
+    let cls = class_name(h);
+    let desktop = cls == "Progman" || cls == "WorkerW";
+    if !desktop && GetWindowTextLengthW(h) > 0 && !matches!(cls.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        o.rects.push(r);
+    }
+    // the first big window on each display decides whether a fullscreen app is there
+    for (i, d) in o.fs_mons.iter().enumerate() {
+        if o.fs[i].is_some() {
+            continue;
+        }
+        let iw = r.right.min(d.right) - r.left.max(d.left);
+        let ih = r.bottom.min(d.bottom) - r.top.max(d.top);
+        let area = ((d.right - d.left) * (d.bottom - d.top)) as i64;
+        if !desktop && (iw <= 0 || ih <= 0 || (iw as i64 * ih as i64) < area / 4) {
+            continue;
+        }
+        if desktop {
+            o.fs[i] = Some(false);
+            continue;
+        }
+        let covers = r.left <= d.left && r.top <= d.top && r.right >= d.right && r.bottom >= d.bottom;
+        let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+        o.fs[i] = Some(covers && style & WS_CAPTION.0 != WS_CAPTION.0 && !IsZoomed(h).as_bool());
+    }
+    TRUE
+}
+
+/// (every display covered by windows, a fullscreen app on some display)
+fn occlusion(mons: &[RECT]) -> (bool, bool) {
+    let mut o = Occl { own: unsafe { GetCurrentProcessId() }, rects: vec![], fs_mons: mons.to_vec(), fs: vec![None; mons.len()] };
+    unsafe {
+        let _ = EnumWindows(Some(enum_occl), LPARAM(&mut o as *mut _ as isize));
+    }
+    let fullscreen = o.fs.iter().any(|x| *x == Some(true));
+    let (gx, gy) = (40, 24);
+    let mut all = !mons.is_empty();
+    for d in mons {
+        let near: Vec<&RECT> = o.rects.iter().filter(|w| w.right > d.left && w.left < d.right && w.bottom > d.top && w.top < d.bottom).collect();
+        if near.is_empty() {
+            all = false;
+            break;
+        }
+        let mut hit = 0;
+        for j in 0..gy {
+            let y = d.top + ((j as f32 + 0.5) / gy as f32 * (d.bottom - d.top) as f32) as i32;
+            for i in 0..gx {
+                let x = d.left + ((i as f32 + 0.5) / gx as f32 * (d.right - d.left) as f32) as i32;
+                if near.iter().any(|w| x >= w.left && x < w.right && y >= w.top && y < w.bottom) {
+                    hit += 1;
+                }
+            }
+        }
+        if (hit as f32) < (gx * gy) as f32 * 0.97 {
+            all = false;
+            break;
+        }
+    }
+    (all, fullscreen)
+}
+
+fn desktop_at(x: i32, y: i32) -> bool {
+    unsafe {
+        let h = WindowFromPoint(POINT { x, y });
+        if h.is_invalid() {
+            return false;
+        }
+        let c = class_name(GetAncestor(h, GA_ROOT));
+        c == "Progman" || c == "WorkerW"
+    }
+}
+
+// ------------------------------------------------------------------ the thread
+unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => DefWindowProcW(h, m, w, l),
+    }
+}
+
+fn quality_scale(q: &str) -> f32 {
+    match q {
+        "low" => 0.42,
+        "high" => 0.75,
+        _ => 0.58,
+    }
+}
+
+/// The swap chain on the wallpaper window: flip model, paced by Present(1) with a frame
+/// latency of 1 set on the device. `blt` (diag.txt "wallblt") is the copy model, kept to
+/// compare against; it halves the frame rate here and costs ~47 MB more commit.
+struct Target {
+    sc: IDXGISwapChain1,
+}
+
+impl Target {
+    unsafe fn new(g: &gpu::G, hwnd: HWND, w: u32, h: u32, blt: bool) -> Result<Target> {
+        let dxdev: IDXGIDevice = g.dev.cast()?;
+        let adapter = dxdev.GetAdapter()?;
+        let factory: IDXGIFactory2 = adapter.GetParent()?;
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: w,
+            Height: h,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: if blt { 1 } else { 2 },
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: if blt { DXGI_SWAP_EFFECT_DISCARD } else { DXGI_SWAP_EFFECT_FLIP_DISCARD },
+            AlphaMode: if blt { DXGI_ALPHA_MODE_UNSPECIFIED } else { DXGI_ALPHA_MODE_IGNORE },
+            Flags: 0,
+            ..Default::default()
+        };
+        let sc = factory.CreateSwapChainForHwnd(&g.dev, hwnd, &desc, None, None)?;
+        let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
+        if let Ok(d1) = g.dev.cast::<IDXGIDevice1>() {
+            let _ = d1.SetMaximumFrameLatency(1);
+        }
+        Ok(Target { sc })
+    }
+}
+
+/// Small copies of the picture for the UI: two downsampling passes, then a staging copy
+/// that is read one frame later (no stall waiting for the GPU).
+struct Feed {
+    half: gpu::Tex,
+    small: gpu::Tex,
+    staging: [ID3D11Texture2D; 2],
+    pending: [bool; 2],
+    i: usize,
+    ps: ID3D11PixelShader,
+    cb: ID3D11Buffer,
+    last: f64,
+    seq: u64,
+}
+
+impl Feed {
+    fn new(g: &gpu::G, w: u32, h: u32) -> Result<Feed> {
+        let (sw, sh) = ((w / 8).max(16), (h / 8).max(8));
+        let half = g.tex((w / 2).max(1), (h / 2).max(1), DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        let small = g.tex(sw, sh, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        let mk = || -> Result<ID3D11Texture2D> {
+            let d = D3D11_TEXTURE2D_DESC {
+                Width: sw,
+                Height: sh,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                ..Default::default()
+            };
+            let mut t = None;
+            unsafe { g.dev.CreateTexture2D(&d, None, Some(&mut t))? };
+            Ok(t.unwrap())
+        };
+        Ok(Feed { half, small, staging: [mk()?, mk()?], pending: [false; 2], i: 0, ps: g.ps(gpu::POST_HLSL, "psBlur")?, cb: g.cb(std::mem::size_of::<gpu::PostCb>())?, last: -1.0, seq: 0 })
+    }
+    fn run(&mut self, g: &gpu::G, src: &gpu::Tex, shared: &Shared, rect: (i32, i32, i32, i32), now: f64) {
+        if now - self.last < 0.05 {
+            return;
+        }
+        self.last = now;
+        unsafe {
+            // collect the copy made last time
+            let j = 1 - self.i;
+            if self.pending[j] {
+                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                if g.ctx.Map(&self.staging[j], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32, Some(&mut m)).is_ok() {
+                    let (w, h) = (self.small.w, self.small.h);
+                    let mut px = vec![0u8; (w * h * 4) as usize];
+                    for y in 0..h as usize {
+                        std::ptr::copy_nonoverlapping((m.pData as *const u8).add(y * m.RowPitch as usize), px.as_mut_ptr().add(y * w as usize * 4), w as usize * 4);
+                    }
+                    g.ctx.Unmap(&self.staging[j], 0);
+                    for p in px.chunks_exact_mut(4) {
+                        p[3] = 255;
+                    }
+                    self.pending[j] = false;
+                    self.seq += 1;
+                    *shared.backdrop.lock().unwrap() = Some(Backdrop { w, h, px, rect, seq: self.seq });
+                    let n = shared.notify.load(Ordering::Relaxed);
+                    if n != 0 {
+                        let _ = PostMessageW(Some(HWND(n as *mut _)), WM_BACKDROP, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+            let mut cb = gpu::PostCb::default();
+            cb.res = [0.0, 0.0, 0.5 / src.w as f32, 0.5 / src.h as f32];
+            g.upload(&self.cb, &cb);
+            g.pass(&self.ps, &self.half.rtv, self.half.w, self.half.h, &[&src.srv], &[&self.cb], &g.blend_none, 1.0);
+            cb.res = [0.0, 0.0, 1.5 / self.half.w as f32, 1.5 / self.half.h as f32];
+            g.upload(&self.cb, &cb);
+            g.pass(&self.ps, &self.small.rtv, self.small.w, self.small.h, &[&self.half.srv], &[&self.cb], &g.blend_none, 1.0);
+            g.ctx.CopyResource(&self.staging[self.i], &self.small.tex);
+            self.pending[self.i] = true;
+            self.i = j;
+        }
+    }
+}
+
+fn frame_disps(v: (i32, i32, i32, i32), mons: &[RECT]) -> Vec<flux::Disp> {
+    let hh = v.3 as f32;
+    let mut d: Vec<flux::Disp> = mons
+        .iter()
+        .map(|m| flux::Disp {
+            x: ((m.left + m.right) as f32 / 2.0 - v.0 as f32) / hh,
+            y: ((m.top + m.bottom) as f32 / 2.0 - v.1 as f32) / hh,
+            hw: (m.right - m.left) as f32 / 2.0 / hh,
+            hh: (m.bottom - m.top) as f32 / 2.0 / hh,
+        })
+        .collect();
+    d.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+    d.truncate(3);
+    d
+}
+
+fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
+    let g = gpu::G::new()?;
+    let mut fl = flux::Flux::new(&g)?;
+    fl.kind_override = cfg.kind;
+    let levels = audio::spawn();
+    unsafe {
+        let hinst = GetModuleHandleW(None)?;
+        let cls = WStr::new("MacDesktopWallpaper");
+        let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: cls.pcwstr(), hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0), ..Default::default() };
+        RegisterClassExW(&wc);
+        'outer: loop {
+            let v = virtual_rect();
+            let mons = monitors();
+            let title = WStr::new("Mac Desktop Wallpaper");
+            let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls.pcwstr(), title.pcwstr(), WS_POPUP, v.0, v.1, v.2, v.3, None, None, Some(hinst.into()), None)?;
+            let parent = desktop_workerw();
+            if !parent.is_invalid() {
+                let _ = SetParent(hwnd, Some(parent));
+                let mut pr = RECT::default();
+                let _ = GetWindowRect(parent, &mut pr);
+                let _ = SetWindowPos(hwnd, None, v.0 - pr.left, v.1 - pr.top, v.2, v.3, SWP_NOZORDER | SWP_NOACTIVATE);
+            } else {
+                let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), v.0, v.1, v.2, v.3, SWP_NOACTIVATE);
+            }
+            let scale = quality_scale(&cfg.quality);
+            let (rw, rh) = (((v.2 as f32 * scale) as u32).max(64), ((v.3 as f32 * scale) as u32).max(64));
+            let mode_now = shared.mode.load(Ordering::Relaxed);
+            let target = Target::new(&g, hwnd, rw, rh, mode_now == 1)?;
+            let fin = g.tex(rw, rh, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+            let mut feed = Feed::new(&g, rw, rh)?;
+            fl.resize(&g, rw, rh, frame_disps(v, &mons), false);
+            let _ = ShowWindow(hwnd, SW_SHOWNA);
+            log_line(&format!("[wall] {}x{} span, rendering {rw}x{rh}, parent {:?}", v.2, v.3, parent.0));
+
+            let mut freq = 0i64;
+            let _ = windows::Win32::System::Performance::QueryPerformanceFrequency(&mut freq);
+            let qpc = || {
+                let mut c = 0i64;
+                let _ = windows::Win32::System::Performance::QueryPerformanceCounter(&mut c);
+                c as f64 / freq as f64
+            };
+            let timer = CreateWaitableTimerExW(None, PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0).unwrap_or_default();
+            let t0 = qpc();
+            let mut last = t0;
+            let mut sim_t = 0.0f64;
+            let mut locked = false;
+            let (mut covered, mut fullscreen) = (false, false);
+            let mut next_check = 0.0;
+            let mut last_mouse = POINT { x: i32::MIN, y: 0 };
+            let mut mouse_moved_at = -99.0;
+            let mut was_down = false;
+            let mut need_frame = true;
+            let mut first = true;
+            loop {
+                // window messages (we are a child of Explorer's window: never leave them waiting)
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                let mut rebuild = false;
+                while let Ok(c) = rx.try_recv() {
+                    match c {
+                        Cmd::Stop => {
+                            let _ = SetParent(hwnd, None);
+                            let _ = DestroyWindow(hwnd);
+                            levels.on.store(false, Ordering::Relaxed);
+                            break 'outer;
+                        }
+                        Cmd::Locked(l) => {
+                            locked = l;
+                            need_frame = true;
+                        }
+                        Cmd::Displays => rebuild = true,
+                        Cmd::Config(c) => {
+                            if c.quality != cfg.quality {
+                                rebuild = true;
+                            }
+                            if c.kind != fl.kind_override {
+                                fl.kind_override = c.kind;
+                                fl.change_soon();
+                            }
+                            cfg = c;
+                            need_frame = true;
+                        }
+                    }
+                }
+                let now = qpc() - t0;
+                if now > next_check {
+                    next_check = now + 1.0;
+                    let o = occlusion(&mons);
+                    covered = o.0;
+                    fullscreen = o.1;
+                    // Explorer restarted, or the window was pushed around: rebuild
+                    if !parent.is_invalid() && !IsWindow(Some(parent)).as_bool() {
+                        rebuild = true;
+                    }
+                    let nv = virtual_rect();
+                    if nv != v || monitors().len() != mons.len() {
+                        rebuild = true;
+                    }
+                    if shared.mode.load(Ordering::Relaxed) != mode_now {
+                        rebuild = true;
+                    }
+                }
+                if rebuild {
+                    let _ = SetParent(hwnd, None);
+                    let _ = DestroyWindow(hwnd);
+                    if !timer.is_invalid() {
+                        let _ = CloseHandle(timer);
+                    }
+                    drop(target);
+                    continue 'outer;
+                }
+                let paused = ((covered || locked) && !need_frame) || shared.diag_pause.load(Ordering::Relaxed);
+                let bits = shared.diag_bits.load(Ordering::Relaxed);
+                levels.on.store(cfg.audio && !paused && bits & 1 == 0, Ordering::Relaxed);
+                if paused {
+                    let _ = MsgWaitForMultipleObjects(None, false, 250, QS_ALLINPUT);
+                    last = qpc();
+                    continue;
+                }
+                // pacing: the frame time we want (Present(1) holds us to the display)
+                if bits & 4 != 0 {
+                    let _ = MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT);
+                }
+                let df = shared.diag_fps.load(Ordering::Relaxed);
+                let fps = if df > 0 { df } else if fullscreen { 30 } else { cfg.fps };
+                if fps > 0 && fps < 120 && !first {
+                    let due = last + 1.0 / fps as f64 - 0.0015;
+                    let wait = due - qpc();
+                    if wait > 0.0005 && !timer.is_invalid() {
+                        let li = -((wait * 1e7) as i64);
+                        let _ = SetWaitableTimerEx(timer, &li, 0, None, None, None, 0);
+                        let _ = MsgWaitForMultipleObjects(Some(&[timer]), false, 100, QS_ALLINPUT);
+                    }
+                }
+                first = false;
+                let tn = qpc();
+                let dt = ((tn - last) as f32).clamp(0.001, 0.05);
+                last = tn;
+                sim_t += dt as f64;
+
+                // pointer and clicks on the desktop
+                let mut input = flux::Input { audio: *levels.raw.lock().unwrap(), ..Default::default() };
+                if cfg.mouse {
+                    let mut p = POINT::default();
+                    let _ = GetCursorPos(&mut p);
+                    let fx = (p.x - v.0) as f32 / v.3 as f32;
+                    let fy = (p.y - v.1) as f32 / v.3 as f32;
+                    if p.x != last_mouse.x || p.y != last_mouse.y {
+                        if last_mouse.x != i32::MIN {
+                            input.ptr_vel = (((p.x - last_mouse.x) as f32 / v.3 as f32) / dt * 0.02, ((p.y - last_mouse.y) as f32 / v.3 as f32) / dt * 0.02);
+                        }
+                        last_mouse = p;
+                        mouse_moved_at = sim_t;
+                    }
+                    if sim_t - mouse_moved_at < 2.0 {
+                        input.ptr = Some((fx, fy));
+                    }
+                    let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+                    let down = (GetAsyncKeyState(if swapped { 2 } else { 1 }) as u16 & 0x8000) != 0;
+                    if down && !was_down && desktop_at(p.x, p.y) {
+                        input.clicks.push((fx, fy));
+                    }
+                    was_down = down;
+                }
+                if bits & 2 == 0 {
+                    fl.frame(&g, sim_t, dt, &input, &fin.rtv, fin.w, fin.h);
+                }
+                if bits & 4 == 0 {
+                    if let Ok(bb) = target.sc.GetBuffer::<ID3D11Texture2D>(0) {
+                        g.ctx.CopyResource(&bb, &fin.tex);
+                    }
+                }
+                if shared.want_backdrop.load(Ordering::Relaxed) {
+                    feed.run(&g, &fin, &shared, v, now);
+                }
+                let r = if bits & 4 == 0 { target.sc.Present(1, DXGI_PRESENT(0)) } else { g.ctx.Flush(); S_OK };
+                if r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_RESET {
+                    log_line("[wall] GPU device lost");
+                    let _ = SetParent(hwnd, None);
+                    let _ = DestroyWindow(hwnd);
+                    return Err(Error::from(r));
+                }
+                need_frame = false;
+                shared.frames.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `--leak-flux [w h secs]`: Flux frames offscreen at about 100 per second of real time,
+/// with the process heap counted before and after.
+pub fn leak_flux(w: u32, h: u32, secs: f32) {
+    let Ok(g) = gpu::G::new() else { return };
+    let Ok(mut fl) = flux::Flux::new(&g) else { return };
+    let v = virtual_rect();
+    let mons = monitors();
+    fl.resize(&g, w, h, frame_disps(v, &mons), false);
+    let Ok(fin) = g.tex(w, h, DXGI_FORMAT_B8G8R8A8_UNORM) else { return };
+    let t0 = std::time::Instant::now();
+    let mut last = 0.0f64;
+    let mut frame = |until: f32| {
+        while t0.elapsed().as_secs_f32() < until {
+            let t = t0.elapsed().as_secs_f64();
+            let dt = ((t - last) as f32).clamp(0.001, 0.05);
+            last = t;
+            fl.frame(&g, t, dt, &flux::Input::default(), &fin.rtv, fin.w, fin.h);
+            unsafe { g.ctx.Flush() };
+            std::thread::sleep(std::time::Duration::from_millis(9));
+        }
+    };
+    frame(5.0);
+    let a = crate::selftest::heap_census();
+    frame(5.0 + secs);
+    let _ = read_tex(&g, &fin);
+    let b = crate::selftest::heap_census();
+    for l in crate::selftest::census_diff(&a, &b) {
+        log_line(&format!("[rs] leak-flux {w}x{h} {secs}s: {l}"));
+    }
+}
+
+/// The wallpaper thread's once-a-second checks (leak census).
+pub fn occlusion_probe() {
+    let mons = monitors();
+    let _ = occlusion(&mons);
+    let _ = virtual_rect();
+    unsafe {
+        let _ = IsWindow(Some(desktop_workerw()));
+    }
+}
+
+/// `--leak-test`: the wallpaper thread's per-frame work (Flux, the UI feed, the occlusion
+/// check) offscreen, measured by the caller.
+pub fn leak_probe(measure: &mut dyn FnMut(&str, usize, &mut dyn FnMut(usize))) {
+    let Ok(g) = gpu::G::new() else { return };
+    let Ok(mut fl) = flux::Flux::new(&g) else { return };
+    let (w, h) = (1920u32, 540u32);
+    let v = virtual_rect();
+    let mons = monitors();
+    fl.resize(&g, w, h, frame_disps(v, &mons), false);
+    let Ok(fin) = g.tex(w, h, DXGI_FORMAT_B8G8R8A8_UNORM) else { return };
+    let Ok(mut feed) = Feed::new(&g, w, h) else { return };
+    let shared = Shared { backdrop: Mutex::new(None), notify: AtomicIsize::new(0), running: AtomicBool::new(true), want_backdrop: AtomicBool::new(true), diag_fps: std::sync::atomic::AtomicU32::new(0), diag_pause: AtomicBool::new(false), diag_bits: std::sync::atomic::AtomicU32::new(0), mode: std::sync::atomic::AtomicU32::new(0), frames: std::sync::atomic::AtomicU64::new(0) };
+    measure("occlusion", 1000, &mut |_| {
+        let _ = occlusion(&mons);
+    });
+    let mut t = 0.0f64;
+    measure("flux-frame+feed", 4000, &mut |i| {
+        t += 1.0 / 60.0;
+        let input = flux::Input::default();
+        fl.frame(&g, t, 1.0 / 60.0, &input, &fin.rtv, fin.w, fin.h);
+        feed.run(&g, &fin, &shared, v, t * 4.0);
+        if i % 16 == 0 {
+            let _ = read_tex(&g, &feed.small);
+        }
+        let _ = shared.backdrop.lock().unwrap().take();
+    });
+    // the real swap chain path, on a window placed off every display
+    unsafe {
+        let Ok(hinst) = GetModuleHandleW(None) else { return };
+        let cls = WStr::new("MacDesktopLeakProbe");
+        let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: cls.pcwstr(), ..Default::default() };
+        RegisterClassExW(&wc);
+        let title = WStr::new("leak probe");
+        let Ok(hwnd) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls.pcwstr(), title.pcwstr(), WS_POPUP, -30000, -30000, w as i32, h as i32, None, None, Some(hinst.into()), None) else { return };
+        let _ = ShowWindow(hwnd, SW_SHOWNA);
+        if let Ok(target) = Target::new(&g, hwnd, w, h, false) {
+            measure("flux+present", 2000, &mut |_| {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+                t += 1.0 / 60.0;
+                fl.frame(&g, t, 1.0 / 60.0, &flux::Input::default(), &fin.rtv, fin.w, fin.h);
+                if let Ok(bb) = target.sc.GetBuffer::<ID3D11Texture2D>(0) {
+                    g.ctx.CopyResource(&bb, &fin.tex);
+                }
+                feed.run(&g, &fin, &shared, v, t * 4.0);
+                let _ = shared.backdrop.lock().unwrap().take();
+                let _ = target.sc.Present(1, DXGI_PRESENT(0));
+            });
+        }
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+// ------------------------------------------------------------------ offscreen preview
+/// Renders the scene offscreen and saves PNGs (to check the look without touching the
+/// desktop): a 2-display span, frames over time and through a change of piece.
+pub fn preview(out: &std::path::Path, kind: Option<u32>, secs: f32) {
+    let g = match gpu::G::new() {
+        Ok(g) => g,
+        Err(e) => {
+            log_line(&format!("[wall] preview gpu: {e}"));
+            return;
+        }
+    };
+    let mut fl = match flux::Flux::new(&g) {
+        Ok(f) => f,
+        Err(e) => {
+            log_line(&format!("[wall] preview flux: {e}"));
+            return;
+        }
+    };
+    let (w, h) = (1920u32, 540u32);
+    fl.kind_override = kind;
+    fl.hold = (secs * 0.45, secs * 0.45);
+    fl.crossfade = secs * 0.35;
+    let disps = vec![flux::Disp { x: 0.8889, y: 0.5, hw: 0.8889, hh: 0.5 }, flux::Disp { x: 2.6667, y: 0.5, hw: 0.8889, hh: 0.5 }];
+    fl.resize(&g, w, h, disps, false);
+    let fin = g.tex(w, h, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
+    let wic: windows::Win32::Graphics::Imaging::IWICImagingFactory = unsafe { windows::Win32::System::Com::CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER).unwrap() };
+    let dt = 1.0 / 60.0;
+    let total = (secs / dt) as u32;
+    let shots = [0.2f32, 0.44, 0.55, 0.65, 0.8, 0.999];
+    let mut si = 0;
+    let t0 = std::time::Instant::now();
+    for i in 0..total {
+        let t = i as f64 * dt as f64;
+        fl.frame(&g, t, dt, &flux::Input::default(), &fin.rtv, w, h);
+        if si < shots.len() && i as f32 >= shots[si] * total as f32 {
+            let px = read_tex(&g, &fin);
+            let p = out.join(format!("flux-{}-{si}.png", kind.map(|k| k.to_string()).unwrap_or_else(|| "r".into())));
+            let _ = crate::gfx::save_png(&wic, &p, w, h, &px, false);
+            si += 1;
+        }
+    }
+    log_line(&format!("[wall] preview {total} frames in {:.2}s", t0.elapsed().as_secs_f32()));
+}
+
+pub fn read_tex(g: &gpu::G, t: &gpu::Tex) -> Vec<u8> {
+    unsafe {
+        let d = D3D11_TEXTURE2D_DESC {
+            Width: t.w,
+            Height: t.h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_STAGING,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..Default::default()
+        };
+        let mut st = None;
+        if g.dev.CreateTexture2D(&d, None, Some(&mut st)).is_err() {
+            return vec![];
+        }
+        let st = st.unwrap();
+        g.ctx.CopyResource(&st, &t.tex);
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        let mut px = vec![0u8; (t.w * t.h * 4) as usize];
+        if g.ctx.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m)).is_ok() {
+            for y in 0..t.h as usize {
+                std::ptr::copy_nonoverlapping((m.pData as *const u8).add(y * m.RowPitch as usize), px.as_mut_ptr().add(y * t.w as usize * 4), t.w as usize * 4);
+            }
+            g.ctx.Unmap(&st, 0);
+        }
+        px
+    }
+}

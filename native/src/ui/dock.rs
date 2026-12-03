@@ -1,0 +1,447 @@
+// The Dock: pinned and running apps, Downloads and Trash on a Liquid Glass shelf at the
+// bottom of the main display. Icons magnify under the pointer, running apps have a dot,
+// launching bounces, and with autohide it slides away until the pointer reaches the edge.
+// Outside the shelf the window lets every click through to what is below.
+use super::*;
+use crate::app::{Act, State};
+use crate::gfx::{Glass, R};
+use crate::sys::apps::DockItem;
+use crate::util::{approach, now};
+
+const GAP: f32 = 2.0;
+const PADX: f32 = 6.0;
+const SEP_W: f32 = 13.0;
+const BOTTOM_PAD: f32 = 7.0;
+const BOTTOM: f32 = 6.0;
+const TIP: f32 = 44.0;
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Hit {
+    Item(String),
+}
+
+pub struct Dock {
+    pub win: Win,
+    items: Vec<DockItem>,
+    hits: Hits<Hit>,
+    s0: f32,
+    s: f32,
+    mag: f32,
+    autohide: bool,
+    magnify: bool,
+    shown: bool,
+    slide: f32, // 0 shown .. 1 hidden
+    inside: bool,
+    amp: f32,
+    mouse_x: Option<f32>,
+    hovered: Option<String>,
+    pressed: Option<String>,
+    bounce: Vec<(String, f64)>,
+    hide_at: Option<f64>,
+    reveal_at: Option<f64>,
+    pub menu_open: bool,
+    shift: f32,
+    max_size: f32,
+    rect: R, // the shelf as drawn (DIPs)
+    last_t: f64,
+    mon: Option<Mon>,
+    ptr: Option<(f32, f32)>,
+}
+
+impl Dock {
+    pub fn new(gpu: &Gpu) -> Dock {
+        let mut win = Win::new(gpu, Style::Bar, "Dock");
+        // clicks pass through until the pointer is over the shelf
+        win.set_through(true);
+        Dock {
+            win,
+            items: vec![],
+            hits: Hits::default(),
+            s0: 52.0,
+            s: 52.0,
+            mag: 1.75,
+            autohide: true,
+            magnify: true,
+            shown: true,
+            slide: 0.0,
+            inside: false,
+            amp: 0.0,
+            mouse_x: None,
+            hovered: None,
+            pressed: None,
+            bounce: vec![],
+            hide_at: None,
+            reveal_at: None,
+            menu_open: false,
+            shift: 0.0,
+            max_size: 52.0,
+            rect: R::new(0.0, 0.0, 0.0, 0.0),
+            last_t: now(),
+            mon: None,
+            ptr: None,
+        }
+    }
+
+    pub fn configure(&mut self, st: &State) {
+        self.s0 = st.dock_size.clamp(24.0, 128.0);
+        self.mag = st.dock_mag.clamp(1.0, 3.0);
+        self.magnify = st.dock_magnify;
+        if self.autohide != st.dock_autohide {
+            self.autohide = st.dock_autohide;
+            if !self.autohide {
+                self.show_now();
+            } else {
+                self.hide_at = Some(now() + 0.8);
+            }
+        }
+        let mut items = st.dock.clone();
+        items.push(DockItem { id: "__sep".into(), name: String::new(), svg: None, icon_src: None, running: false, pinned: false });
+        items.push(DockItem { id: "downloads".into(), name: "Downloads".into(), svg: Some("downloads".into()), icon_src: None, running: false, pinned: false });
+        items.push(DockItem { id: "trash".into(), name: "Trash".into(), svg: Some(if st.trash_full { "trashFull" } else { "trash" }.into()), icon_src: None, running: false, pinned: false });
+        if items != self.items {
+            self.items = items;
+            self.win.dirty = true;
+        }
+    }
+
+    pub fn place(&mut self, gpu: &Gpu, m: &Mon) {
+        self.mon = Some(*m);
+        let wd = (m.rc.right - m.rc.left) as f32 / m.scale;
+        let hd = self.s0 * self.mag.max(1.0) + 16.0 + BOTTOM + TIP;
+        let y = m.rc.bottom - (hd * m.scale).round() as i32;
+        self.win.place(gpu, m.rc.left, y, wd, hd, m.scale);
+        self.win.show(true);
+        self.fit();
+    }
+
+    fn fit(&mut self) {
+        let n = self.items.iter().filter(|i| i.id != "__sep").count() as f32;
+        let seps = (self.items.len() as f32 - n).max(0.0);
+        let mut s = self.s0;
+        if n > 0.0 {
+            let avail = self.win.w as f32 / self.win.scale - 24.0 - PADX * 2.0 - seps * SEP_W - (n + seps - 1.0) * GAP;
+            s = (avail / n).floor().clamp(24.0, self.s0);
+        }
+        self.s = s;
+    }
+
+    fn show_now(&mut self) {
+        self.hide_at = None;
+        self.shown = true;
+    }
+
+    /// Self-test: as if the pointer rested over the shelf at `x` (DIPs).
+    pub fn force_hover(&mut self, x: f32, y: f32) {
+        self.inside = true;
+        self.shown = true;
+        self.slide = 0.0;
+        self.amp = 1.0;
+        self.mouse_x = Some(x);
+        self.ptr = Some((x, y));
+        self.hovered = match self.hits.at(x, y) {
+            Some(Hit::Item(id)) => Some(id),
+            None => None,
+        };
+    }
+    pub fn shelf(&self) -> R {
+        self.rect
+    }
+
+    pub fn visible(&self) -> bool {
+        self.win.shown && self.slide < 0.999
+    }
+
+    pub fn bounce(&mut self, id: &str) {
+        self.bounce.retain(|b| b.0 != id);
+        self.bounce.push((id.to_string(), now()));
+    }
+
+    pub fn animating(&self) -> bool {
+        let target_amp = if self.inside && !self.menu_open && self.magnify { 1.0 } else { 0.0 };
+        let target_slide = if self.shown { 0.0 } else { 1.0 };
+        (self.amp - target_amp).abs() > 0.005 || (self.slide - target_slide).abs() > 0.002 || !self.bounce.is_empty()
+    }
+
+    /// The pointer anywhere on screen (physical px), polled by the app.
+    pub fn pointer(&mut self, sx: i32, sy: i32, acts: &mut Vec<Act>) {
+        let Some(m) = self.mon else { return };
+        let t = now();
+        let (x, y) = self.win.to_local(sx, sy);
+        let on_mon = sx >= m.rc.left && sx < m.rc.right && sy >= m.rc.top && sy <= m.rc.bottom;
+        let hd = self.win.h as f32 / self.win.scale;
+        if self.autohide && !self.shown {
+            if on_mon && sy >= m.rc.bottom - 4 {
+                if self.reveal_at.is_none() {
+                    self.reveal_at = Some(t + 0.09);
+                }
+            } else {
+                self.reveal_at = None;
+            }
+        }
+        let r = self.rect;
+        let top = if self.inside { (r.b() - BOTTOM_PAD - self.max_size).min(r.y) } else { r.y };
+        let over = self.shown && self.slide < 0.5 && on_mon && x >= r.x - 2.0 && x <= r.r() + 2.0 && y >= top - 2.0 && y <= hd;
+        if over != self.inside {
+            self.inside = over;
+            self.win.set_through(!over);
+            if over {
+                self.hide_at = None;
+            } else {
+                self.hovered = None;
+                if self.autohide {
+                    self.hide_at = Some(t + 0.45);
+                }
+            }
+            self.win.dirty = true;
+        } else if self.autohide && self.shown && !over && !self.menu_open {
+            if on_mon && sy >= m.rc.bottom - 4 {
+                self.hide_at = None;
+            } else if self.hide_at.is_none() {
+                self.hide_at = Some(t + 0.6);
+            }
+        }
+        if over {
+            if self.mouse_x != Some(x) {
+                self.mouse_x = Some(x);
+                self.win.dirty = true;
+            }
+            let h = match self.hits.at(x, y) {
+                Some(Hit::Item(id)) => Some(id),
+                None => None,
+            };
+            if h != self.hovered {
+                self.hovered = h;
+                self.win.dirty = true;
+            }
+            self.ptr = Some((x, y));
+        } else {
+            self.ptr = None;
+        }
+        let _ = acts;
+    }
+
+    pub fn event(&mut self, ev: &Ev, acts: &mut Vec<Act>) {
+        match *ev {
+            Ev::Down(_, x, y, b) => {
+                if let Some(Hit::Item(id)) = self.hits.at(x, y) {
+                    if b == 0 {
+                        self.pressed = Some(id);
+                        self.win.dirty = true;
+                    } else if id != "__sep" {
+                        let r = self.hits.rect_of(|h| *h == Hit::Item(id.clone())).unwrap_or(self.rect);
+                        let ax = self.win.x + ((r.cx() + self.shift) * self.win.scale) as i32;
+                        let ay = self.win.y + ((r.y - 8.0) * self.win.scale) as i32;
+                        self.hovered = None;
+                        acts.push(Act::DockMenu { id, x: ax, y: ay });
+                    }
+                }
+            }
+            Ev::Up(_, x, y, 0) => {
+                let p = self.pressed.take();
+                self.win.dirty = true;
+                if let (Some(Hit::Item(id)), Some(pid)) = (self.hits.at(x, y), p) {
+                    if id == pid && id != "__sep" {
+                        acts.push(Act::DockClick(id));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn tick(&mut self) {
+        let t = now();
+        let dt = ((t - self.last_t) as f32).clamp(0.0, 0.1);
+        self.last_t = t;
+        if let Some(r) = self.reveal_at {
+            if t >= r {
+                self.reveal_at = None;
+                self.show_now();
+                self.win.dirty = true;
+            }
+        }
+        if let Some(h) = self.hide_at {
+            if t >= h {
+                self.hide_at = None;
+                if self.autohide && !self.inside && !self.menu_open {
+                    self.shown = false;
+                    self.hovered = None;
+                }
+            }
+        }
+        let ta = if self.inside && !self.menu_open && self.magnify { 1.0 } else { 0.0 };
+        let na = approach(self.amp, ta, 16.0, dt);
+        let na = if (na - ta).abs() < 0.005 { ta } else { na };
+        let ts = if self.shown { 0.0 } else { 1.0 };
+        let ns = approach(self.slide, ts, if self.shown { 11.0 } else { 9.0 }, dt);
+        let ns = if (ns - ts).abs() < 0.002 { ts } else { ns };
+        if na != self.amp || ns != self.slide {
+            self.amp = na;
+            self.slide = ns;
+            self.win.dirty = true;
+        }
+        let before = self.bounce.len();
+        let running: Vec<String> = self.items.iter().filter(|i| i.running).map(|i| i.id.clone()).collect();
+        self.bounce.retain(|(id, t0)| {
+            let e = t - t0;
+            let cycles = (e / 0.62).floor();
+            let done = (running.contains(id) && e > 1.1) || e > 5.5;
+            !(done && (e - cycles * 0.62) < 0.05)
+        });
+        if !self.bounce.is_empty() || before != self.bounce.len() {
+            self.win.dirty = true;
+        }
+    }
+
+    pub fn paint(&mut self, gpu: &Gpu, st: &State, imgs: &mut IconImages, icons: &mut crate::sys::icons::Icons) {
+        self.fit();
+        let s = self.s;
+        let wd = self.win.w as f32 / self.win.scale;
+        let hd = self.win.h as f32 / self.win.scale;
+        // base layout
+        let mut centers = vec![];
+        let mut x = 0.0;
+        for it in &self.items {
+            let w = if it.id == "__sep" { SEP_W } else { s };
+            centers.push(x + w / 2.0);
+            x += w + GAP;
+        }
+        let total_base = x - GAP + PADX * 2.0;
+        let left0 = (wd - total_base) / 2.0 + PADX;
+        let m = if self.magnify { (self.mag - 1.0) * self.amp } else { 0.0 };
+        let mut max_size = s;
+        let sizes: Vec<f32> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| {
+                if it.id == "__sep" {
+                    return SEP_W;
+                }
+                let mut k = 1.0;
+                if m > 0.0 {
+                    if let Some(mx) = self.mouse_x {
+                        let d = (mx - (left0 + centers[i])).abs() / (s * 3.1);
+                        if d < 1.0 {
+                            k = 1.0 + m * ((std::f32::consts::PI * d).cos() + 1.0) / 2.0;
+                        }
+                    }
+                }
+                let sz = s * k;
+                max_size = max_size.max(sz);
+                sz
+            })
+            .collect();
+        self.max_size = max_size;
+        // keep the icon under the pointer under the pointer while the row grows
+        let base_w = |i: usize| if self.items[i].id == "__sep" { SEP_W } else { s };
+        let mut shift = 0.0;
+        if self.amp > 0.0 && !sizes.is_empty() {
+            if let Some(mx) = self.mouse_x {
+                let u = mx - left0;
+                let mut k = 0;
+                while k < sizes.len() - 1 && u > centers[k] + base_w(k) / 2.0 + GAP / 2.0 {
+                    k += 1;
+                }
+                let f = ((u - (centers[k] - base_w(k) / 2.0)) / base_w(k)).clamp(0.0, 1.0);
+                let mut before = 0.0;
+                let mut total = 0.0;
+                for (i, w) in sizes.iter().enumerate() {
+                    if i < k {
+                        before += w + GAP;
+                    }
+                    total += w + if i > 0 { GAP } else { 0.0 };
+                }
+                let under = before + f * sizes[k];
+                let grow = total + PADX * 2.0 - total_base;
+                shift = (u - under + grow / 2.0).clamp(-grow / 2.0, grow / 2.0);
+            }
+        }
+        self.shift = shift;
+        let lg = st.liquid_glass;
+        let dock_h = s + if lg { 16.0 } else { 14.0 };
+        let slide_px = self.slide * (s + 40.0 + BOTTOM);
+        let shelf = R::new(left0 - PADX + shift, hd - BOTTOM - dock_h + slide_px, total_base, dock_h);
+        self.rect = shelf;
+        let dark = st.dark;
+        let items = self.items.clone();
+        let hovered = self.hovered.clone();
+        let pressed = self.pressed.clone();
+        let bounce = self.bounce.clone();
+        let hits = &mut self.hits;
+        let ptr = self.ptr;
+        let t = now();
+        self.win.draw(gpu, dark, &mut |p| {
+            hits.clear();
+            if self.slide >= 0.999 {
+                return;
+            }
+            // the shelf: the row grows to the magnified width
+            let grown: f32 = sizes.iter().sum::<f32>() + GAP * (sizes.len().max(1) - 1) as f32 + PADX * 2.0;
+            let bg = R::new(wd / 2.0 - grown / 2.0 + shift + (total_base - grown) * 0.0, shelf.y, grown, shelf.h);
+            let bg = R::new(bg.x.max(shelf.x - (grown - total_base)), bg.y, bg.w, bg.h);
+            let tint = if dark { C::rgba(24, 24, 28, 0.16) } else { C::white(0.1) };
+            p.glass(bg, &Glass { radius: if lg { 24.0 } else { 19.0 }, band: 16.0, disp: if lg { 38.0 } else { 0.0 }, frost: if lg { 0.3 } else { 0.85 }, tint, rim: 1.0, shadow: 0.26, shadow_blur: 17.0, shadow_y: 12.0, opacity: 1.0, pointer: ptr });
+            if !lg {
+                p.rrect_stroke(bg.inset(0.3), 19.0, 0.6, if dark { C::white(0.2) } else { C::white(0.45) });
+            }
+            // icons along the bottom of the shelf
+            let mut x = bg.x + PADX;
+            let base_y = bg.b() - BOTTOM_PAD;
+            for (i, it) in items.iter().enumerate() {
+                let sz = sizes[i];
+                if it.id == "__sep" {
+                    let sx = x + SEP_W / 2.0;
+                    p.fill(R::new(sx - 0.5, bg.y + 9.0, 1.0, bg.h - 11.0), if dark { C::white(0.25) } else { C::black(0.18) });
+                    x += SEP_W + GAP;
+                    continue;
+                }
+                let mut r = R::new(x, base_y - sz, sz, sz);
+                hits.add(R::new(r.x - GAP / 2.0, r.y.min(bg.y), r.w + GAP, bg.b() - r.y.min(bg.y)), Hit::Item(it.id.clone()));
+                if let Some((_, t0)) = bounce.iter().find(|b| b.0 == it.id) {
+                    let e = ((t - t0) % 0.62 / 0.62) as f32;
+                    let k = if e < 0.45 {
+                        let u = e / 0.45;
+                        1.0 - (1.0 - u).powi(2)
+                    } else {
+                        let u = (e - 0.45) / 0.55;
+                        1.0 - u * u
+                    };
+                    r = r.off(0.0, -k * s * 0.62);
+                }
+                // soft shadow under the icon
+                p.squircle(r.inset(r.w * 0.04).off(0.0, 1.5), C::black(0.1));
+                p.squircle(r.inset(r.w * 0.02).off(0.0, 2.5), C::black(0.05));
+                if let Some(k) = &it.svg {
+                    if let Some(svg) = st.svgs.app.get(k) {
+                        p.svg(svg, r, C::black(1.0));
+                    }
+                } else if let Some(img) = it.icon_src.as_ref().and_then(|src| imgs.get(gpu_of(p), icons, src)) {
+                    p.image(img, r, 1.0);
+                } else {
+                    generic_icon(p, r, &it.name);
+                }
+                if pressed.as_deref() == Some(it.id.as_str()) {
+                    p.squircle(r.inset(r.w * 0.04), C::black(0.35));
+                }
+                if it.running {
+                    let c = if dark { C::white(0.85) } else { C::black(0.75) };
+                    p.circle(x + sz / 2.0, base_y + 4.0, 2.0, c);
+                }
+                if hovered.as_deref() == Some(it.id.as_str()) && !self.menu_open {
+                    let (tw, th) = p.gpu.measure(&it.name, 13.0, 500);
+                    let tr = R::new(r.cx() - tw / 2.0 - 11.0, r.y - 36.0, tw + 22.0, th + 8.0);
+                    let tb = if dark { C::rgba(40, 40, 46, 0.86) } else { C::rgba(250, 250, 252, 0.86) };
+                    p.rrect(tr, 10.0, tb);
+                    p.rrect_stroke(tr.inset(0.25), 10.0, 0.5, if dark { C::white(0.25) } else { C::black(0.18) });
+                    p.text_in(&it.name, tr, 13.0, 500, if dark { C::hex("#f5f5f7") } else { C::hex("#1d1d1f") }, crate::gfx::Align::Center);
+                }
+                x += sz + GAP;
+            }
+        });
+    }
+}
+
+fn gpu_of<'a>(p: &Paint<'a>) -> &'a Gpu {
+    p.gpu
+}

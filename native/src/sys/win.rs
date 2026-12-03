@@ -1,0 +1,565 @@
+// Windows of other apps (what the taskbar would show), focusing, window operations,
+// synthetic keys, app bars, the Windows taskbar, power and the Recycle Bin.
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::System::Power::*;
+use windows::Win32::System::Shutdown::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::util::{from_wide, WStr};
+
+const SKIP_CLASSES: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+    "XamlExplorerHostIslandWindow",
+    "NotifyIconOverflowWindow",
+    "Shell_InputSwitchTopLevelWindow",
+    "ForegroundStaging",
+    "MultitaskingViewFrame",
+    "TaskManagerWindow_hidden",
+];
+const SKIP_EXES: &[&str] = &[
+    "textinputhost.exe",
+    "shellexperiencehost.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "startmenuexperiencehost.exe",
+    "lockapp.exe",
+    "applicationframehost.exe",
+    "widgets.exe",
+    "shellhost.exe",
+];
+
+#[derive(Clone, Debug)]
+pub struct AppWin {
+    pub hwnd: HWND,
+    pub pid: u32,
+    pub cls: String,
+    pub exe: String,
+    pub base: String,
+    pub aumid: String,
+    pub title: String,
+    pub minimized: bool,
+}
+unsafe impl Send for AppWin {}
+
+pub fn class_name(h: HWND) -> String {
+    let mut b = [0u16; 256];
+    let n = unsafe { GetClassNameW(h, &mut b) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+pub fn title(h: HWND) -> String {
+    unsafe {
+        let n = GetWindowTextLengthW(h);
+        if n <= 0 {
+            return String::new();
+        }
+        let mut b = vec![0u16; n as usize + 2];
+        let k = GetWindowTextW(h, &mut b);
+        String::from_utf16_lossy(&b[..k.max(0) as usize])
+    }
+}
+pub fn pid_of(h: HWND) -> u32 {
+    let mut p = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
+    p
+}
+pub fn cloaked(h: HWND) -> bool {
+    let mut c = 0u32;
+    unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut c as *mut u32 as _, 4).is_ok() && c != 0 }
+}
+
+struct Proc {
+    exe: String,
+    aumid: String,
+    t: f64,
+}
+static PROCS: Mutex<Option<HashMap<u32, Proc>>> = Mutex::new(None);
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetApplicationUserModelId(h: HANDLE, len: *mut u32, buf: *mut u16) -> i32;
+}
+
+/// (exe path, AppUserModelID) of a process; cached for 30 s.
+pub fn proc_info(pid: u32) -> (String, String) {
+    let now = crate::util::now();
+    let mut g = PROCS.lock().unwrap();
+    let m = g.get_or_insert_with(HashMap::new);
+    if let Some(p) = m.get(&pid) {
+        if now - p.t < 30.0 {
+            return (p.exe.clone(), p.aumid.clone());
+        }
+    }
+    let (mut exe, mut aumid) = (String::new(), String::new());
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            let mut buf = [0u16; 1040];
+            let mut size = buf.len() as u32;
+            if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size).is_ok() {
+                exe = String::from_utf16_lossy(&buf[..size as usize]);
+            }
+            let mut ab = [0u16; 520];
+            let mut alen = ab.len() as u32;
+            if GetApplicationUserModelId(h, &mut alen, ab.as_mut_ptr()) == 0 {
+                aumid = from_wide(&ab);
+            }
+            let _ = CloseHandle(h);
+        }
+    }
+    if m.len() > 500 {
+        m.retain(|_, v| now - v.t < 30.0);
+    }
+    m.insert(pid, Proc { exe: exe.clone(), aumid: aumid.clone(), t: now });
+    (exe, aumid)
+}
+
+unsafe extern "system" fn enum_child_pid(h: HWND, lp: LPARAM) -> BOOL {
+    let st = &mut *(lp.0 as *mut (u32, u32));
+    let p = pid_of(h);
+    if p != 0 && p != st.0 {
+        st.1 = p;
+        return FALSE;
+    }
+    TRUE
+}
+
+pub fn describe(h: HWND) -> AppWin {
+    let mut pid = pid_of(h);
+    let cls = class_name(h);
+    if cls == "ApplicationFrameWindow" {
+        let mut st = (pid, 0u32);
+        unsafe {
+            let _ = EnumChildWindows(Some(h), Some(enum_child_pid), LPARAM(&mut st as *mut _ as isize));
+        }
+        if st.1 != 0 {
+            pid = st.1;
+        }
+    }
+    let (exe, aumid) = proc_info(pid);
+    let base = exe.rsplit('\\').next().unwrap_or("").to_lowercase();
+    AppWin { hwnd: h, pid, cls, exe, base, aumid, title: String::new(), minimized: false }
+}
+
+unsafe extern "system" fn enum_apps(h: HWND, lp: LPARAM) -> BOOL {
+    let out = &mut *(lp.0 as *mut Vec<AppWin>);
+    if !IsWindowVisible(h).as_bool() {
+        return TRUE;
+    }
+    if GetWindow(h, GW_OWNER).map(|o| !o.is_invalid()).unwrap_or(false) {
+        return TRUE;
+    }
+    let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+    if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 || cloaked(h) {
+        return TRUE;
+    }
+    let t = title(h);
+    if t.is_empty() {
+        return TRUE;
+    }
+    let mut d = describe(h);
+    if SKIP_CLASSES.contains(&d.cls.as_str()) || d.pid == GetCurrentProcessId() || d.exe.is_empty() || SKIP_EXES.contains(&d.base.as_str()) {
+        return TRUE;
+    }
+    d.title = t;
+    d.minimized = IsIconic(h).as_bool();
+    out.push(d);
+    TRUE
+}
+
+/// Top-level app windows, front to back, roughly what the Windows taskbar shows.
+pub fn list_app_windows() -> Vec<AppWin> {
+    let mut v = vec![];
+    unsafe {
+        let _ = EnumWindows(Some(enum_apps), LPARAM(&mut v as *mut _ as isize));
+    }
+    v
+}
+
+pub fn foreground() -> Option<AppWin> {
+    unsafe {
+        let h = GetForegroundWindow();
+        if h.is_invalid() {
+            return None;
+        }
+        let mut d = describe(h);
+        d.title = title(h);
+        Some(d)
+    }
+}
+
+pub fn alive(h: HWND) -> bool {
+    unsafe { !h.is_invalid() && IsWindow(Some(h)).as_bool() }
+}
+pub fn minimized(h: HWND) -> bool {
+    unsafe { IsIconic(h).as_bool() }
+}
+
+fn key(vk: u16, up: bool) {
+    let ext = matches!(vk, 0x21..=0x28 | 0x2e | 0x5b | 0xad..=0xb3);
+    let mut flags = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
+    if ext {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    let inp = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+    unsafe { SendInput(&[inp], std::mem::size_of::<INPUT>() as i32) };
+}
+
+pub fn focus(h: HWND) -> bool {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
+        if GetForegroundWindow() == h {
+            return true;
+        }
+        let fg = GetForegroundWindow();
+        let fg_thread = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let me = GetCurrentThreadId();
+        if fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool() {
+            let _ = BringWindowToTop(h);
+            let _ = SetForegroundWindow(h);
+            let _ = AttachThreadInput(me, fg_thread, false);
+        }
+        if GetForegroundWindow() != h {
+            // the Alt trick, masked with an unassigned key so no app sees a lone Alt
+            key(0x12, false);
+            key(0xE8, false);
+            key(0xE8, true);
+            let _ = SetForegroundWindow(h);
+            key(0x12, true);
+            let _ = BringWindowToTop(h);
+        }
+        GetForegroundWindow() == h
+    }
+}
+
+pub fn window_op(h: HWND, op: &str) {
+    unsafe {
+        match op {
+            "minimize" => {
+                let _ = ShowWindow(h, SW_MINIMIZE);
+            }
+            "zoom" => {
+                let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+            }
+            "restore" => {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            "close" => {
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn vk_of(name: &str) -> Option<u16> {
+    Some(match name {
+        "ctrl" | "control" => 0x11,
+        "shift" => 0x10,
+        "alt" => 0x12,
+        "win" => 0x5b,
+        "enter" => 0x0d,
+        "esc" => 0x1b,
+        "tab" => 0x09,
+        "space" => 0x20,
+        "backspace" => 0x08,
+        "delete" => 0x2e,
+        "left" => 0x25,
+        "up" => 0x26,
+        "right" => 0x27,
+        "down" => 0x28,
+        "home" => 0x24,
+        "end" => 0x23,
+        "pgup" => 0x21,
+        "pgdn" => 0x22,
+        "plus" => 0xbb,
+        "minus" => 0xbd,
+        "comma" => 0xbc,
+        "period" => 0xbe,
+        "f1" => 0x70,
+        "f2" => 0x71,
+        "f3" => 0x72,
+        "f4" => 0x73,
+        "f5" => 0x74,
+        "f11" => 0x7a,
+        "f12" => 0x7b,
+        "volmute" => 0xad,
+        "voldown" => 0xae,
+        "volup" => 0xaf,
+        "next" => 0xb0,
+        "prev" => 0xb1,
+        "stop" => 0xb2,
+        "playpause" => 0xb3,
+        s if s.chars().count() == 1 => s.to_uppercase().chars().next().unwrap() as u16,
+        _ => return None,
+    })
+}
+
+/// Press a combination such as "ctrl+shift+n" in the app in front.
+pub fn send_keys(combo: &str) {
+    let codes: Vec<u16> = combo.to_lowercase().split('+').filter_map(|s| vk_of(s.trim())).collect();
+    for &c in &codes {
+        key(c, false);
+    }
+    for &c in codes.iter().rev() {
+        key(c, true);
+    }
+}
+
+// ------------------------------------------------------------------ app bars + taskbar
+const ABM_NEW: u32 = 0;
+const ABM_REMOVE: u32 = 1;
+const ABM_QUERYPOS: u32 = 2;
+const ABM_SETPOS: u32 = 3;
+const ABM_GETSTATE: u32 = 4;
+const ABM_SETSTATE: u32 = 10;
+
+fn abd(h: HWND) -> APPBARDATA {
+    APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: h, uCallbackMessage: WM_USER + 0x1a0, uEdge: 1, rc: RECT::default(), lParam: LPARAM(0) }
+}
+
+static BARS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+/// Reserve a strip at the top of a display (physical px). Returns the rect granted.
+pub fn appbar_set(h: HWND, rc: RECT) -> RECT {
+    unsafe {
+        let mut d = abd(h);
+        let mut bars = BARS.lock().unwrap();
+        if !bars.contains(&(h.0 as isize)) {
+            SHAppBarMessage(ABM_NEW, &mut d);
+            bars.push(h.0 as isize);
+        }
+        let height = rc.bottom - rc.top;
+        d.uEdge = 1;
+        d.rc = rc;
+        SHAppBarMessage(ABM_QUERYPOS, &mut d);
+        d.rc.bottom = d.rc.top + height;
+        SHAppBarMessage(ABM_SETPOS, &mut d);
+        d.rc
+    }
+}
+pub fn appbar_remove(h: HWND) {
+    let mut bars = BARS.lock().unwrap();
+    if let Some(i) = bars.iter().position(|&x| x == h.0 as isize) {
+        bars.remove(i);
+        let mut d = abd(h);
+        unsafe { SHAppBarMessage(ABM_REMOVE, &mut d) };
+    }
+}
+pub fn appbar_forget(h: HWND) {
+    BARS.lock().unwrap().retain(|&x| x != h.0 as isize);
+}
+pub fn appbar_remove_all() {
+    let all: Vec<isize> = BARS.lock().unwrap().clone();
+    for h in all {
+        appbar_remove(HWND(h as *mut _));
+    }
+}
+
+fn taskbars() -> Vec<HWND> {
+    let mut v = vec![];
+    unsafe {
+        if let Ok(h) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
+            v.push(h);
+        }
+        let mut w: Option<HWND> = None;
+        while let Ok(n) = FindWindowExW(None, w, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
+            v.push(n);
+            w = Some(n);
+        }
+    }
+    v
+}
+pub fn taskbar_get_state() -> u32 {
+    unsafe {
+        let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) else { return 2 };
+        let mut d = abd(tb);
+        SHAppBarMessage(ABM_GETSTATE, &mut d) as u32
+    }
+}
+/// The taskbar state to put back if we crash while it is hidden.
+pub static TASKBAR_ORIGINAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+pub fn taskbar_set_state(state: u32) {
+    unsafe {
+        let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) else { return };
+        let mut d = abd(tb);
+        d.lParam = LPARAM(state as isize);
+        SHAppBarMessage(ABM_SETSTATE, &mut d);
+    }
+}
+pub fn taskbar_show(visible: bool) {
+    for h in taskbars() {
+        unsafe {
+            let vis = IsWindowVisible(h).as_bool();
+            if visible && !vis {
+                let _ = ShowWindow(h, SW_SHOWNA);
+            }
+            if !visible && vis {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+        }
+    }
+}
+
+/// Place a window just above the desktop icons (widgets live there).
+pub fn send_to_desktop(h: HWND) {
+    unsafe {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let mut host = FindWindowW(w!("Progman"), PCWSTR::null()).unwrap_or_default();
+        if host.is_invalid() || FindWindowExW(Some(host), None, w!("SHELLDLL_DefView"), PCWSTR::null()).is_err() {
+            let mut w: Option<HWND> = None;
+            while let Ok(n) = FindWindowExW(None, w, w!("WorkerW"), PCWSTR::null()) {
+                if FindWindowExW(Some(n), None, w!("SHELLDLL_DefView"), PCWSTR::null()).is_ok() {
+                    host = n;
+                    break;
+                }
+                w = Some(n);
+            }
+        }
+        if host.is_invalid() {
+            let _ = SetWindowPos(h, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+            return;
+        }
+        let above = GetWindow(host, GW_HWNDPREV).unwrap_or_default();
+        if above.is_invalid() || above == h {
+            return;
+        }
+        let _ = SetWindowPos(h, Some(above), 0, 0, 0, 0, flags);
+    }
+}
+
+// ------------------------------------------------------------------ power + misc
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Power {
+    pub has_battery: bool,
+    pub percent: Option<u8>,
+    pub plugged: bool,
+    pub charging: bool,
+    pub saver: bool,
+}
+pub fn power_status() -> Power {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe {
+        if GetSystemPowerStatus(&mut s).is_err() {
+            return Power::default();
+        }
+    }
+    Power {
+        has_battery: s.BatteryFlag & 128 == 0 && s.BatteryFlag != 255,
+        percent: if s.BatteryLifePercent == 255 { None } else { Some(s.BatteryLifePercent) },
+        plugged: s.ACLineStatus == 1,
+        charging: s.BatteryFlag & 8 != 0,
+        saver: s.SystemStatusFlag & 1 != 0,
+    }
+}
+
+pub fn recycle_bin_items() -> i64 {
+    let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    unsafe {
+        if SHQueryRecycleBinW(PCWSTR::null(), &mut info).is_ok() {
+            return info.i64NumItems;
+        }
+    }
+    0
+}
+pub fn empty_recycle_bin() {
+    unsafe {
+        let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0);
+    }
+}
+
+#[link(name = "powrprof")]
+extern "system" {
+    fn SetSuspendState(hibernate: u8, force: u8, wakeup_disabled: u8) -> u8;
+}
+
+pub fn power_op(op: &str) {
+    unsafe {
+        match op {
+            "lock" => {
+                let _ = windows::Win32::System::Shutdown::LockWorkStation();
+            }
+            "sleep" => {
+                SetSuspendState(0, 0, 0);
+            }
+            "logout" => {
+                let _ = ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_MAJOR_OTHER);
+            }
+            // restart / shut down go through Windows' own confirmation-free path the same
+            // way the Start menu does it (shutdown.exe, which asks apps to close)
+            "restart" => open_path("shutdown.exe", "/r /t 0"),
+            "shutdown" => open_path("shutdown.exe", "/s /t 0"),
+            _ => {}
+        }
+    }
+}
+
+/// ShellExecute: a path, an URL / URI, or an exe with arguments.
+pub fn open_path(target: &str, args: &str) {
+    let t = WStr::new(target);
+    let a = WStr::new(args);
+    unsafe {
+        ShellExecuteW(None, w!("open"), t.pcwstr(), if args.is_empty() { PCWSTR::null() } else { a.pcwstr() }, PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+pub fn explorer(args: &str) {
+    open_path("explorer.exe", args);
+}
+
+pub fn launch_appid(appid: &str) {
+    explorer(&format!("shell:AppsFolder\\{appid}"));
+}
+
+pub fn folder(which: &str) -> String {
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let known = |id: &GUID| -> Option<String> {
+        unsafe { SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None).ok().map(|p| crate::util::from_pwstr(p)) }
+    };
+    match which {
+        "desktop" => known(&FOLDERID_Desktop),
+        "documents" => known(&FOLDERID_Documents),
+        "downloads" => known(&FOLDERID_Downloads),
+        "pictures" => known(&FOLDERID_Pictures),
+        "music" => known(&FOLDERID_Music),
+        "videos" => known(&FOLDERID_Videos),
+        _ => None,
+    }
+    .unwrap_or(home)
+}
+
+pub fn primary_down() -> bool {
+    unsafe {
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        (GetAsyncKeyState(if swapped { 2 } else { 1 }) as u16 & 0x8000) != 0
+    }
+}
+pub fn any_button_down() -> bool {
+    unsafe { [1, 2, 4].iter().any(|&vk| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0) }
+}
+pub fn cursor() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+pub fn user_name() -> String {
+    std::env::var("USERNAME").unwrap_or_else(|_| "User".into())
+}

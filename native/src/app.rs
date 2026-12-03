@@ -1,0 +1,1670 @@
+// The app: one UI thread that owns every window, a message loop that sleeps until there is
+// something to do (input, a timer, an animation frame), and the glue between the shell
+// pieces (menu bar, Dock, popups, Spotlight, Launchpad, widgets), the system and the
+// live wallpaper running on its own thread.
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+use serde_json::{json, Value};
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::gfx::Gpu;
+use crate::settings::Settings;
+use crate::sys::apps::{self, Apps, DockItem, IndexApp};
+use crate::sys::icons::Icons;
+use crate::sys::{audio, info, win};
+use crate::ui::dock::Dock;
+use crate::ui::launchpad::Launchpad;
+use crate::ui::menubar::{self, MenuBar};
+use crate::ui::popup::{Kind, Popup};
+use crate::ui::spotlight::Spotlight;
+use crate::ui::widgets::Widgets;
+use crate::ui::{self, Ev, IconImages, Mon, Svgs};
+use crate::util::{log_line, now};
+use crate::wall::{self, Wallpaper};
+
+// app messages (offset from WM_APP)
+pub const M_BACKDROP: u32 = 1;
+pub const M_ICONS: u32 = 2;
+pub const M_BG: u32 = 3;
+pub const M_WINKEY: u32 = 4;
+pub const M_FOREGROUND: u32 = 5;
+pub const M_QUIT: u32 = 6;
+
+/// Live system values the Control Center and widgets show.
+#[derive(Default, Clone)]
+pub struct Info {
+    pub vol: Option<audio::Level>,
+    pub mic: Option<audio::Level>,
+    pub outs: Vec<audio::Device>,
+    pub bt: Option<bool>,
+    pub mons: Vec<info::Monitor>,
+    pub media: Option<info::Media>,
+    pub about: Option<info::About>,
+    pub weather: Option<info::Weather>,
+    pub cpu: f32,
+    pub mem: (u64, u64),
+    pub disk: Option<(u64, u64)>,
+    pub uptime: u64,
+}
+
+pub struct State {
+    pub dark: bool,
+    pub liquid_glass: bool,
+    pub svgs: Svgs,
+    pub fg_name: String,
+    pub fg_finder: bool,
+    pub clock: String,
+    pub wifi: info::Wifi,
+    pub online: bool,
+    pub power: win::Power,
+    pub show_battery: bool,
+    pub dock: Vec<DockItem>,
+    pub trash_full: bool,
+    pub dock_size: f32,
+    pub dock_mag: f32,
+    pub dock_magnify: bool,
+    pub dock_autohide: bool,
+    pub user: String,
+    pub widget_glass: bool,
+    pub clock24: bool,
+    pub info: Info,
+    pub settings: Value,
+    pub wall_kind: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    Open(String),
+    ToggleMenu { kind: String, x: i32, y: i32, right: bool, mon: usize },
+    HoverMenu { kind: String, x: i32, y: i32, right: bool, mon: usize },
+    DockClick(String),
+    DockMenu { id: String, x: i32, y: i32 },
+    WidgetMenu { name: String, x: i32, y: i32 },
+    ClosePopup,
+    Uri(String),
+    Keys(String),
+    WinOp(String),
+    AppOp(String),
+    Power(String),
+    Confirm(String),
+    Folder(String),
+    Explorer(String),
+    EmptyTrash,
+    Quit,
+    LaunchIndex(String),
+    Set(String, Value),
+    Pin(String),
+    Unpin(String),
+    QuitApp(String),
+    ShowApp(String),
+    Media(String),
+    Volume(f32),
+    Mute(bool),
+    MicVolume(f32),
+    MicMute(bool),
+    AudioDevice(String),
+    Bluetooth(bool),
+    DarkMode(bool),
+    Brightness(usize, u32),
+    WallKind(Option<u32>),
+    ArrangeWidgets,
+    NotesText(String),
+    WeatherCity(String),
+    Refresh,
+}
+
+/// Results of slow work done on a worker thread.
+pub enum Bg {
+    Index(Vec<IndexApp>),
+    Wifi(info::Wifi, bool),
+    Bt(Option<bool>),
+    Mons(Vec<info::Monitor>),
+    Media(Option<info::Media>),
+    About(info::About),
+    Weather(info::Weather),
+    Done,
+}
+
+pub struct Worker {
+    tx: Sender<Bg>,
+    rx: Receiver<Bg>,
+    notify: isize,
+}
+impl Worker {
+    fn new(notify: HWND) -> Worker {
+        let (tx, rx) = channel();
+        Worker { tx, rx, notify: notify.0 as isize }
+    }
+    pub fn run(&self, f: impl FnOnce() -> Bg + Send + 'static) {
+        let tx = self.tx.clone();
+        let n = self.notify;
+        let _ = std::thread::Builder::new().stack_size(512 * 1024).spawn(move || {
+            unsafe {
+                let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            }
+            let r = f();
+            let _ = tx.send(r);
+            unsafe {
+                let _ = PostMessageW(Some(HWND(n as *mut _)), WM_APP + M_BG, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+}
+
+// ------------------------------------------------------------------ Win key hook
+static mut HOOK: HHOOK = HHOOK(std::ptr::null_mut());
+static mut HOOK_NOTIFY: isize = 0;
+static HOOK_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static mut WIN_DOWN: bool = false;
+static mut COMBO: bool = false;
+
+unsafe extern "system" fn kb_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code >= 0 && HOOK_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
+        if k.flags.0 & 0x10 == 0 {
+            let m = w.0 as u32;
+            let down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+            if k.vkCode == 0x5b || k.vkCode == 0x5c {
+                if down {
+                    if !WIN_DOWN {
+                        WIN_DOWN = true;
+                        COMBO = false;
+                    }
+                } else {
+                    let lone = WIN_DOWN && !COMBO;
+                    WIN_DOWN = false;
+                    if lone {
+                        keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0);
+                        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                        keybd_event(k.vkCode as u8, 0, KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY, 0);
+                        let _ = PostMessageW(Some(HWND(HOOK_NOTIFY as *mut _)), WM_APP + M_WINKEY, WPARAM(0), LPARAM(0));
+                        return LRESULT(1);
+                    }
+                }
+            } else if down && WIN_DOWN {
+                COMBO = true;
+            }
+        }
+    }
+    CallNextHookEx(Some(HOOK), code, w, l)
+}
+
+fn start_hook(notify: HWND) {
+    unsafe {
+        HOOK_NOTIFY = notify.0 as isize;
+    }
+    let _ = std::thread::Builder::new().name("winkey".into()).stack_size(256 * 1024).spawn(|| unsafe {
+        HOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), Some(GetModuleHandleW(None).unwrap_or_default().into()), 0).unwrap_or_default();
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+    });
+}
+
+unsafe extern "system" fn fg_hook(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i32, _: u32, _: u32) {
+    ui::post(Ev::App(M_FOREGROUND, h.0 as usize, 0));
+}
+
+// ------------------------------------------------------------------ the app
+pub struct App {
+    pub gpu: Gpu,
+    pub st: State,
+    settings: Settings,
+    msg: HWND,
+    apps: Apps,
+    icons: Icons,
+    imgs: IconImages,
+    bars: Vec<MenuBar>,
+    dock: Dock,
+    popup: Popup,
+    spot: Spotlight,
+    pad: Launchpad,
+    widgets: Widgets,
+    wall: Option<Wallpaper>,
+    wall_cfg: Option<wall::Config>,
+    mons: Vec<Mon>,
+    worker: Worker,
+    quit: bool,
+    locked: bool,
+    t_clock: f64,
+    t_apps: f64,
+    t_power: f64,
+    t_net: f64,
+    t_trash: f64,
+    t_stats: f64,
+    t_weather: f64,
+    t_fullscreen: f64,
+    t_index: f64,
+    t_mem: f64,
+    diag_noglass: bool,
+    diag: String,
+    t_diag: f64,
+    fps_at: (u64, f64),
+    census0: Option<crate::selftest::Census>,
+    census: Option<crate::selftest::Census>,
+    t_backdrop_paint: f64,
+    backdrop_dirty: bool,
+    last_app: HWND,
+    pending_keys: Option<(f64, String)>,
+    cpu: info::Cpu,
+    fullscreen_mon: Vec<bool>,
+    tray_added: bool,
+    taskbar_hidden: bool,
+    static_wall: Option<String>,
+    laid_out: bool,
+}
+
+fn fps_of(v: &Value) -> u32 {
+    match v {
+        Value::Number(n) => n.as_u64().unwrap_or(60) as u32,
+        Value::String(s) if s == "max" => 0,
+        Value::String(s) => s.parse().unwrap_or(60),
+        _ => 60,
+    }
+}
+
+impl App {
+    pub fn new() -> Result<App> {
+        let gpu = Gpu::new()?;
+        ui::register_class();
+        let msg = ui::message_window();
+        let settings = Settings::load();
+        let mut pinned = settings.get("dock.pinned").clone();
+        if !pinned.is_array() || pinned.as_array().map(|a| a.is_empty()).unwrap_or(true) {
+            pinned = apps::default_pinned();
+        }
+        let st = State {
+            dark: info::dark_mode(),
+            liquid_glass: settings.get("appearance.liquidGlass").as_bool().unwrap_or(true),
+            svgs: Svgs::load(),
+            fg_name: "Finder".into(),
+            fg_finder: true,
+            clock: String::new(),
+            wifi: info::Wifi::default(),
+            online: true,
+            power: win::power_status(),
+            show_battery: true,
+            dock: vec![],
+            trash_full: false,
+            dock_size: 52.0,
+            dock_mag: 1.75,
+            dock_magnify: true,
+            dock_autohide: true,
+            user: win::user_name(),
+            widget_glass: true,
+            clock24: false,
+            info: Info::default(),
+            settings: settings.data.clone(),
+            wall_kind: None,
+        };
+        let mut s2 = settings;
+        if s2.get("dock.pinned").is_null() {
+            s2.set("dock.pinned", pinned);
+        }
+        let icons = Icons::new(msg);
+        let worker = Worker::new(msg);
+        let dock = Dock::new(&gpu);
+        let popup = Popup::new(&gpu);
+        let spot = Spotlight::new(&gpu);
+        let pad = Launchpad::new(&gpu);
+        let widgets = Widgets::new();
+        let mut app = App {
+            gpu,
+            st,
+            settings: s2,
+            msg,
+            apps: Apps::new(),
+            icons,
+            imgs: IconImages::new(),
+            bars: vec![],
+            dock,
+            popup,
+            spot,
+            pad,
+            widgets,
+            wall: None,
+            wall_cfg: None,
+            mons: vec![],
+            worker,
+            quit: false,
+            locked: false,
+            t_clock: 0.0,
+            t_apps: 0.0,
+            t_power: 0.0,
+            t_net: 0.0,
+            t_trash: 0.0,
+            t_stats: 0.0,
+            t_weather: 0.0,
+            t_fullscreen: 0.0,
+            t_index: 0.0,
+            t_mem: now() + 60.0,
+            diag_noglass: false,
+            diag: String::new(),
+            t_diag: 0.0,
+            fps_at: (0, 0.0),
+            census0: None,
+            census: None,
+            t_backdrop_paint: 0.0,
+            backdrop_dirty: false,
+            last_app: HWND::default(),
+            pending_keys: None,
+            cpu: info::Cpu::new(),
+            fullscreen_mon: vec![],
+            tray_added: false,
+            taskbar_hidden: false,
+            static_wall: None,
+            laid_out: false,
+        };
+        app.apply_settings(true);
+        app.layout();
+        app.laid_out = true;
+        unsafe {
+            let _ = WTSRegisterSessionNotification(msg, NOTIFY_FOR_THIS_SESSION);
+            SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(fg_hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        }
+        start_hook(msg);
+        app.add_tray();
+        app.load_index();
+        app.update_fg(unsafe { GetForegroundWindow() });
+        app.refresh_net();
+        app.t_trash = now() + 1.5;
+        Ok(app)
+    }
+
+    fn pinned(&self) -> Vec<Value> {
+        self.settings.get("dock.pinned").as_array().cloned().unwrap_or_default()
+    }
+
+    fn load_index(&mut self) {
+        self.t_index = now();
+        self.worker.run(|| Bg::Index(apps::read_index()));
+    }
+
+    fn refresh_net(&mut self) {
+        self.worker.run(|| {
+            let w = info::wifi();
+            let mut flags = windows::Win32::Networking::WinInet::INTERNET_CONNECTION(0);
+            let online = w.connected || unsafe { windows::Win32::Networking::WinInet::InternetGetConnectedState(&mut flags, None).is_ok() };
+            Bg::Wifi(w, online)
+        });
+    }
+
+    // ---------------------------------------------------------------- settings
+    fn apply_settings(&mut self, first: bool) {
+        let s = &self.settings;
+        self.st.settings = s.data.clone();
+        self.st.liquid_glass = s.get("appearance.liquidGlass").as_bool().unwrap_or(true);
+        self.st.widget_glass = s.str("appearance.widgetStyle") != "classic";
+        self.st.dock_size = s.f("dock.size", 52.0) as f32;
+        self.st.dock_mag = s.f("dock.magnifyScale", 1.75) as f32;
+        self.st.dock_magnify = s.get("dock.magnify").as_bool().unwrap_or(true);
+        self.st.dock_autohide = s.get("dock.autohide").as_bool().unwrap_or(true);
+        self.st.show_battery = s.get("menubar.showBattery").as_bool().unwrap_or(true);
+        self.st.clock24 = s.bool("menubar.clock24");
+        self.st.wall_kind = s.get("wallpaper.fluxKind").as_u64().map(|k| k as u32);
+        HOOK_ON.store(s.get("startMenu.winKey").as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
+        let on = s.get("wallpaper.on").as_bool().unwrap_or(true);
+        let cfg = wall::Config { scene: "flux".into(), quality: s.str("wallpaper.quality"), fps: fps_of(s.get("wallpaper.fps")), audio: s.get("wallpaper.audio").as_bool().unwrap_or(true), mouse: s.bool("wallpaper.mouse"), kind: self.st.wall_kind };
+        let hide = s.get("hideTaskbar").as_bool().unwrap_or(true);
+        let login = s.bool("openAtLogin");
+        self.update_dock_model();
+        self.dock.configure(&self.st);
+        // wallpaper
+        if on {
+            match &self.wall {
+                None => {
+                    self.wall = Some(Wallpaper::start(cfg.clone(), self.msg));
+                    self.static_wall = None;
+                }
+                Some(w) => {
+                    if self.wall_cfg.as_ref() != Some(&cfg) {
+                        w.send(wall::Cmd::Config(cfg.clone()));
+                    }
+                }
+            }
+            self.wall_cfg = Some(cfg);
+        } else if let Some(w) = self.wall.take() {
+            w.stop();
+            self.wall_cfg = None;
+            self.load_static_backdrop();
+        } else if first {
+            self.load_static_backdrop();
+        }
+        // taskbar
+        if hide != self.taskbar_hidden || first {
+            self.set_taskbar_hidden(hide);
+        }
+        // login item
+        set_login_item(login);
+        self.st.clock = ui::clock_text(self.st.clock24, self.settings.bool("menubar.seconds"), self.settings.get("menubar.showDate").as_bool().unwrap_or(true));
+        self.widgets.configure(&self.gpu, &self.st, &self.mons);
+        for b in &mut self.bars {
+            b.win.dirty = true;
+        }
+        self.popup.win.dirty = true;
+    }
+
+    fn set(&mut self, path: &str, v: Value) {
+        self.settings.set(path, v);
+        let relayout = path.starts_with("menubar.") || path.starts_with("dock.size");
+        self.apply_settings(false);
+        if relayout {
+            self.layout();
+        }
+    }
+
+    fn set_taskbar_hidden(&mut self, hide: bool) {
+        self.taskbar_hidden = hide;
+        if hide {
+            if !self.settings.bool("_taskbar.hiddenByUs") {
+                let orig = win::taskbar_get_state();
+                self.settings.set("_taskbar", json!({ "hiddenByUs": true, "originalState": orig }));
+                self.settings.save_now();
+            }
+            win::TASKBAR_ORIGINAL.store(self.settings.f("_taskbar.originalState", 2.0) as u32, std::sync::atomic::Ordering::Relaxed);
+            win::taskbar_set_state(1);
+            win::taskbar_show(false);
+        } else if self.settings.bool("_taskbar.hiddenByUs") {
+            let orig = self.settings.f("_taskbar.originalState", 2.0) as u32;
+            win::taskbar_set_state(orig);
+            win::taskbar_show(true);
+            self.settings.set("_taskbar", json!({ "hiddenByUs": false, "originalState": orig }));
+            self.settings.save_now();
+        } else {
+            win::taskbar_show(true);
+        }
+    }
+
+    /// The Windows wallpaper as the backdrop of the glass when the live one is off.
+    fn load_static_backdrop(&mut self) {
+        let path = info::reg_string(windows::Win32::System::Registry::HKEY_CURRENT_USER, "Control Panel\\Desktop", "WallPaper").unwrap_or_default();
+        if self.static_wall.as_deref() == Some(path.as_str()) {
+            return;
+        }
+        self.static_wall = Some(path.clone());
+        let (vx, vy, vw, vh) = wall::virtual_rect();
+        if let Some((w, h, px)) = load_pixels(&self.gpu, &path, 480) {
+            // the Windows wallpaper is "fill" per display: stretch over the primary one
+            let m = self.mons.first().copied();
+            let (ox, oy, sw, sh) = match m {
+                Some(m) => (m.rc.left as f32, m.rc.top as f32, (m.rc.right - m.rc.left) as f32, (m.rc.bottom - m.rc.top) as f32),
+                None => (vx as f32, vy as f32, vw as f32, vh as f32),
+            };
+            self.gpu.set_backdrop(w, h, &px, (ox, oy), (sw, sh));
+        }
+    }
+
+    // ---------------------------------------------------------------- layout
+    fn layout(&mut self) {
+        self.mons = ui::monitors();
+        if self.mons.is_empty() {
+            return;
+        }
+        let all = self.settings.bool("menubar.allDisplays");
+        let want = if all { self.mons.len() } else { 1 };
+        while self.bars.len() > want {
+            let b = self.bars.pop().unwrap();
+            win::appbar_remove(b.win.hwnd);
+            unsafe {
+                let _ = DestroyWindow(b.win.hwnd);
+            }
+        }
+        while self.bars.len() < want {
+            self.bars.push(MenuBar::new(&self.gpu));
+        }
+        let reserve = self.settings.get("menubar.reserve").as_bool().unwrap_or(true);
+        self.fullscreen_mon = vec![false; self.mons.len()];
+        for (i, b) in self.bars.iter_mut().enumerate() {
+            let m = self.mons[i];
+            b.mon = i;
+            b.place(&self.gpu, &m);
+            if reserve {
+                let h = (menubar::H * m.scale).round() as i32;
+                win::appbar_set(b.win.hwnd, RECT { left: m.rc.left, top: m.rc.top, right: m.rc.right, bottom: m.rc.top + h });
+            } else {
+                win::appbar_remove(b.win.hwnd);
+            }
+        }
+        let primary = self.mons[0];
+        self.dock.place(&self.gpu, &primary);
+        self.widgets.configure(&self.gpu, &self.st, &self.mons);
+        // (the wallpaper thread notices display changes itself; this only hurries it)
+        if let (Some(w), true) = (&self.wall, self.laid_out) {
+            w.send(wall::Cmd::Displays);
+        }
+    }
+
+    // ---------------------------------------------------------------- tray
+    fn add_tray(&mut self) {
+        unsafe {
+            let mut nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.msg, uID: 1, uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP, uCallbackMessage: ui::WM_TRAY, ..Default::default() };
+            let ico = crate::util::WStr::new(&crate::gfx::asset("icon.ico").to_string_lossy());
+            let sz = GetSystemMetrics(SM_CXSMICON);
+            nid.hIcon = LoadImageW(None, ico.pcwstr(), IMAGE_ICON, sz, sz, LR_LOADFROMFILE).map(|h| HICON(h.0)).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default();
+            let tip: Vec<u16> = "Mac Desktop".encode_utf16().collect();
+            nid.szTip[..tip.len()].copy_from_slice(&tip);
+            self.tray_added = Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
+        }
+    }
+    fn remove_tray(&mut self) {
+        if self.tray_added {
+            unsafe {
+                let nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.msg, uID: 1, ..Default::default() };
+                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            }
+            self.tray_added = false;
+        }
+    }
+
+    // ---------------------------------------------------------------- the loop
+    pub fn run(&mut self) {
+        let mut msg = MSG::default();
+        while !self.quit {
+            let busy = self.animating();
+            let timeout = if busy { 0 } else { self.next_timeout() };
+            unsafe {
+                if timeout > 0 {
+                    MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                }
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        self.quit = true;
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            for e in ui::take_events() {
+                self.event(e);
+            }
+            self.tick();
+            let painted = self.paint();
+            if painted && self.animating() {
+                unsafe {
+                    let _ = DwmFlush();
+                }
+            }
+        }
+        self.shutdown();
+    }
+
+    fn animating(&self) -> bool {
+        self.dock.animating() || self.popup.animating() || self.spot.animating() || self.pad.animating() || self.widgets.animating()
+    }
+
+    fn next_timeout(&self) -> u32 {
+        // the pointer is polled for the Dock (reveal at the screen edge, hover)
+        let (cx, cy) = win::cursor();
+        let near = self.mons.first().map(|m| cy > m.rc.bottom - 260 && cx >= m.rc.left && cx < m.rc.right).unwrap_or(false);
+        if near || self.dock.menu_open {
+            16
+        } else {
+            100
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.settings.save_now();
+        if let Some(w) = self.wall.take() {
+            w.stop();
+        }
+        win::appbar_remove_all();
+        if self.taskbar_hidden {
+            let orig = self.settings.f("_taskbar.originalState", 2.0) as u32;
+            win::taskbar_set_state(orig);
+            win::taskbar_show(true);
+            self.settings.set("_taskbar", json!({ "hiddenByUs": false, "originalState": orig }));
+            self.settings.save_now();
+        }
+        self.remove_tray();
+        log_line("quit");
+    }
+
+    // ---------------------------------------------------------------- events
+    fn event(&mut self, e: Ev) {
+        let mut acts = vec![];
+        match &e {
+            Ev::App(M_BACKDROP, ..) => {
+                if let Some(w) = &self.wall {
+                    let b = w.shared.backdrop.lock().unwrap().take();
+                    if let Some(b) = b {
+                        self.gpu.set_backdrop(b.w, b.h, &b.px, (b.rect.0 as f32, b.rect.1 as f32), (b.rect.2 as f32, b.rect.3 as f32));
+                        self.backdrop_dirty = true;
+                    }
+                }
+                return;
+            }
+            Ev::App(M_ICONS, ..) => {
+                let done = self.icons.take_done();
+                if !done.is_empty() {
+                    for s in &done {
+                        self.imgs.forget(s);
+                    }
+                    self.dock.win.dirty = true;
+                    self.pad.win.dirty = true;
+                    self.spot.win.dirty = true;
+                    self.popup.win.dirty = true;
+                }
+                return;
+            }
+            Ev::App(M_BG, ..) => {
+                while let Ok(r) = self.worker.rx.try_recv() {
+                    self.bg_result(r);
+                }
+                return;
+            }
+            Ev::App(M_QUIT, ..) => {
+                self.quit = true;
+                return;
+            }
+            Ev::App(M_WINKEY, ..) => {
+                acts.push(Act::Open("launchpad".into()));
+            }
+            Ev::App(M_FOREGROUND, h, _) => {
+                self.update_fg(HWND(*h as *mut _));
+                self.t_apps = self.t_apps.min(now() + 0.3);
+                return;
+            }
+            Ev::Display | Ev::Dpi(..) => {
+                self.layout();
+                return;
+            }
+            Ev::Setting => {
+                let d = info::dark_mode();
+                if d != self.st.dark {
+                    self.st.dark = d;
+                    self.dirty_all();
+                }
+                if self.wall.is_none() {
+                    self.load_static_backdrop();
+                    self.dirty_all();
+                }
+                return;
+            }
+            Ev::Session(code) => {
+                // 7 lock, 8 unlock
+                if *code == 7 || *code == 8 {
+                    self.locked = *code == 7;
+                    if let Some(w) = &self.wall {
+                        w.send(wall::Cmd::Locked(self.locked));
+                    }
+                }
+                return;
+            }
+            Ev::TaskbarCreated => {
+                // Explorer restarted: our app bars, the tray icon and the hidden taskbar are gone
+                win::appbar_remove_all();
+                self.tray_added = false;
+                self.add_tray();
+                self.layout();
+                if self.taskbar_hidden {
+                    win::taskbar_set_state(1);
+                    win::taskbar_show(false);
+                }
+                self.widgets.restack();
+                return;
+            }
+            Ev::Tray(m) => {
+                if *m == WM_RBUTTONUP || *m == WM_LBUTTONUP {
+                    let (x, y) = win::cursor();
+                    self.popup.open(&self.gpu, &self.st, Kind::Menu("tray".into()), x, y, true, true);
+                }
+                return;
+            }
+            Ev::Power => {
+                self.st.power = win::power_status();
+                self.dirty_bars();
+                return;
+            }
+            _ => {}
+        }
+        let h = match &e {
+            Ev::Move(h, ..) | Ev::Down(h, ..) | Ev::Up(h, ..) | Ev::Wheel(h, ..) | Ev::Leave(h) | Ev::Key(h, ..) | Ev::Char(h, ..) | Ev::Active(h, ..) => Some(*h),
+            _ => None,
+        };
+        if let Some(h) = h {
+            if let Some(b) = self.bars.iter_mut().find(|b| b.win.hwnd == h) {
+                b.event(&e, &mut acts);
+            } else if h == self.dock.win.hwnd {
+                self.dock.event(&e, &mut acts);
+                if let Ev::Move(_, ..) = e {
+                    let (cx, cy) = win::cursor();
+                    self.dock.pointer(cx, cy, &mut acts);
+                }
+            } else if h == self.popup.win.hwnd {
+                self.popup.event(&self.gpu, &self.st, &e, &mut acts);
+            } else if h == self.spot.win.hwnd {
+                self.spot.event(&e, &self.apps, &mut acts);
+            } else if h == self.pad.win.hwnd {
+                self.pad.event(&e, &self.apps, &mut acts);
+            } else if self.widgets.owns(h) {
+                self.widgets.event(&self.gpu, &e, &self.mons, &mut acts);
+            }
+        }
+        for a in acts {
+            self.act(a);
+        }
+    }
+
+    fn bg_result(&mut self, r: Bg) {
+        match r {
+            Bg::Index(idx) => {
+                log_line(&format!("app index: {} apps", idx.len()));
+                self.apps.set_index(idx);
+                self.apps.poll_running();
+                self.update_dock_model();
+                self.pad.set_apps(&self.apps);
+            }
+            Bg::Wifi(w, online) => {
+                if w != self.st.wifi || online != self.st.online {
+                    self.st.wifi = w;
+                    self.st.online = online;
+                    self.dirty_bars();
+                    self.popup.win.dirty = true;
+                }
+            }
+            Bg::Bt(b) => {
+                self.st.info.bt = b;
+                self.popup.win.dirty = true;
+            }
+            Bg::Mons(m) => {
+                self.st.info.mons = m;
+                self.popup.relayout(&self.gpu, &self.st);
+            }
+            Bg::Media(m) => {
+                if m != self.st.info.media {
+                    self.st.info.media = m;
+                    self.popup.relayout(&self.gpu, &self.st);
+                }
+            }
+            Bg::About(a) => {
+                self.st.info.about = Some(a);
+                self.popup.relayout(&self.gpu, &self.st);
+            }
+            Bg::Weather(w) => {
+                self.st.info.weather = Some(w);
+                self.widgets.dirty("weather");
+            }
+            Bg::Done => {}
+        }
+    }
+
+    fn update_dock_model(&mut self) {
+        let pinned = self.pinned();
+        let items = self.apps.dock_model(&pinned);
+        self.st.trash_full = self.apps.trash_full;
+        if items != self.st.dock {
+            self.st.dock = items;
+        }
+        self.dock.configure(&self.st);
+    }
+
+    fn ours(&self, h: HWND) -> bool {
+        if h.is_invalid() {
+            return true;
+        }
+        let pid = win::pid_of(h);
+        pid == std::process::id()
+    }
+
+    fn update_fg(&mut self, h: HWND) {
+        if self.ours(h) {
+            return;
+        }
+        let cls = win::class_name(h);
+        let (name, finder) = if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "" | "MacDesktopWallpaper") {
+            ("Finder".to_string(), true)
+        } else {
+            let w = win::describe(h);
+            if w.base == "explorer.exe" {
+                self.last_app = h;
+                self.apps.last_fg = Some(h);
+                ("Finder".to_string(), true)
+            } else if w.exe.is_empty() && w.title.is_empty() {
+                return;
+            } else {
+                self.last_app = h;
+                self.apps.last_fg = Some(h);
+                (self.apps.app_name(&w), false)
+            }
+        };
+        if finder && !matches!(cls.as_str(), "CabinetWClass" | "ExploreWClass") {
+            self.apps.last_fg = None;
+        }
+        if name != self.st.fg_name || finder != self.st.fg_finder {
+            self.st.fg_name = name;
+            self.st.fg_finder = finder;
+            self.dirty_bars();
+        }
+    }
+
+    fn dirty_bars(&mut self) {
+        for b in &mut self.bars {
+            b.win.dirty = true;
+        }
+    }
+    fn dirty_all(&mut self) {
+        self.dirty_bars();
+        self.dock.win.dirty = true;
+        self.popup.win.dirty = true;
+        self.spot.win.dirty = true;
+        self.pad.win.dirty = true;
+        self.widgets.dirty_all();
+    }
+
+    // ---------------------------------------------------------------- actions
+    fn close_popup(&mut self) {
+        self.popup.close();
+        for b in &mut self.bars {
+            b.set_open(None);
+        }
+        self.dock.menu_open = false;
+    }
+
+    fn open_kind(&mut self, kind: Kind, x: i32, y: i32, right: bool) {
+        let needs = match &kind {
+            Kind::Control => {
+                self.st.info.vol = audio::volume(false);
+                self.st.info.mic = audio::volume(true);
+                self.st.info.outs = audio::devices(false);
+                self.worker.run(|| Bg::Bt(info::bluetooth()));
+                self.worker.run(|| Bg::Mons(info::monitors()));
+                self.worker.run(|| Bg::Media(info::media()));
+                self.refresh_net();
+                true
+            }
+            Kind::Wifi => {
+                self.refresh_net();
+                true
+            }
+            Kind::About => {
+                if self.st.info.about.is_none() {
+                    self.worker.run(|| Bg::About(info::about()));
+                }
+                true
+            }
+            Kind::Battery => {
+                self.st.power = win::power_status();
+                true
+            }
+            _ => true,
+        };
+        let _ = needs;
+        self.popup.open(&self.gpu, &self.st, kind, x, y, right, false);
+    }
+
+    /// Where centred popups (About, Settings, Wallpaper) open: under the menu bar of the
+    /// display with the pointer.
+    fn centre_anchor(&self) -> (i32, i32) {
+        let (cx, cy) = win::cursor();
+        let m = self.mons.iter().find(|m| cx >= m.rc.left && cx < m.rc.right && cy >= m.rc.top && cy < m.rc.bottom).or(self.mons.first());
+        match m {
+            Some(m) => ((m.rc.left + m.rc.right) / 2, m.rc.top + (menubar::H * m.scale) as i32 + (60.0 * m.scale) as i32),
+            None => (800, 100),
+        }
+    }
+
+    fn act(&mut self, a: Act) {
+        match a {
+            Act::Open(what) => {
+                let keep_popup = matches!(what.as_str(), "about" | "settings" | "wallpaper");
+                if !keep_popup {
+                    self.close_popup();
+                }
+                match what.as_str() {
+                    "spotlight" => {
+                        if self.spot.win.shown {
+                            self.spot.hide();
+                        } else {
+                            let m = self.cursor_mon();
+                            self.spot.show(&self.gpu, &m);
+                        }
+                    }
+                    "launchpad" | "start" => {
+                        if self.pad.win.shown {
+                            self.pad.hide();
+                        } else {
+                            self.spot.hide();
+                            let m = self.cursor_mon();
+                            if self.pad.count() == 0 {
+                                self.pad.set_apps(&self.apps);
+                            }
+                            self.pad.show(&self.gpu, &m);
+                        }
+                    }
+                    "about" | "settings" | "wallpaper" => {
+                        self.close_popup();
+                        let (x, y) = self.centre_anchor();
+                        let k = match what.as_str() {
+                            "about" => Kind::About,
+                            "settings" => Kind::Settings,
+                            _ => Kind::Wallpaper,
+                        };
+                        self.open_kind(k, x, y, false);
+                    }
+                    "taskmgr" => win::open_path("taskmgr.exe", ""),
+                    "weather-city" => self.widgets.edit("weather"),
+                    "control" => {
+                        if let Some(b) = self.bars.first() {
+                            let x = b.win.x + b.win.w - 10;
+                            let y = b.bottom();
+                            self.open_kind(Kind::Control, x, y, true);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Act::ToggleMenu { kind, x, y, right, mon } => {
+                let same = self.popup.is_open() && self.popup.key() == kind && self.bars.get(mon).map(|b| b.open.as_deref() == Some(kind.as_str())).unwrap_or(false);
+                self.close_popup();
+                if same {
+                    return;
+                }
+                self.open_menu_kind(&kind, x, y, right, mon);
+            }
+            Act::HoverMenu { kind, x, y, right, mon } => {
+                if self.popup.is_open() {
+                    self.close_popup();
+                    self.open_menu_kind(&kind, x, y, right, mon);
+                }
+            }
+            Act::DockClick(id) => {
+                self.close_popup();
+                match id.as_str() {
+                    "downloads" => win::explorer(&format!("\"{}\"", win::folder("downloads"))),
+                    "trash" => win::explorer("shell:RecycleBinFolder"),
+                    _ => {
+                        let pinned = self.pinned();
+                        let (launched, internal) = self.apps.activate(&pinned, &id);
+                        if launched {
+                            self.dock.bounce(&id);
+                        }
+                        if let Some(i) = internal {
+                            self.act(Act::Open(i));
+                        }
+                        self.t_apps = now() + 0.4;
+                    }
+                }
+            }
+            Act::DockMenu { id, x, y } => {
+                self.close_popup();
+                self.dock.menu_open = true;
+                let mut defs = vec![];
+                let pinned = self.pinned();
+                if id == "trash" {
+                    defs.push(("Open".to_string(), String::new(), Some(Act::Explorer("shell:RecycleBinFolder".into()))));
+                    defs.push(("-".into(), String::new(), None));
+                    defs.push(("Empty Trash".into(), String::new(), if self.st.trash_full { Some(Act::EmptyTrash) } else { None }));
+                } else if id == "downloads" {
+                    defs.push(("Open Downloads".into(), String::new(), Some(Act::Folder("downloads".into()))));
+                } else if let Some((item, rs)) = self.apps.find_item(&pinned, &id) {
+                    let n: usize = rs.iter().map(|r| r.windows.len()).sum();
+                    for r in &rs {
+                        for w in r.windows.iter().take(8) {
+                            let t = if w.title.is_empty() { r.name.clone() } else { w.title.clone() };
+                            defs.push((t, String::new(), Some(Act::ShowApp(format!("hwnd:{}", w.hwnd.0 as isize)))));
+                        }
+                    }
+                    if n > 0 {
+                        defs.push(("-".into(), String::new(), None));
+                    }
+                    if item.is_some() {
+                        defs.push(("Remove from Dock".into(), String::new(), Some(Act::Unpin(id.clone()))));
+                    } else if let Some(k) = id.strip_prefix("run:") {
+                        defs.push(("Keep in Dock".into(), String::new(), Some(Act::Pin(k.to_string()))));
+                    }
+                    if let Some(r) = rs.first() {
+                        if !r.exe.is_empty() {
+                            defs.push(("Show in Explorer".into(), String::new(), Some(Act::Explorer(format!("/select,\"{}\"", r.exe)))));
+                        }
+                    }
+                    if n > 0 {
+                        defs.push(("-".into(), String::new(), None));
+                        defs.push(("Quit".into(), String::new(), Some(Act::QuitApp(id.clone()))));
+                    } else if item.is_some() {
+                        defs.push(("-".into(), String::new(), None));
+                        defs.push(("Open".into(), String::new(), Some(Act::DockClick(id.clone()))));
+                    }
+                }
+                self.popup.open_list(&self.gpu, &self.st, Kind::DockMenu(id), defs, x, y);
+            }
+            Act::WidgetMenu { name, x, y } => {
+                self.close_popup();
+                let mut defs = vec![];
+                if name == "weather" {
+                    defs.push(("Change Location…".into(), String::new(), Some(Act::Open("weather-city".into()))));
+                    let u = self.settings.str("widgets.weather.units");
+                    defs.push((format!("{}Celsius", if u == "c" { "✓ " } else { "" }), String::new(), Some(Act::Set("widgets.weather.units".into(), json!("c")))));
+                    defs.push((format!("{}Fahrenheit", if u == "f" { "✓ " } else { "" }), String::new(), Some(Act::Set("widgets.weather.units".into(), json!("f")))));
+                    defs.push(("-".into(), String::new(), None));
+                }
+                if name == "notes" {
+                    defs.push(("Clear Note".into(), String::new(), Some(Act::NotesText(String::new()))));
+                    defs.push(("-".into(), String::new(), None));
+                }
+                let glass = self.st.widget_glass;
+                defs.push((format!("{}Liquid Glass", if glass { "✓ " } else { "" }), String::new(), Some(Act::Set("appearance.widgetStyle".into(), json!("glass")))));
+                defs.push((format!("{}Classic", if !glass { "✓ " } else { "" }), String::new(), Some(Act::Set("appearance.widgetStyle".into(), json!("classic")))));
+                defs.push(("Arrange Widgets".into(), String::new(), Some(Act::ArrangeWidgets)));
+                defs.push(("-".into(), String::new(), None));
+                defs.push(("Remove Widget".into(), String::new(), Some(Act::Set(format!("widgets.{name}.on"), json!(false)))));
+                self.popup.open_list(&self.gpu, &self.st, Kind::WidgetMenu(name), defs, x, y);
+            }
+            Act::ClosePopup => self.close_popup(),
+            Act::Uri(u) => {
+                self.close_popup();
+                win::open_path(&u, "");
+            }
+            Act::Keys(k) => {
+                self.close_popup();
+                if !self.last_app.is_invalid() && win::alive(self.last_app) {
+                    win::focus(self.last_app);
+                }
+                self.pending_keys = Some((now() + 0.08, k));
+            }
+            Act::WinOp(op) => {
+                self.close_popup();
+                if !self.last_app.is_invalid() && win::alive(self.last_app) {
+                    win::window_op(self.last_app, &op);
+                }
+            }
+            Act::AppOp(op) => {
+                self.close_popup();
+                let target = self.last_app;
+                let tpid = if target.is_invalid() { 0 } else { win::pid_of(target) };
+                match op.as_str() {
+                    "hide" => {
+                        for w in win::list_app_windows().iter().filter(|w| w.pid == tpid) {
+                            win::window_op(w.hwnd, "minimize");
+                        }
+                    }
+                    "hideOthers" => {
+                        for w in win::list_app_windows().iter().filter(|w| w.pid != tpid || self.st.fg_finder) {
+                            if !self.st.fg_finder || w.hwnd != target {
+                                win::window_op(w.hwnd, "minimize");
+                            }
+                        }
+                    }
+                    "showAll" => {
+                        for w in win::list_app_windows().iter().filter(|w| w.minimized) {
+                            win::window_op(w.hwnd, "restore");
+                        }
+                    }
+                    "quit" => {
+                        for w in win::list_app_windows().iter().filter(|w| w.pid == tpid) {
+                            win::window_op(w.hwnd, "close");
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Act::Confirm(op) => {
+                let (x, y) = self.centre_anchor();
+                self.close_popup();
+                self.popup.open(&self.gpu, &self.st, Kind::Confirm(op), x, y, false, false);
+            }
+            Act::Power(op) => {
+                self.close_popup();
+                if matches!(op.as_str(), "restart" | "shutdown" | "logout") {
+                    self.settings.save_now();
+                }
+                win::power_op(&op);
+            }
+            Act::Folder(which) => {
+                self.close_popup();
+                win::explorer(&format!("\"{}\"", win::folder(&which)));
+            }
+            Act::Explorer(args) => {
+                self.close_popup();
+                win::explorer(&args);
+            }
+            Act::EmptyTrash => {
+                self.close_popup();
+                win::empty_recycle_bin();
+                self.t_trash = 0.0;
+            }
+            Act::Quit => {
+                self.close_popup();
+                self.quit = true;
+            }
+            Act::LaunchIndex(id) => {
+                self.spot.hide();
+                self.pad.hide();
+                self.close_popup();
+                self.apps.launch_index(&id);
+                // bounce the Dock icon if it is there
+                if let Some(it) = self.st.dock.iter().find(|d| d.id == format!("app:{id}")) {
+                    let iid = it.id.clone();
+                    self.dock.bounce(&iid);
+                }
+                self.t_apps = now() + 1.0;
+            }
+            Act::Set(path, v) => {
+                self.close_popup_if_menu();
+                self.set(&path, v);
+                if path == "widgets.weather.units" {
+                    self.t_weather = 0.0;
+                }
+            }
+            Act::Pin(key) => {
+                self.close_popup();
+                if let Some(v) = self.apps.pin_running(&key) {
+                    let mut p = self.pinned();
+                    p.push(v);
+                    self.set("dock.pinned", Value::Array(p));
+                }
+            }
+            Act::Unpin(id) => {
+                self.close_popup();
+                let p: Vec<Value> = self.pinned().into_iter().filter(|v| v["id"].as_str() != Some(id.as_str())).collect();
+                self.set("dock.pinned", Value::Array(p));
+            }
+            Act::QuitApp(id) => {
+                self.close_popup();
+                let pinned = self.pinned();
+                if let Some((_, rs)) = self.apps.find_item(&pinned, &id) {
+                    for r in rs {
+                        for w in r.windows {
+                            win::window_op(w.hwnd, "close");
+                        }
+                    }
+                }
+                self.t_apps = now() + 0.8;
+            }
+            Act::ShowApp(spec) => {
+                self.close_popup();
+                if let Some(h) = spec.strip_prefix("hwnd:").and_then(|s| s.parse::<isize>().ok()) {
+                    let h = HWND(h as *mut _);
+                    if win::minimized(h) {
+                        win::window_op(h, "restore");
+                    }
+                    win::focus(h);
+                }
+            }
+            Act::Media(cmd) => {
+                self.worker.run(move || {
+                    info::media_cmd(&cmd);
+                    std::thread::sleep(std::time::Duration::from_millis(350));
+                    Bg::Media(info::media())
+                });
+            }
+            Act::Volume(v) => {
+                audio::set_volume(false, v);
+                self.st.info.vol = audio::volume(false);
+                self.popup.win.dirty = true;
+            }
+            Act::Mute(m) => {
+                audio::set_mute(false, m);
+                self.st.info.vol = audio::volume(false);
+                self.popup.win.dirty = true;
+            }
+            Act::MicVolume(v) => {
+                audio::set_volume(true, v);
+                self.st.info.mic = audio::volume(true);
+                self.popup.win.dirty = true;
+            }
+            Act::MicMute(m) => {
+                audio::set_mute(true, m);
+                self.st.info.mic = audio::volume(true);
+                self.popup.win.dirty = true;
+            }
+            Act::AudioDevice(id) => {
+                audio::set_default(&id);
+                self.st.info.outs = audio::devices(false);
+                self.st.info.vol = audio::volume(false);
+                self.popup.win.dirty = true;
+            }
+            Act::Bluetooth(on) => {
+                self.st.info.bt = Some(on);
+                self.popup.win.dirty = true;
+                self.worker.run(move || {
+                    info::set_bluetooth(on);
+                    Bg::Bt(info::bluetooth())
+                });
+            }
+            Act::DarkMode(d) => {
+                info::set_dark_mode(d);
+                self.st.dark = d;
+                self.dirty_all();
+            }
+            Act::Brightness(i, v) => {
+                if let Some(m) = self.st.info.mons.iter_mut().find(|m| m.index == i) {
+                    m.value = v;
+                }
+                self.popup.win.dirty = true;
+                self.worker.run(move || {
+                    info::set_monitor(i, v);
+                    Bg::Done
+                });
+            }
+            Act::WallKind(k) => {
+                self.st.wall_kind = k;
+                self.set("wallpaper.fluxKind", k.map(|k| json!(k)).unwrap_or(Value::Null));
+                if !self.settings.get("wallpaper.on").as_bool().unwrap_or(true) {
+                    self.set("wallpaper.on", json!(true));
+                }
+                self.popup.win.dirty = true;
+            }
+            Act::ArrangeWidgets => {
+                self.close_popup();
+                let pos = self.widgets.arrange(&self.mons, &self.settings.data);
+                for (n, x, y) in pos {
+                    self.settings.set(&format!("widgets.{n}.x"), json!(x));
+                    self.settings.set(&format!("widgets.{n}.y"), json!(y));
+                }
+                self.apply_settings(false);
+            }
+            Act::NotesText(t) => {
+                self.close_popup_if_menu();
+                self.settings.set("widgets.notes.text", json!(t));
+                self.st.settings["widgets"]["notes"]["text"] = json!(t);
+                self.widgets.set_notes(&t);
+            }
+            Act::WeatherCity(c) => {
+                self.settings.set("widgets.weather.city", json!(c));
+                self.st.settings["widgets"]["weather"]["city"] = json!(c);
+                self.t_weather = 0.0;
+            }
+            Act::Refresh => {
+                self.popup.win.dirty = true;
+            }
+        }
+    }
+
+    fn close_popup_if_menu(&mut self) {
+        if matches!(self.popup.kind, Some(Kind::Menu(_)) | Some(Kind::DockMenu(_)) | Some(Kind::WidgetMenu(_))) {
+            self.close_popup();
+        }
+    }
+
+    fn cursor_mon(&self) -> Mon {
+        let (cx, cy) = win::cursor();
+        self.mons.iter().find(|m| cx >= m.rc.left && cx < m.rc.right && cy >= m.rc.top && cy < m.rc.bottom).or(self.mons.first()).copied().unwrap_or(Mon { rc: RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, work: RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, primary: true, scale: 1.0 })
+    }
+
+    fn open_menu_kind(&mut self, kind: &str, x: i32, y: i32, right: bool, mon: usize) {
+        let k = match kind {
+            "control" => Kind::Control,
+            "clock" => Kind::Clock,
+            "wifi" => Kind::Wifi,
+            "battery" => Kind::Battery,
+            other => Kind::Menu(other.to_string()),
+        };
+        if let Some(b) = self.bars.get_mut(mon) {
+            b.set_open(Some(kind.to_string()));
+        }
+        self.open_kind(k, x, y, right);
+    }
+
+    // ---------------------------------------------------------------- timers
+    fn tick(&mut self) {
+        let t = now();
+        self.settings.tick();
+        if let Some((due, _)) = &self.pending_keys {
+            if t >= *due {
+                let (_, k) = self.pending_keys.take().unwrap();
+                win::send_keys(&k);
+            }
+        }
+        // the pointer, for the Dock
+        let (cx, cy) = win::cursor();
+        let mut acts = vec![];
+        self.dock.pointer(cx, cy, &mut acts);
+        self.dock.tick();
+        self.popup.tick(&self.st);
+        // fades and page slides draw a new frame every time round
+        if self.spot.animating() {
+            self.spot.win.dirty = true;
+        }
+        if self.pad.animating() {
+            self.pad.win.dirty = true;
+        }
+        if !self.popup.is_open() {
+            if self.bars.iter().any(|b| b.open.is_some()) {
+                for b in &mut self.bars {
+                    b.set_open(None);
+                }
+            }
+            if self.dock.menu_open {
+                self.dock.menu_open = false;
+                self.dock.win.dirty = true;
+            }
+        }
+        if t >= self.t_clock {
+            let c = ui::clock_text(self.st.clock24, self.settings.bool("menubar.seconds"), self.settings.get("menubar.showDate").as_bool().unwrap_or(true));
+            if c != self.st.clock {
+                self.st.clock = c;
+                self.dirty_bars();
+            }
+            self.widgets.second(&self.st);
+            let ms = unsafe { windows::Win32::System::SystemInformation::GetLocalTime().wMilliseconds } as f64;
+            self.t_clock = t + (1000.0 - ms) / 1000.0 + 0.005;
+            if matches!(self.popup.kind, Some(Kind::Clock)) {
+                self.popup.win.dirty = true;
+            }
+        }
+        if t >= self.t_apps {
+            self.t_apps = t + 2.0;
+            if self.apps.poll_running() {
+                self.update_dock_model();
+            }
+        }
+        if t >= self.t_trash {
+            self.t_trash = t + 3.0;
+            if self.apps.refresh_trash() {
+                self.update_dock_model();
+            }
+            // Explorer shows its taskbar again now and then, and may drop our reserved strip
+            if self.taskbar_hidden {
+                win::taskbar_show(false);
+            }
+            self.check_reserve();
+        }
+        if t >= self.t_power {
+            self.t_power = t + 20.0;
+            let p = win::power_status();
+            if p != self.st.power {
+                self.st.power = p;
+                self.dirty_bars();
+                self.widgets.dirty("system");
+            }
+        }
+        if t >= self.t_net {
+            self.t_net = t + 15.0;
+            self.refresh_net();
+        }
+        if t >= self.t_stats {
+            self.t_stats = t + 2.0;
+            if self.widgets.is_on("system") {
+                self.cpu.sample();
+                self.st.info.cpu = self.cpu.pct;
+                self.st.info.mem = info::memory();
+                if self.st.info.disk.is_none() || (t as u64) % 60 < 2 {
+                    self.st.info.disk = info::disk();
+                }
+                self.st.info.uptime = info::uptime();
+                self.widgets.dirty("system");
+            }
+            if matches!(self.popup.kind, Some(Kind::Control)) {
+                let v = audio::volume(false);
+                if v != self.st.info.vol {
+                    self.st.info.vol = v;
+                    self.popup.win.dirty = true;
+                }
+                self.worker.run(|| Bg::Media(info::media()));
+            }
+        }
+        if t >= self.t_weather {
+            self.t_weather = t + 15.0 * 60.0;
+            if self.widgets.is_on("weather") {
+                let city = self.settings.str("widgets.weather.city");
+                let units = self.settings.str("widgets.weather.units");
+                let f = units == "f";
+                if city.trim().is_empty() {
+                    self.st.info.weather = Some(info::Weather { error: Some("no-city".into()), ..Default::default() });
+                    self.widgets.dirty("weather");
+                } else {
+                    self.worker.run(move || {
+                        let w = info::weather(&city, f);
+                        Bg::Weather(w)
+                    });
+                }
+            }
+        }
+        if t >= self.t_fullscreen {
+            self.t_fullscreen = t + 1.0;
+            self.check_fullscreen();
+        }
+        if t >= self.t_diag {
+            self.t_diag = t + 3.0;
+            self.apply_diag();
+        }
+        if t >= self.t_mem {
+            self.t_mem = t + if self.diag.split_whitespace().any(|w| w == "census") { 120.0 } else { 600.0 };
+            self.memory_report();
+        }
+        if t - self.t_index > 600.0 {
+            self.load_index();
+        }
+        if self.backdrop_dirty && t - self.t_backdrop_paint > 0.05 {
+            self.backdrop_dirty = false;
+            self.t_backdrop_paint = t;
+            // glass refracts the moving wallpaper: repaint what shows glass
+            if self.dock.visible() {
+                self.dock.win.dirty = true;
+            }
+            if self.popup.is_open() {
+                self.popup.win.dirty = true;
+            }
+            if self.spot.win.shown {
+                self.spot.win.dirty = true;
+            }
+            self.widgets.backdrop_changed(self.st.widget_glass && self.st.liquid_glass && !self.diag_noglass);
+            // the menu bar only cares about light / dark under it
+            for b in &mut self.bars {
+                let lum = self.gpu.backdrop_luma(b.win.x as f32, b.win.y as f32, b.win.w as f32, b.win.h as f32 * 1.4);
+                let on_light = lum.map(|l| l > 0.62).unwrap_or(!self.st.dark);
+                if on_light != b.on_light {
+                    b.win.dirty = true;
+                }
+            }
+        }
+        for a in acts {
+            self.act(a);
+        }
+    }
+
+    /// Diagnostics switches from diag.txt next to settings.json (read every few seconds).
+    fn apply_diag(&mut self) {
+        let diag = std::fs::read_to_string(crate::util::data_dir().join("diag.txt")).unwrap_or_default();
+        if diag != self.diag {
+            log_line(&format!("[mem] diag now [{}]", diag.trim()));
+        }
+        let has = |k: &str| diag.split_whitespace().any(|w| w == k);
+        crate::gfx::PRESENT_INTERVAL.store(if has("present1") { 1 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+        if let Some(w) = &self.wall {
+            w.shared.want_backdrop.store(!has("nofeed"), std::sync::atomic::Ordering::Relaxed);
+            w.shared.diag_fps.store(if has("fps60") { 60 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
+            w.shared.diag_pause.store(has("wallpause"), std::sync::atomic::Ordering::Relaxed);
+            let bits = (has("noaudio") as u32) | (has("noflux") as u32) << 1 | (has("nopresent") as u32) << 2;
+            w.shared.diag_bits.store(bits, std::sync::atomic::Ordering::Relaxed);
+            let mode = if has("wallblt") { 1 } else { 0 };
+            w.shared.mode.store(mode, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.diag_noglass = has("noglass");
+        if has("trace") && !self.diag.split_whitespace().any(|w| w == "trace") {
+            for l in crate::trace::start() {
+                log_line(&format!("[mem] trace hooks: {l}"));
+            }
+        } else if !has("trace") {
+            crate::trace::stop();
+        }
+        self.diag = diag;
+    }
+
+    /// Every 10 minutes: one memory line in debug.log. With `census` in diag.txt, every
+    /// 2 minutes, plus what grew in the process heap (a walk of the heap: not for every day).
+    fn memory_report(&mut self) {
+        let diag = self.diag.clone();
+        let (pm, ws) = crate::selftest::mem_mb();
+        let (lay, svg) = self.gpu.cache_sizes();
+        let frames = self.wall.as_ref().map(|w| w.shared.frames.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0);
+        let t = now();
+        let fps = if t > self.fps_at.1 { (frames.saturating_sub(self.fps_at.0)) as f64 / (t - self.fps_at.1) } else { 0.0 };
+        self.fps_at = (frames, t);
+        log_line(&format!("[mem] private {pm:.1} MB, working set {ws:.1} MB, rust {:.1} MB, layouts {lay}, svgs {svg}, icons {}, wallpaper {fps:.0} fps, diag [{}]", crate::rust_live_mb(), self.imgs.map.len(), diag.trim()));
+        if diag.split_whitespace().any(|w| w == "trace") {
+            for l in crate::trace::report(8) {
+                log_line(&format!("[mem] {l}"));
+            }
+        }
+        if !diag.split_whitespace().any(|w| w == "census") {
+            self.census0 = None;
+            self.census = None;
+            return;
+        }
+        let c = crate::selftest::heap_census();
+        if let Some(prev) = &self.census {
+            for l in crate::selftest::census_diff(prev, &c) {
+                log_line(&format!("[mem] {l}"));
+            }
+        }
+        if self.census0.is_none() {
+            self.census0 = Some(c.clone());
+        } else if let Some(first) = &self.census0 {
+            for l in crate::selftest::census_diff(first, &c) {
+                log_line(&format!("[mem] since start: {l}"));
+            }
+        }
+        self.census = Some(c);
+    }
+
+    /// Keep the strip under each menu bar reserved (maximized windows stop below it).
+    fn check_reserve(&mut self) {
+        if !self.settings.get("menubar.reserve").as_bool().unwrap_or(true) {
+            return;
+        }
+        let now_mons = ui::monitors();
+        for b in &self.bars {
+            let Some(m) = self.mons.get(b.mon) else { continue };
+            let h = (menubar::H * m.scale).round() as i32;
+            let cur = now_mons.iter().find(|x| x.rc.left == m.rc.left && x.rc.top == m.rc.top);
+            if let Some(c) = cur {
+                if c.work.top < m.rc.top + h - 1 {
+                    win::appbar_set(b.win.hwnd, RECT { left: m.rc.left, top: m.rc.top, right: m.rc.right, bottom: m.rc.top + h });
+                }
+            }
+        }
+    }
+
+    /// Hide the menu bar and Dock on a display where an app runs full screen.
+    fn check_fullscreen(&mut self) {
+        let fg = unsafe { GetForegroundWindow() };
+        let mut fs = vec![false; self.mons.len()];
+        if !fg.is_invalid() && !self.ours(fg) {
+            let cls = win::class_name(fg);
+            if !matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+                let mut r = RECT::default();
+                unsafe {
+                    let _ = GetWindowRect(fg, &mut r);
+                }
+                for (i, m) in self.mons.iter().enumerate() {
+                    if r.left <= m.rc.left && r.top <= m.rc.top && r.right >= m.rc.right && r.bottom >= m.rc.bottom {
+                        let style = unsafe { GetWindowLongW(fg, GWL_STYLE) } as u32;
+                        if style & WS_CAPTION.0 != WS_CAPTION.0 {
+                            fs[i] = true;
+                        }
+                    }
+                }
+            }
+        }
+        if fs != self.fullscreen_mon {
+            self.fullscreen_mon = fs.clone();
+            for (i, b) in self.bars.iter_mut().enumerate() {
+                b.win.show(!fs.get(i).copied().unwrap_or(false));
+            }
+            let dock_fs = fs.first().copied().unwrap_or(false);
+            self.dock.win.show(!dock_fs);
+        }
+    }
+
+    fn paint(&mut self) -> bool {
+        let mut painted = false;
+        for b in &mut self.bars {
+            if b.win.dirty && b.win.shown {
+                b.paint(&self.gpu, &self.st);
+                painted = true;
+            }
+        }
+        if self.dock.win.dirty && self.dock.win.shown {
+            self.dock.paint(&self.gpu, &self.st, &mut self.imgs, &mut self.icons);
+            painted = true;
+        }
+        if self.popup.win.dirty && self.popup.win.shown {
+            self.popup.paint(&self.gpu, &self.st);
+            painted = true;
+        }
+        if self.spot.win.dirty && self.spot.win.shown {
+            self.spot.paint(&self.gpu, &self.st, &self.apps, &mut self.imgs, &mut self.icons);
+            painted = true;
+        }
+        if self.pad.win.dirty && self.pad.win.shown {
+            self.pad.paint(&self.gpu, &self.st, &mut self.imgs, &mut self.icons);
+            painted = true;
+        }
+        if self.widgets.paint(&self.gpu, &self.st) {
+            painted = true;
+        }
+        if painted {
+            self.gpu.end_frame();
+        }
+        painted
+    }
+}
+
+/// Read an image file into small BGRA pixels (for the glass backdrop).
+pub fn load_pixels(gpu: &Gpu, path: &str, max_w: u32) -> Option<(u32, u32, Vec<u8>)> {
+    use windows::Win32::Graphics::Imaging::*;
+    if path.is_empty() {
+        return None;
+    }
+    unsafe {
+        let p = crate::util::WStr::new(path);
+        let dec = gpu.wic.CreateDecoderFromFilename(p.pcwstr(), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = dec.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        let tw = w.min(max_w).max(1);
+        let th = ((h as f32 * tw as f32 / w as f32).round() as u32).max(1);
+        let sc = gpu.wic.CreateBitmapScaler().ok()?;
+        sc.Initialize(&frame, tw, th, WICBitmapInterpolationModeFant).ok()?;
+        let conv = gpu.wic.CreateFormatConverter().ok()?;
+        conv.Initialize(&sc, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut).ok()?;
+        let mut px = vec![0u8; (tw * th * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), tw * 4, &mut px).ok()?;
+        Some((tw, th, px))
+    }
+}
+
+fn set_login_item(on: bool) {
+    use windows::Win32::System::Registry::*;
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), Some(0), KEY_READ | KEY_WRITE, &mut key).is_err() {
+            return;
+        }
+        let name = w!("Mac Desktop (native)");
+        if on {
+            let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+            let val = crate::util::wide(&format!("\"{exe}\""));
+            let bytes = std::slice::from_raw_parts(val.as_ptr() as *const u8, val.len() * 2);
+            let _ = RegSetValueExW(key, name, Some(0), REG_SZ, Some(bytes));
+        } else {
+            let _ = RegDeleteValueW(key, name);
+        }
+        let _ = RegCloseKey(key);
+    }
+}
+
+/// One copy at a time: a second start just opens Launchpad in the first.
+pub fn single_instance(quit: bool) -> bool {
+    unsafe {
+        let _ = CreateMutexW(None, true, w!("Local\\MacDesktopNative"));
+        if GetLastError() == ERROR_ALREADY_EXISTS || quit {
+            if let Ok(h) = FindWindowW(w!("MacDesktopUI"), w!("Mac Desktop")) {
+                let _ = PostMessageW(Some(h), WM_APP + if quit { M_QUIT } else { M_WINKEY }, WPARAM(0), LPARAM(0));
+            }
+            return false;
+        }
+    }
+    true
+}
