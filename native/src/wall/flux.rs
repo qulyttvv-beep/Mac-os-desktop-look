@@ -344,6 +344,7 @@ cbuffer DrawCb : register(b0) {
   float4 dB;   // hue turns A, hue turns B, hue, palette mix
   float4 dC;   // sparkle, monitor shift A, B, pointer on
   float4 dD;   // pointer x, y, target w, h
+  float4 dE;   // white share A, B, colour spread A, B
   float4 palA[4];
   float4 palB[4];
 };
@@ -387,13 +388,18 @@ SO vsSeg(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   // colour by direction of travel (whole turns of the palette: no seam where the angle
   // wraps), shifted gently along the span so each monitor leans to its own colours
   float span = 0.5 - 0.5 * cos(3.14159265 * saturate(b.x / dA.y));
-  float tA = seed * 0.4 + b.z / 6.2831853 * dB.x + dB.z + glow * 0.18 + span * dC.y;
-  float tB = seed * 0.4 + b.z / 6.2831853 * dB.y + dB.z + glow * 0.18 + span * dC.z;
+  // (each particle also carries an offset of its own along the palette, so every part of
+  // the picture holds several colours at once)
+  float tA = seed * dE.z + b.z / 6.2831853 * dB.x + dB.z + glow * 0.18 + span * dC.y;
+  float tB = seed * dE.w + b.z / 6.2831853 * dB.y + dB.z + glow * 0.18 + span * dC.z;
   float k = vnoise(b.xy * 1.7 + 4.2) * 0.6 + b.x / dA.y * 0.4;
   float m = smoothstep(0.0, 1.0, saturate(dB.w * 1.45 - k * 0.45));
   float3 c = lerp(pal(tA, false), pal(tB, true), m);
   float l = dot(c, float3(0.2126, 0.7152, 0.0722));
   c = max(lerp(l, c, 1.3), 0.0);
+  // a share of the particles burns white, with a breath of their colour left in them
+  float wh = step(1.0 - lerp(dE.x, dE.y, m), hash11(seed * 61.7 + 3.1));
+  c = lerp(c, float3(0.6, 0.62, 0.66) + c * 0.1, wh);
   o.col = c * dA.w * (1.0 + glow * 2.5) * smoothstep(0.0, 0.12, life) * smoothstep(1.0, 0.7, life) * (1.0 + sp * dC.x * 0.5);
   return o;
 }
@@ -441,6 +447,7 @@ struct DrawCb {
     b: [f32; 4],
     c: [f32; 4],
     d: [f32; 4],
+    e: [f32; 4],
     pal_a: [[f32; 4]; 4],
     pal_b: [[f32; 4]; 4],
 }
@@ -478,38 +485,40 @@ struct Piece {
     hue_speed: f32,
     bright: f32,
     phase: f32,
+    white: f32,
+    spread: f32,
 }
 
-const PALETTES: [[&str; 4]; 14] = [
-    ["#ff2d75", "#ff9f1c", "#ffe94d", "#2ec4ff"],
-    ["#00ffd0", "#00a8ff", "#a64dff", "#ff4dc4"],
-    ["#ff1f8f", "#9d00ff", "#4d4dff", "#00e5ff"],
+// Fixed palettes: at most one pink each, most of the wheel covered, white in some.
+const PALETTES: [[&str; 4]; 16] = [
+    ["#ffffff", "#2ec4ff", "#ffd23f", "#ff4d6d"],
+    ["#00ffd0", "#00a8ff", "#a64dff", "#ffe94d"],
+    ["#ff9f1c", "#ffe94d", "#2ec4ff", "#7a5cff"],
     ["#ffd23f", "#ff3864", "#00f5a0", "#2d7dff"],
-    ["#ff6b00", "#ffb700", "#fff04d", "#ff2a00"],
-    ["#5effff", "#00b4ff", "#7a5cff", "#ff70f0"],
+    ["#ff6b00", "#ffe94d", "#ffffff", "#00b4ff"],
+    ["#5effff", "#ffffff", "#7a5cff", "#ffb700"],
     ["#ff4d6d", "#ffd166", "#5dff8f", "#4dc9ff"],
-    ["#39ff14", "#00ffd5", "#0099ff", "#c300ff"],
-    ["#ff006e", "#fb5607", "#ffbe0b", "#8338ec"],
+    ["#39ff14", "#00ffd5", "#0099ff", "#ffe600"],
+    ["#fb5607", "#ffbe0b", "#8338ec", "#3a86ff"],
     ["#ff00c8", "#ff7a00", "#00ff9d", "#00b3ff"],
-    ["#fffb00", "#ff3df2", "#3dfff5", "#ff7b3d"],
+    ["#fffb00", "#ffffff", "#3dfff5", "#ff7b3d"],
     ["#ffffff", "#7df9ff", "#ff6ec7", "#ffe66d"],
-    ["#f72585", "#7209b7", "#3a0ca3", "#4cc9f0"],
+    ["#4cc9f0", "#f1fffa", "#7209b7", "#ffd60a"],
     ["#ffbe0b", "#fb5607", "#ff006e", "#3a86ff"],
+    ["#e0fbfc", "#ff595e", "#8ac926", "#1982c4"],
+    ["#ffca3a", "#8ac926", "#1982c4", "#6a4c93"],
 ];
-const DUOS: [[&str; 2]; 13] = [
-    ["#ff4fd8", "#3d7bff"],
-    ["#ff2e93", "#00e5ff"],
+const DUOS: [[&str; 2]; 10] = [
     ["#ff8a00", "#00d1c1"],
     ["#9d4dff", "#ffc93c"],
     ["#ff2a3d", "#f4f6ff"],
     ["#b6ff00", "#7a2cff"],
     ["#ff6f61", "#5dffc3"],
-    ["#ff00a8", "#ffe600"],
     ["#2f6bff", "#eaf2ff"],
     ["#00ffe1", "#b400ff"],
-    ["#ff5e00", "#ff00cc"],
     ["#ffd700", "#00bfff"],
-    ["#ff3cac", "#2b86c5"],
+    ["#ff2e93", "#00e5ff"],
+    ["#ffffff", "#ff9f1c"],
 ];
 
 fn lin(hex: &str) -> [f32; 3] {
@@ -528,38 +537,70 @@ fn duo(a: [f32; 3], b: [f32; 3]) -> [[f32; 3]; 4] {
     [a, up(a), b, up(b)]
 }
 
+fn is_pink(h: f32) -> bool {
+    (0.8..0.99).contains(&h.rem_euclid(1.0))
+}
+
+/// Keep a palette from going all pink: one pink hue at most (and often none), the others
+/// moved across the wheel.
+fn depink(rng: &mut Rng, hues: &mut [f32]) {
+    let mut seen = false;
+    for h in hues.iter_mut() {
+        if is_pink(*h) {
+            if seen || rng.chance(0.4) {
+                *h += 0.5;
+            }
+            seen = true;
+        }
+    }
+}
+
 fn make_palette(rng: &mut Rng) -> ([[f32; 3]; 4], bool) {
     let r = rng.f();
-    let mut pal = if r < 0.26 {
+    // a pale, almost white colour with a hint of hue h
+    let pale = |h: f32| hsl(h, 0.35, 0.9);
+    let mut pal = if r < 0.08 {
         let d = DUOS[rng.pick(DUOS.len())];
         return (duo(lin(d[0]), lin(d[1])), true);
-    } else if r < 0.36 {
-        let h = rng.f();
-        return (duo(hsl(h, 1.0, 0.55), hsl(h + rng.range(0.35, 0.65), 1.0, 0.55)), true);
-    } else if r < 0.58 {
+    } else if r < 0.3 {
         let p = PALETTES[rng.pick(PALETTES.len())];
         [lin(p[0]), lin(p[1]), lin(p[2]), lin(p[3])]
-    } else if r < 0.72 {
-        // neon: four hues stepping round the wheel
+    } else if r < 0.55 {
+        // four hues spread round the wheel, sometimes one of them nearly white
         let h0 = rng.f();
-        let st = rng.range(0.12, 0.32);
-        [hsl(h0, 1.0, 0.55), hsl(h0 + st, 1.0, 0.55), hsl(h0 + st * 2.0, 1.0, 0.55), hsl(h0 + st * 3.0, 1.0, 0.55)]
-    } else if r < 0.84 {
-        // analogous with a white-hot highlight
+        let st = rng.range(0.2, 0.3);
+        let mut h = [h0, h0 + st, h0 + st * 2.0, h0 + st * 3.0];
+        for x in h.iter_mut() {
+            *x += rng.range(-0.03, 0.03);
+        }
+        depink(rng, &mut h);
+        let mut p = h.map(|h| hsl(h, 1.0, 0.55));
+        if rng.chance(0.5) {
+            p[rng.pick(4)] = pale(h0);
+        }
+        p
+    } else if r < 0.7 {
+        // three hues a quarter apart and white
         let h0 = rng.f();
-        let st = rng.range(0.04, 0.09) * rng.sign();
-        [hsl(h0, 1.0, 0.5), hsl(h0 + st, 1.0, 0.58), hsl(h0 + st * 2.0, 0.9, 0.66), hsl(h0 + st * 0.5, 0.5, 0.86)]
-    } else if r < 0.93 {
-        // triad
+        let mut h = [h0, h0 + 0.25, h0 + 0.5];
+        depink(rng, &mut h);
+        [hsl(h[0], 1.0, 0.55), hsl(h[1], 1.0, 0.55), hsl(h[2], 1.0, 0.55), pale(h0 + 0.1)]
+    } else if r < 0.85 {
+        // triad with a light fourth
         let h0 = rng.f();
-        [hsl(h0, 1.0, 0.55), hsl(h0 + 0.333, 1.0, 0.55), hsl(h0 + 0.667, 1.0, 0.55), hsl(h0 + 0.1, 0.8, 0.7)]
+        let mut h = [h0, h0 + 0.333, h0 + 0.667, h0 + 0.1];
+        depink(rng, &mut h);
+        [hsl(h[0], 1.0, 0.55), hsl(h[1], 1.0, 0.55), hsl(h[2], 1.0, 0.55), hsl(h[3], 0.6, 0.8)]
     } else {
-        // complementary, split
+        // complementary, split, with a white-hot highlight
         let h0 = rng.f();
-        [hsl(h0, 1.0, 0.55), hsl(h0 + 0.46, 1.0, 0.55), hsl(h0 + 0.54, 1.0, 0.6), hsl(h0 + 0.04, 1.0, 0.68)]
+        let mut h = [h0, h0 + 0.46, h0 + 0.54];
+        depink(rng, &mut h);
+        [hsl(h[0], 1.0, 0.55), hsl(h[1], 1.0, 0.55), hsl(h[2], 1.0, 0.6), pale(h0 + 0.04)]
     };
-    if rng.chance(0.5) {
-        pal.reverse();
+    // shuffle, so the white or light entry is not always in the same place
+    for i in (1..4).rev() {
+        pal.swap(i, rng.pick(i + 1));
     }
     (pal, false)
 }
@@ -652,6 +693,7 @@ impl Flux {
                 let mut p = Post::new(g)?;
                 p.bloom = 0.55;
                 p.knee = [0.5, 2.0];
+                p.spill = 0.15;
                 p.ca = 0.0012;
                 p.exposure = 1.1;
                 p.vignette = 0.32;
@@ -818,6 +860,8 @@ impl Flux {
             hue_speed: rng.sign() * rng.range(0.002, 0.03),
             bright: rng.range(1.0, 1.4),
             phase: rng.range(0.0, 100.0),
+            white: if is_duo { rng.range(0.05, 0.1) } else { rng.range(0.07, 0.16) },
+            spread: rng.range(0.3, 0.5),
         }
     }
 
@@ -999,6 +1043,7 @@ impl Flux {
             b: [a.hue_dir, pb.hue_dir, self.hue, if b.is_some() { sm } else { 0.0 }],
             c: [au[2] * 1.1 + self.flash * 0.5, a.mon, pb.mon, ptr_on],
             d: [px, py, self.w as f32, self.h as f32],
+            e: [a.white, pb.white, a.spread, pb.spread],
             pal_a,
             pal_b,
         };
@@ -1027,5 +1072,70 @@ impl Flux {
         let (c0, c2) = (mixc(0), mixc(2));
         self.post.finish(g, trails, 1.0, out, ow, oh, t as f32, [c0[0], c0[1], c0[2], 0.03], [c2[0], c2[1], c2[2], 0.0]);
         self.post.exposure = exposure;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hue (0..1), saturation and value of a linear colour, judged in sRGB.
+    fn hsv(c: [f32; 3]) -> (f32, f32, f32) {
+        let [r, g, b] = c.map(|x| x.max(0.0).powf(1.0 / 2.2));
+        let mx = r.max(g).max(b);
+        let mn = r.min(g).min(b);
+        let d = mx - mn;
+        let s = if mx > 0.0 { d / mx } else { 0.0 };
+        let h = if d < 1e-6 {
+            0.0
+        } else if mx == r {
+            ((g - b) / d).rem_euclid(6.0) / 6.0
+        } else if mx == g {
+            ((b - r) / d + 2.0) / 6.0
+        } else {
+            ((r - g) / d + 4.0) / 6.0
+        };
+        (h, s, mx)
+    }
+
+    #[test]
+    fn palette_stats() {
+        let mut rng = Rng::seeded(7);
+        let n = 20000;
+        let (mut pink, mut white, mut cols, mut mostly_pink, mut duo, mut groups) = (0, 0, 0, 0, 0, 0usize);
+        for _ in 0..n {
+            let (pal, is_duo) = make_palette(&mut rng);
+            duo += is_duo as usize;
+            let mut np = 0;
+            let mut bins = [false; 6];
+            for c in pal {
+                let (h, s, v) = hsv(c);
+                cols += 1;
+                if s < 0.3 && v > 0.75 {
+                    white += 1;
+                    continue;
+                }
+                if s > 0.35 && (0.82..0.99).contains(&h) {
+                    pink += 1;
+                    np += 1;
+                }
+                if s > 0.35 {
+                    bins[((h * 6.0 + 0.5) as usize) % 6] = true;
+                }
+            }
+            if np >= 2 {
+                mostly_pink += 1;
+            }
+            groups += bins.iter().filter(|&&b| b).count();
+        }
+        let pc = |x: usize, of: usize| 100.0 * x as f32 / of as f32;
+        println!(
+            "pink colours {:.1}%  white {:.1}%  palettes with 2+ pinks {:.1}%  duos {:.1}%  hue groups per palette {:.2}",
+            pc(pink, cols),
+            pc(white, cols),
+            pc(mostly_pink, n),
+            pc(duo, n),
+            groups as f32 / n as f32
+        );
     }
 }

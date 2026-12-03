@@ -278,6 +278,7 @@ cbuffer PostCb : register(b0) {
   float4 pRes;    // out w, h, texel of src x y
   float4 pBg;     // background colour rgb, amount
   float4 pBg2;    // second background colour rgb, drift time
+  float4 pFx;     // highlight spill into white
 };
 Texture2D tSrc : register(t0);
 Texture2D tBloom : register(t1);
@@ -303,6 +304,10 @@ float4 psFinal(VO i) : SV_Target {
   float3 b = tBloom.SampleLevel(lin, i.uv, 0).rgb;
   c += b * pKnee.z + b * float3(0.05, 0.0, -0.02) * pKnee.z;
   c *= pFin.x;
+  // light too strong for one colour spills into the others: where trails crowd
+  // together they burn white-hot, the way bright light does
+  float mx = max(c.r, max(c.g, c.b));
+  c += max(mx - 0.9, 0.0) * pFx.x;
   c = aces(c);
   c = pow(max(c, 0.0), 1.0 / 2.2);
   float2 v = d * float2(1.0, 1.0);
@@ -333,6 +338,7 @@ pub struct PostCb {
     pub res: [f32; 4],
     pub bg: [f32; 4],
     pub bg2: [f32; 4],
+    pub fx: [f32; 4],
 }
 
 pub struct Post {
@@ -348,6 +354,7 @@ pub struct Post {
     pub ca: f32,
     pub exposure: f32,
     pub vignette: f32,
+    pub spill: f32,
 }
 
 impl Post {
@@ -365,6 +372,7 @@ impl Post {
             ca: 0.0012,
             exposure: 1.1,
             vignette: 0.35,
+            spill: 0.0,
         })
     }
     pub fn resize(&mut self, g: &G, w: u32, h: u32) {
@@ -463,6 +471,7 @@ impl Post {
             res: [w as f32, h as f32, 0.0, 0.0],
             bg,
             bg2: [bg2[0], bg2[1], bg2[2], time],
+            fx: [self.spill, 0.0, 0.0, 0.0],
         };
         g.upload(&self.cb, &cb);
         let bloom = self.levels.first().map(|t| &t.srv).unwrap_or(&src.srv);

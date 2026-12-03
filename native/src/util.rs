@@ -140,6 +140,10 @@ impl Rng {
         s ^= (std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         Rng(s | 1)
     }
+    /// The same numbers every time (tests and previews).
+    pub fn seeded(s: u64) -> Self {
+        Rng(s.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
     pub fn next_u64(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x << 13;
