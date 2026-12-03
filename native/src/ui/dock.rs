@@ -47,6 +47,8 @@ pub struct Dock {
     last_t: f64,
     mon: Option<Mon>,
     ptr: Option<(f32, f32)>,
+    game: bool,        // a full-screen app or game is in front on this display
+    blank_drawn: bool, // the last frame drawn was the slid-away (empty) one
 }
 
 impl Dock {
@@ -80,7 +82,16 @@ impl Dock {
             last_t: now(),
             mon: None,
             ptr: None,
+            game: false,
+            blank_drawn: false,
         }
+    }
+
+    /// A full-screen app or game is in front on this display. The Dock then never takes the
+    /// focus from it (a game in exclusive full screen minimizes when it loses it): no menu on
+    /// a right click, and it comes up only when the pointer stays at the edge a moment.
+    pub fn set_game(&mut self, on: bool) {
+        self.game = on;
     }
 
     pub fn configure(&mut self, st: &State) {
@@ -111,7 +122,6 @@ impl Dock {
         let hd = self.s0 * self.mag.max(1.0) + 16.0 + BOTTOM + TIP;
         let y = m.rc.bottom - (hd * m.scale).round() as i32;
         self.win.place(gpu, m.rc.left, y, wd, hd, m.scale);
-        self.win.show(true);
         self.fit();
     }
 
@@ -178,7 +188,7 @@ impl Dock {
         if self.autohide && !self.shown {
             if on_mon && sy >= m.rc.bottom - 4 {
                 if self.reveal_at.is_none() {
-                    self.reveal_at = Some(t + 0.09);
+                    self.reveal_at = Some(t + if self.game { 0.4 } else { 0.09 });
                 }
             } else {
                 self.reveal_at = None;
@@ -233,7 +243,7 @@ impl Dock {
                     if b == 0 {
                         self.pressed = Some(id);
                         self.win.dirty = true;
-                    } else if id != "__sep" {
+                    } else if id != "__sep" && !self.game {
                         let r = self.hits.rect_of(|h| *h == Hit::Item(id.clone())).unwrap_or(self.rect);
                         let ax = self.win.x + ((r.cx() + self.shift) * self.win.scale) as i32;
                         let ay = self.win.y + ((r.y - 8.0) * self.win.scale) as i32;
@@ -300,7 +310,7 @@ impl Dock {
         // Slid away (and the empty frame drawn), the window goes too: nothing of ours stays
         // over a full-screen game, which keeps its direct path to the display. It comes back
         // as the pointer reaches the edge, on top of a game that keeps itself top-most.
-        let want = self.shown || self.reveal_at.is_some() || self.slide < 1.0 || self.win.dirty;
+        let want = self.shown || self.reveal_at.is_some() || self.slide < 1.0 || !self.blank_drawn;
         if want != self.win.shown {
             self.win.show(want);
             if want {
@@ -387,6 +397,7 @@ impl Dock {
         let hits = &mut self.hits;
         let ptr = self.ptr;
         let t = now();
+        self.blank_drawn = self.slide >= 0.999;
         self.win.draw(gpu, dark, &mut |p| {
             hits.clear();
             if self.slide >= 0.999 {

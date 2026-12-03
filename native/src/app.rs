@@ -1620,8 +1620,9 @@ impl App {
                 b.win.show(!fs.get(i).copied().unwrap_or(false));
             }
         }
-        if fg_topmost {
-            for d in &self.docks {
+        for (i, d) in self.docks.iter_mut().enumerate() {
+            d.set_game(fs.get(i).copied().unwrap_or(false));
+            if fg_topmost && d.win.shown {
                 d.win.raise();
             }
         }
