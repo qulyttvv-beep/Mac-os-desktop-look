@@ -150,9 +150,10 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
         ("settings", Kind::Settings, cx, false),
         ("wallpaper", Kind::Wallpaper, cx, false),
         ("confirm", Kind::Confirm("restart".into()), cx, false),
+        ("eqsetup", Kind::EqSetup, cx, false),
     ];
     for (name, kind, x, r) in cases {
-        let y = if matches!(kind, Kind::About | Kind::Settings | Kind::Wallpaper | Kind::Confirm(_)) { by + 60 } else { by };
+        let y = if matches!(kind, Kind::About | Kind::Settings | Kind::Wallpaper | Kind::Confirm(_) | Kind::EqSetup) { by + 60 } else { by };
         pop.open(&gpu, &st, kind, x, y, r, false);
         // hover the third row of menus
         if name.starts_with("menu") {

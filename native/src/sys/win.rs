@@ -216,6 +216,36 @@ fn key(vk: u16, up: bool) {
     unsafe { SendInput(&[inp], std::mem::size_of::<INPUT>() as i32) };
 }
 
+/// Put `text` on the clipboard.
+pub fn set_clipboard(text: &str) -> bool {
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::*;
+    let w: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let mut ok = false;
+        if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2) {
+            let p = GlobalLock(h) as *mut u16;
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+                let _ = GlobalUnlock(h);
+                // CF_UNICODETEXT; the clipboard owns the memory from here
+                ok = SetClipboardData(13, Some(HANDLE(h.0))).is_ok();
+            }
+        }
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// Whether `h` is the active window right now.
+pub fn is_foreground(h: HWND) -> bool {
+    unsafe { GetForegroundWindow() == h }
+}
+
 pub fn focus(h: HWND) -> bool {
     unsafe {
         if IsIconic(h).as_bool() {

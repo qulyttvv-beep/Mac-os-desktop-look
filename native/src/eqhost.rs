@@ -18,6 +18,23 @@ pub const NAME: &str = "com.macdesktop.eq";
 /// The extension's ID (fixed by the "key" in its manifest).
 pub const EXT_ID: &str = "enflbfephnfnidbhmlnllihjolhbaepf";
 
+/// Held by the host for as long as Chrome keeps it connected.
+const LINK: PCWSTR = w!(r"Local\MacDesktopEqHost");
+
+/// Whether the extension is connected to Mac Desktop right now (some Chrome window runs it).
+pub fn linked() -> bool {
+    use windows::Win32::System::Threading::*;
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, LINK) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 pub fn is_host_launch(args: &[String]) -> bool {
     args.get(1).map(|a| a.starts_with("chrome-extension://")).unwrap_or(false)
 }
@@ -48,6 +65,7 @@ fn forward(v: &Value) {
 }
 
 pub fn run() {
+    let _link = unsafe { windows::Win32::System::Threading::CreateMutexW(None, false, LINK) };
     // messages from the extension, on their own thread; the stream ends when Chrome lets go
     let (tx, rx) = std::sync::mpsc::channel::<Option<Value>>();
     std::thread::spawn(move || {

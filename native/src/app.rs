@@ -55,6 +55,7 @@ pub struct Info {
     pub disk: Option<(u64, u64)>,
     pub uptime: u64,
     pub batteries: Vec<(String, u8)>, // devices that report their battery (name, percent)
+    pub eq_linked: bool,              // the Chrome equalizer is connected
 }
 
 pub struct State {
@@ -118,6 +119,9 @@ pub enum Act {
     Brightness(usize, u32),
     WallKind(Option<u32>),
     WallScene(String),
+    /// Equalizer set-up steps: 1 copy chrome://extensions and open Chrome, 2 copy the
+    /// extension's folder, 3 show the folder in Explorer.
+    EqSetup(u8),
     ArrangeWidgets,
     NotesText(String),
     WeatherCity(String),
@@ -252,6 +256,8 @@ pub struct App {
     banners: ui::banner::Banners,
     low_warned: Vec<String>,
     t_devbat: f64,
+    t_eqlink: f64,
+    eq_done_at: f64,
     wall: Option<Wallpaper>,
     wall_cfg: Option<wall::Config>,
     mons: Vec<Mon>,
@@ -359,6 +365,8 @@ impl App {
             banners,
             low_warned: vec![],
             t_devbat: now() + 30.0,
+            t_eqlink: 0.0,
+            eq_done_at: 0.0,
             wall: None,
             wall_cfg: None,
             mons: vec![],
@@ -822,6 +830,14 @@ impl App {
             }
             _ => {}
         }
+        // A deactivation that is already over: the window was hidden and shown again before
+        // this got here (one popup giving way to another, like Control Center opening
+        // Settings or Wallpaper). Acting on it would close the window that just opened.
+        if let Ev::Active(h, false) = &e {
+            if win::is_foreground(*h) {
+                return;
+            }
+        }
         let h = match &e {
             Ev::Move(h, ..) | Ev::Down(h, ..) | Ev::Up(h, ..) | Ev::Wheel(h, ..) | Ev::Leave(h) | Ev::Key(h, ..) | Ev::Char(h, ..) | Ev::Active(h, ..) => Some(*h),
             _ => None,
@@ -1016,6 +1032,7 @@ impl App {
     fn open_kind(&mut self, kind: Kind, x: i32, y: i32, right: bool) {
         let needs = match &kind {
             Kind::Control => {
+                self.st.info.eq_linked = crate::eqhost::linked();
                 self.st.info.vol = audio::volume(false);
                 self.st.info.mic = audio::volume(true);
                 self.st.info.outs = audio::devices(false);
@@ -1060,7 +1077,7 @@ impl App {
     fn act(&mut self, a: Act) {
         match a {
             Act::Open(what) => {
-                let keep_popup = matches!(what.as_str(), "about" | "settings" | "wallpaper");
+                let keep_popup = matches!(what.as_str(), "about" | "settings" | "wallpaper" | "eqsetup");
                 if !keep_popup {
                     self.close_popup();
                 }
@@ -1085,12 +1102,17 @@ impl App {
                             self.pad.show(&self.gpu, &m);
                         }
                     }
-                    "about" | "settings" | "wallpaper" => {
+                    "about" | "settings" | "wallpaper" | "eqsetup" => {
                         self.close_popup();
                         let (x, y) = self.centre_anchor();
                         let k = match what.as_str() {
                             "about" => Kind::About,
                             "settings" => Kind::Settings,
+                            "eqsetup" => {
+                                self.st.info.eq_linked = crate::eqhost::linked();
+                                self.t_eqlink = 0.0;
+                                Kind::EqSetup
+                            }
                             _ => Kind::Wallpaper,
                         };
                         self.open_kind(k, x, y, false);
@@ -1209,6 +1231,20 @@ impl App {
                 self.popup.open_list(&self.gpu, &self.st, Kind::WidgetMenu(name), defs, x, y);
             }
             Act::ClosePopup => self.close_popup(),
+            Act::EqSetup(n) => {
+                let dir = crate::gfx::asset("chrome-eq");
+                match n {
+                    1 => {
+                        win::set_clipboard("chrome://extensions");
+                        win::open_path("chrome", "");
+                    }
+                    2 => {
+                        win::set_clipboard(&dir.to_string_lossy());
+                    }
+                    _ => win::explorer(&format!("/select,\"{}\"", dir.display())),
+                }
+                self.popup.win.dirty = true;
+            }
             Act::Uri(u) => {
                 self.close_popup();
                 win::open_path(&u, "");
@@ -1541,6 +1577,25 @@ impl App {
         if t >= self.t_devbat {
             self.t_devbat = t + 5.0 * 60.0;
             self.worker.run(|| Bg::Batteries(info::device_batteries()));
+        }
+        // the Chrome equalizer's link: often while a panel shows it, now and then otherwise
+        if t >= self.t_eqlink {
+            let shown = self.popup.win.shown && matches!(self.popup.kind, Some(Kind::Control) | Some(Kind::EqSetup));
+            self.t_eqlink = t + if shown { 1.0 } else { 10.0 };
+            let l = crate::eqhost::linked();
+            if l != self.st.info.eq_linked {
+                self.st.info.eq_linked = l;
+                self.popup.win.dirty = true;
+                if l && matches!(self.popup.kind, Some(Kind::EqSetup)) {
+                    self.eq_done_at = t + 4.0;
+                }
+            }
+        }
+        if self.eq_done_at > 0.0 && t >= self.eq_done_at {
+            self.eq_done_at = 0.0;
+            if matches!(self.popup.kind, Some(Kind::EqSetup)) {
+                self.close_popup();
+            }
         }
         if self.banners.animating() || self.banners.win.shown {
             self.banners.tick(t);

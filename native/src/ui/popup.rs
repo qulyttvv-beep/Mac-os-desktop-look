@@ -20,6 +20,7 @@ pub enum Kind {
     Settings,
     Wallpaper,
     Confirm(String),
+    EqSetup,
     DockMenu(String),
     WidgetMenu(String),
 }
@@ -59,13 +60,14 @@ pub struct Popup {
     scroll: f32,
     content_h: f32,
     hover: Option<(f32, f32)>,
+    copied: u8,
 }
 
 pub const KINDS: [&str; 15] = ["Currents", "Galaxies", "Ribbons", "Petals", "Magnetic", "Circuit", "Starbursts", "Curtains", "Shapes", "Ring Bands", "Infinity", "Zigzag", "Pulse Rings", "Silk", "Interference"];
 
 impl Popup {
     pub fn new(gpu: &Gpu) -> Popup {
-        Popup { win: Win::new(gpu, Style::Popup, "Mac Desktop Popup"), kind: None, items: vec![], hi: None, hits: Hits::default(), anchor: (0, 0, false), size: (0.0, 0.0), drag: None, drag_sent: 0.0, month: 0, scroll: 0.0, content_h: 0.0, hover: None }
+        Popup { win: Win::new(gpu, Style::Popup, "Mac Desktop Popup"), kind: None, items: vec![], hi: None, hits: Hits::default(), anchor: (0, 0, false), size: (0.0, 0.0), drag: None, drag_sent: 0.0, month: 0, scroll: 0.0, content_h: 0.0, hover: None, copied: 0 }
     }
     pub fn is_open(&self) -> bool {
         self.kind.is_some() && self.win.shown
@@ -100,6 +102,7 @@ impl Popup {
         self.month = 0;
         self.scroll = 0.0;
         self.hi = None;
+        self.copied = 0;
         self.kind = Some(kind);
         self.anchor = (x, if above { y - 4 } else { y }, right);
         self.relayout(gpu, st);
@@ -165,12 +168,13 @@ impl Popup {
             }
             Kind::Wallpaper => (436.0, 560.0),
             Kind::Confirm(_) => (300.0, 132.0),
+            Kind::EqSetup => (440.0, 384.0),
         };
         self.size = (w, h);
         let m = monitor_rect_at(ax, ay);
         let (pw, ph) = (((w + PAD * 2.0) * scale) as i32, ((h + PAD * 2.0) * scale) as i32);
         let pad = (PAD * scale) as i32;
-        let centred = matches!(kind, Kind::About | Kind::Settings | Kind::Wallpaper | Kind::Confirm(_));
+        let centred = matches!(kind, Kind::About | Kind::Settings | Kind::Wallpaper | Kind::Confirm(_) | Kind::EqSetup);
         let mut x = if centred {
             ax - pw / 2
         } else if right {
@@ -190,7 +194,8 @@ impl Popup {
     pub fn event(&mut self, gpu: &Gpu, st: &State, ev: &Ev, acts: &mut Vec<Act>) {
         match *ev {
             Ev::Active(_, false) => {
-                if self.kind.is_some() {
+                // the equalizer set-up stays while you follow its steps in Chrome
+                if self.kind.is_some() && !matches!(self.kind, Some(Kind::EqSetup)) {
                     acts.push(Act::ClosePopup);
                 }
             }
@@ -231,7 +236,13 @@ impl Popup {
                         let v = ((x - r.x) / r.w).clamp(0.0, 1.0);
                         acts.push(slider_act(id, v, st));
                     }
-                    Some(H::Act(a)) => acts.push(a),
+                    Some(H::Act(a)) => {
+                        if let Act::EqSetup(n @ (1 | 2)) = a {
+                            self.copied = n;
+                            self.win.dirty = true;
+                        }
+                        acts.push(a)
+                    }
                     Some(H::Month(d)) => {
                         self.month += d;
                         self.win.dirty = true;
@@ -298,6 +309,7 @@ impl Popup {
         let items = self.items.clone();
         let hi = self.hi;
         let month = self.month;
+        let copied = self.copied;
         let scroll = self.scroll;
         let hover = self.hover;
         let mut content_h = self.content_h;
@@ -346,6 +358,7 @@ impl Popup {
                 }
                 Kind::Wallpaper => paint_wallpaper(p, hits, st, panel, hover),
                 Kind::Confirm(op) => paint_confirm(p, hits, st, panel, op),
+                Kind::EqSetup => paint_eqsetup(p, hits, st, panel, hover, copied),
             }
         });
         self.content_h = content_h;
@@ -700,7 +713,16 @@ fn paint_control(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hover:
     let r = R::new(x, y, w, 128.0);
     module(p, r, dark);
     title(p, "Equalizer", x + 12.0, y + 10.0, dark);
-    p.text("YouTube in Chrome", x + 92.0, y + 11.5, 11.0, 400, th.text2(), 0.0);
+    if st.info.eq_linked {
+        p.text("YouTube in Chrome", x + 92.0, y + 11.5, 11.0, 400, th.text2(), 0.0);
+    } else {
+        // not connected: Chrome has no extension yet (or Chrome is closed)
+        let lr = R::new(x + 90.0, y + 7.0, 132.0, 22.0);
+        let hot = hover.map(|(hx, hy)| lr.has(hx, hy)).unwrap_or(false);
+        p.rrect(lr, 11.0, crate::gfx::ACCENT.alpha(if hot { 0.34 } else { 0.2 }));
+        p.text_in("Set Up in Chrome…", lr, 11.0, 600, if dark { C::hex("#64b5ff") } else { crate::gfx::ACCENT }, Align::Center);
+        hits.add(lr, H::Act(Act::Open("eqsetup".into())));
+    }
     let tr = R::new(x + w - 12.0 - 38.0, y + 8.0, 38.0, 22.0);
     toggle(p, tr, on, dark);
     hits.add(tr, H::Act(Act::Set("eq.on".into(), json!(!on))));
@@ -932,6 +954,67 @@ fn paint_about(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R) {
     p.rrect_stroke(br.inset(0.25), 7.0, 0.5, th.border());
     p.text_in("More Info…", br, 12.5, 500, th.text(), Align::Center);
     hits.add(br, H::Act(Act::Uri("ms-settings:about".into())));
+}
+
+// ------------------------------------------------------------------ equalizer set-up
+fn button(p: &mut Paint, hits: &mut Hits<H>, r: R, label: &str, a: Act, primary: bool, hover: Option<(f32, f32)>, dark: bool) {
+    let th = Theme { dark };
+    let hot = hover.map(|(hx, hy)| r.has(hx, hy)).unwrap_or(false);
+    if primary {
+        p.rrect(r, 7.0, crate::gfx::ACCENT.alpha(if hot { 0.85 } else { 1.0 }));
+        p.text_in(label, r, 12.5, 600, C::white(1.0), Align::Center);
+    } else {
+        p.rrect(r, 7.0, if dark { C::white(if hot { 0.22 } else { 0.16 }) } else { C::white(if hot { 1.0 } else { 0.9 }) });
+        p.rrect_stroke(r.inset(0.25), 7.0, 0.5, th.border());
+        p.text_in(label, r, 12.5, 500, th.text(), Align::Center);
+    }
+    hits.add(r, H::Act(a));
+}
+
+/// Chrome lets nobody but you add an extension that is not from its store, so this walks
+/// through the three clicks and turns green once Chrome has connected.
+fn paint_eqsetup(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hover: Option<(f32, f32)>, copied: u8) {
+    let dark = st.dark;
+    let th = Theme { dark };
+    let x = panel.x + 22.0;
+    let w = panel.w - 44.0;
+    let mut y = panel.y + 20.0;
+    p.text("Set Up the Equalizer", x, y, 17.0, 700, th.text(), 0.0);
+    y += 30.0;
+    p.text_box("Chrome only runs extensions that you add yourself. It takes a minute, once.", R::new(x, y, w, 36.0), 12.5, 400, th.text2(), Align::Left);
+    y += 46.0;
+    let num = |p: &mut Paint, y: f32, n: &str| {
+        p.circle(x + 11.0, y + 11.0, 11.0, crate::gfx::ACCENT);
+        p.text_in(n, R::new(x, y, 22.0, 22.0), 12.0, 700, C::white(1.0), Align::Center);
+    };
+    let tw = w - 32.0 - 132.0;
+    num(p, y, "1");
+    p.text("Open chrome://extensions", x + 32.0, y + 1.0, 13.5, 600, th.text(), tw);
+    p.text("Paste it into Chrome's address bar.", x + 32.0, y + 21.0, 12.0, 400, th.text2(), tw);
+    button(p, hits, R::new(x + w - 124.0, y + 3.0, 124.0, 28.0), if copied == 1 { "Copied ✓" } else { "Copy & Open" }, Act::EqSetup(1), true, hover, dark);
+    y += 58.0;
+    num(p, y, "2");
+    p.text("Turn on Developer mode", x + 32.0, y + 1.0, 13.5, 600, th.text(), w - 32.0);
+    p.text("The switch at the top right of that page.", x + 32.0, y + 21.0, 12.0, 400, th.text2(), w - 32.0);
+    y += 52.0;
+    num(p, y, "3");
+    p.text("Click Load unpacked and pick this folder", x + 32.0, y + 1.0, 13.5, 600, th.text(), w - 32.0);
+    y += 26.0;
+    let dir = crate::gfx::asset("chrome-eq").to_string_lossy().into_owned();
+    let pr = R::new(x + 32.0, y, w - 32.0, 38.0);
+    p.rrect(pr, 6.0, if dark { C::black(0.25) } else { C::black(0.05) });
+    p.text_box(&dir, R::new(pr.x + 8.0, pr.y + 3.0, pr.w - 16.0, pr.h - 6.0), 11.0, 400, th.text(), Align::Left);
+    y += 46.0;
+    button(p, hits, R::new(x + 32.0, y, 116.0, 26.0), if copied == 2 { "Copied ✓" } else { "Copy Path" }, Act::EqSetup(2), false, hover, dark);
+    button(p, hits, R::new(x + 156.0, y, 116.0, 26.0), "Show Folder", Act::EqSetup(3), false, hover, dark);
+    y += 44.0;
+    p.fill(R::new(panel.x, y, panel.w, 1.0), th.sep());
+    y += 16.0;
+    let linked = st.info.eq_linked;
+    p.circle(x + 5.0, y + 13.0, 5.0, if linked { C::hex("#30d158") } else { C::hex("#ff9f0a") });
+    let msg = if linked { "Connected. The equalizer now works on YouTube." } else { "Waiting for Chrome…" };
+    p.text_in(msg, R::new(x + 18.0, y, w - 18.0 - 96.0, 26.0), 12.5, 500, th.text(), Align::Left);
+    button(p, hits, R::new(x + w - 84.0, y, 84.0, 26.0), "Done", Act::ClosePopup, linked, hover, dark);
 }
 
 // ------------------------------------------------------------------ Desktop Settings

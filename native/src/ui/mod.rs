@@ -151,7 +151,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            push(Ev::Active(h, (w.0 & 0xffff) != 0));
+            let on = (w.0 & 0xffff) != 0;
+            // losing the focus because we hid the window ourselves is no news to the app
+            if on || IsWindowVisible(h).as_bool() {
+                push(Ev::Active(h, on));
+            }
             DefWindowProcW(h, m, w, l)
         }
         WM_MOUSEACTIVATE => {

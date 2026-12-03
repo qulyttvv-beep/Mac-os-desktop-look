@@ -10,6 +10,12 @@
   const pending = new Set();
   const db = (d) => Math.pow(10, d / 20);
   const neutral = (e) => !e.on || (e.bands.every((b) => b === 0) && e.bass === 0 && e.boost === 1);
+  // the state on the page's root element, for a look in DevTools: "waiting", "on" or the error
+  const mark = (s) => {
+    try {
+      document.documentElement.dataset.macEq = s;
+    } catch (e) {}
+  };
 
   function makeChain() {
     const pre = ctx.createGain();
@@ -74,6 +80,7 @@
     if (!(el instanceof HTMLMediaElement) || hooked.has(el)) return;
     if (neutral(eq) || !running()) {
       pending.add(el);
+      mark("waiting");
       return;
     }
     pending.delete(el);
@@ -83,8 +90,10 @@
       if (!chain) chain = makeChain();
       src.connect(chain.pre);
       apply();
+      mark("on");
     } catch (e) {
       // the page already routes this element itself
+      mark("error: " + (e && e.message));
     }
   }
 

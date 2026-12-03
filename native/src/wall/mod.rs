@@ -1,7 +1,8 @@
 // The live wallpaper: ONE window spanning every display, embedded behind the desktop
 // icons, drawn on a thread and GPU device of its own (a busy UI never costs it a frame).
-// Renders below native resolution and lets the compositor scale it up; pauses when every
-// display is covered or the session is locked; drops to 30 fps beside a fullscreen game;
+// Renders below native resolution and lets the compositor scale it up; keeps going behind
+// windows (it shows through see-through ones and comes back without a stall when they move
+// away), pauses only while the session is locked; drops to 30 fps beside a fullscreen game;
 // sends a small copy of each picture to the UI ~20x a second for the Liquid Glass.
 pub mod audio;
 pub mod flux;
@@ -523,7 +524,7 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
             let mut last = t0;
             let mut sim_t = 0.0f64;
             let mut locked = false;
-            let (mut covered, mut fullscreen) = (false, false);
+            let mut fullscreen = false;
             let mut next_check = 0.0;
             let mut last_mouse = POINT { x: i32::MIN, y: 0 };
             let mut mouse_moved_at = -99.0;
@@ -575,9 +576,7 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                 let now = qpc() - t0;
                 if now > next_check {
                     next_check = now + 1.0;
-                    let o = occlusion(&mons);
-                    covered = o.0;
-                    fullscreen = o.1;
+                    fullscreen = occlusion(&mons).1;
                     // Explorer restarted, or the window was pushed around: rebuild
                     if !parent.is_invalid() && !IsWindow(Some(parent)).as_bool() {
                         rebuild = true;
@@ -601,10 +600,9 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                 }
                 // up over everything, nothing covers it (and it is not beside a game)
                 if spotlight || hidden {
-                    covered = false;
                     fullscreen = false;
                 }
-                let paused = ((covered || locked) && !need_frame) || shared.diag_pause.load(Ordering::Relaxed);
+                let paused = (locked && !need_frame) || shared.diag_pause.load(Ordering::Relaxed);
                 let bits = shared.diag_bits.load(Ordering::Relaxed);
                 levels.on.store(cfg.audio && !paused && bits & 1 == 0, Ordering::Relaxed);
                 if paused {
