@@ -450,3 +450,67 @@ pub fn about() -> About {
         user: super::win::user_name(),
     }
 }
+
+// ------------------------------------------------------------------ device batteries
+/// Battery levels the devices report to Windows (Bluetooth headphones, mice, keyboards,
+/// controllers): (name, percent), one per device. Devices on a vendor receiver that tell
+/// Windows nothing (many 2.4 GHz combos) are not here.
+pub fn device_batteries() -> Vec<(String, u8)> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+    use windows::Win32::Devices::Properties::*;
+    let battery = DEVPROPKEY { fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5), pid: 2 };
+    let mut out: Vec<(String, u8)> = vec![];
+    unsafe {
+        let mut len = 0u32;
+        if CM_Get_Device_ID_List_SizeW(&mut len, PCWSTR::null(), CM_GETIDLIST_FILTER_PRESENT) != CR_SUCCESS || len == 0 {
+            return out;
+        }
+        let mut buf = vec![0u16; len as usize];
+        if CM_Get_Device_ID_ListW(PCWSTR::null(), &mut buf, CM_GETIDLIST_FILTER_PRESENT) != CR_SUCCESS {
+            return out;
+        }
+        for id in buf.split(|&c| c == 0).filter(|s| !s.is_empty()) {
+            let mut z = id.to_vec();
+            z.push(0);
+            let mut dn = 0u32;
+            if CM_Locate_DevNodeW(&mut dn, PCWSTR(z.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS {
+                continue;
+            }
+            let mut ty = DEVPROPTYPE(0);
+            let mut b = [0u8; 4];
+            let mut sz = b.len() as u32;
+            if CM_Get_DevNode_PropertyW(dn, &battery, &mut ty, Some(b.as_mut_ptr()), &mut sz, 0) != CR_SUCCESS || sz == 0 {
+                continue;
+            }
+            let pct = b[0].min(100);
+            let mut nb = [0u16; 256];
+            let mut ns = (nb.len() * 2) as u32;
+            if CM_Get_DevNode_PropertyW(dn, &DEVPKEY_Device_FriendlyName, &mut ty, Some(nb.as_mut_ptr() as *mut u8), &mut ns, 0) != CR_SUCCESS {
+                continue;
+            }
+            let name = from_wide_z(&nb);
+            let name = clean_device_name(&name);
+            if !name.is_empty() && !out.iter().any(|o| o.0 == name) {
+                out.push((name, pct));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn from_wide_z(w: &[u16]) -> String {
+    let n = w.iter().position(|&c| c == 0).unwrap_or(w.len());
+    String::from_utf16_lossy(&w[..n])
+}
+
+/// "Redmi Buds 6 Active Hands-Free AG" -> "Redmi Buds 6 Active".
+fn clean_device_name(n: &str) -> String {
+    let mut s = n.trim().to_string();
+    for suffix in [" Hands-Free AG", " Hands-Free", " Stereo", " Avrcp Transport", " - Find My", " LE"] {
+        if let Some(t) = s.strip_suffix(suffix) {
+            s = t.trim().to_string();
+        }
+    }
+    s
+}

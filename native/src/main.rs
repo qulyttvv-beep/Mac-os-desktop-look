@@ -5,7 +5,9 @@
 #[macro_use]
 pub mod util;
 pub mod app;
+pub mod eqhost;
 pub mod gfx;
+pub mod notify;
 pub mod selftest;
 pub mod settings;
 pub mod sys;
@@ -47,11 +49,16 @@ pub fn rust_live_mb() -> f64 {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    // started by Chrome as the equalizer's native messaging host: no UI, no GPU
+    if eqhost::is_host_launch(&args) {
+        eqhost::run();
+        return;
+    }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--selftest") {
         let out = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
         selftest(&out);
@@ -62,6 +69,20 @@ fn main() {
         let kind = args.get(i + 2).and_then(|k| k.parse::<u32>().ok());
         let secs = args.get(i + 3).and_then(|k| k.parse::<f32>().ok()).unwrap_or(40.0);
         wall::preview(std::path::Path::new(&out), kind, secs);
+        return;
+    }
+    if args.iter().any(|a| a == "--wall-loop-test") {
+        wall::loop_test();
+        return;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--scene-preview") {
+        let out = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
+        let id = args.get(i + 2).cloned().unwrap_or_else(|| "space".into());
+        let mut times: Vec<f64> = args.iter().skip(i + 3).filter_map(|a| a.parse().ok()).collect();
+        if times.is_empty() {
+            times = vec![20.0, 600.0, 7200.0];
+        }
+        wall::scene_preview(std::path::Path::new(&out), &id, &times);
         return;
     }
     if let Some(i) = args.iter().position(|a| a == "--ui-selftest") {

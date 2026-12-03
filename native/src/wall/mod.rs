@@ -6,6 +6,7 @@
 pub mod audio;
 pub mod flux;
 pub mod gpu;
+pub mod scenes;
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -39,8 +40,17 @@ pub enum Cmd {
     Config(Config),
     Locked(bool),
     Displays,
+    /// The idle screen: the wallpaper over every window on every display (true), or back
+    /// behind the desktop icons.
+    Spotlight(bool),
     Stop,
 }
+
+/// The window is up over everything (see Cmd::Spotlight): it takes the clicks and hides
+/// the pointer then, instead of letting both through to the desktop.
+static SPOTLIGHT: AtomicBool = AtomicBool::new(false);
+/// `--wall-loop-test`: the window is never shown nor put on the desktop.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// What the wallpaper hands to the UI: a small picture of the whole span (BGRA,
 /// premultiplied = opaque) and the virtual-screen rect it covers (physical px).
@@ -273,7 +283,13 @@ fn desktop_at(x: i32, y: i32) -> bool {
 unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         WM_ERASEBKGND => LRESULT(1),
+        WM_NCHITTEST if SPOTLIGHT.load(Ordering::Relaxed) => LRESULT(HTCLIENT as isize),
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_SETCURSOR if SPOTLIGHT.load(Ordering::Relaxed) => {
+            SetCursor(None);
+            LRESULT(1)
+        }
+        WM_MOUSEACTIVATE if SPOTLIGHT.load(Ordering::Relaxed) => LRESULT(MA_NOACTIVATEANDEAT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         _ => DefWindowProcW(h, m, w, l),
     }
@@ -284,6 +300,16 @@ fn quality_scale(q: &str) -> f32 {
         "low" => 0.42,
         "high" => 0.75,
         _ => 0.58,
+    }
+}
+
+/// The 3D worlds ray-march every pixel: they render smaller than Flux (soft anyway, and
+/// the compositor scales them up), each scaled again by its own factor.
+fn scene_scale(q: &str) -> f32 {
+    match q {
+        "low" => 0.33,
+        "high" => 0.52,
+        _ => 0.42,
     }
 }
 
@@ -419,21 +445,29 @@ fn frame_disps(v: (i32, i32, i32, i32), mons: &[RECT]) -> Vec<flux::Disp> {
 
 fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
     let g = gpu::G::new()?;
-    let mut fl = flux::Flux::new(&g)?;
-    fl.kind_override = cfg.kind;
+    // Flux, or one of the 3D worlds: only the one on screen is kept (with its textures)
+    let mut fl: Option<flux::Flux> = None;
+    let mut scene: Option<scenes::Scene> = None;
     let levels = audio::spawn();
     unsafe {
         let hinst = GetModuleHandleW(None)?;
         let cls = WStr::new("MacDesktopWallpaper");
         let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: cls.pcwstr(), hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0), ..Default::default() };
         RegisterClassExW(&wc);
+        let mut spotlight = false;
         'outer: loop {
             let v = virtual_rect();
             let mons = monitors();
             let title = WStr::new("Mac Desktop Wallpaper");
-            let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls.pcwstr(), title.pcwstr(), WS_POPUP, v.0, v.1, v.2, v.3, None, None, Some(hinst.into()), None)?;
-            let parent = desktop_workerw();
-            if !parent.is_invalid() {
+            SPOTLIGHT.store(spotlight, Ordering::Relaxed);
+            let ex = if spotlight { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST } else { WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE };
+            let hwnd = CreateWindowExW(ex, cls.pcwstr(), title.pcwstr(), WS_POPUP, v.0, v.1, v.2, v.3, None, None, Some(hinst.into()), None)?;
+            let hidden = HIDDEN.load(Ordering::Relaxed);
+            let parent = if spotlight || hidden { HWND::default() } else { desktop_workerw() };
+            if hidden {
+            } else if spotlight {
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), v.0, v.1, v.2, v.3, SWP_NOACTIVATE);
+            } else if !parent.is_invalid() {
                 let _ = SetParent(hwnd, Some(parent));
                 let mut pr = RECT::default();
                 let _ = GetWindowRect(parent, &mut pr);
@@ -441,15 +475,41 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
             } else {
                 let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), v.0, v.1, v.2, v.3, SWP_NOACTIVATE);
             }
-            let scale = quality_scale(&cfg.quality);
+            if scenes::is_scene(&cfg.scene) {
+                // the same world goes on through a rebuild (displays, the idle screen)
+                if scene.as_ref().map(|s| s.id != cfg.scene).unwrap_or(true) {
+                    scene = None;
+                    match scenes::Scene::new(&g, &cfg.scene) {
+                        Ok(s) => scene = Some(s),
+                        Err(e) => log_line(&format!("[wall] scene {}: {e}", cfg.scene)),
+                    }
+                }
+            } else {
+                scene = None;
+            }
+            if scene.is_some() {
+                fl = None;
+            } else if fl.is_none() {
+                let mut f = flux::Flux::new(&g)?;
+                f.kind_override = cfg.kind;
+                fl = Some(f);
+            }
+            let scale = match &scene {
+                Some(s) => scene_scale(&cfg.quality) * s.res_factor(),
+                None => quality_scale(&cfg.quality),
+            };
             let (rw, rh) = (((v.2 as f32 * scale) as u32).max(64), ((v.3 as f32 * scale) as u32).max(64));
             let mode_now = shared.mode.load(Ordering::Relaxed);
             let target = Target::new(&g, hwnd, rw, rh, mode_now == 1)?;
             let fin = g.tex(rw, rh, DXGI_FORMAT_B8G8R8A8_UNORM)?;
             let mut feed = Feed::new(&g, rw, rh)?;
-            fl.resize(&g, rw, rh, frame_disps(v, &mons), false);
-            let _ = ShowWindow(hwnd, SW_SHOWNA);
-            log_line(&format!("[wall] {}x{} span, rendering {rw}x{rh}, parent {:?}", v.2, v.3, parent.0));
+            if let Some(f) = fl.as_mut() {
+                f.resize(&g, rw, rh, frame_disps(v, &mons), false);
+            }
+            if !hidden {
+                let _ = ShowWindow(hwnd, SW_SHOWNA);
+            }
+            log_line(&format!("[wall] {}x{} span, rendering {} at {rw}x{rh}, parent {:?}", v.2, v.3, scene.as_ref().map(|s| s.id).unwrap_or("flux"), parent.0));
 
             let mut freq = 0i64;
             let _ = windows::Win32::System::Performance::QueryPerformanceFrequency(&mut freq);
@@ -491,13 +551,21 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                             need_frame = true;
                         }
                         Cmd::Displays => rebuild = true,
-                        Cmd::Config(c) => {
-                            if c.quality != cfg.quality {
+                        Cmd::Spotlight(on) => {
+                            if on != spotlight {
+                                spotlight = on;
                                 rebuild = true;
                             }
-                            if c.kind != fl.kind_override {
-                                fl.kind_override = c.kind;
-                                fl.change_soon();
+                        }
+                        Cmd::Config(c) => {
+                            if c.quality != cfg.quality || c.scene != cfg.scene {
+                                rebuild = true;
+                            }
+                            if let Some(f) = fl.as_mut() {
+                                if c.kind != f.kind_override {
+                                    f.kind_override = c.kind;
+                                    f.change_soon();
+                                }
                             }
                             cfg = c;
                             need_frame = true;
@@ -531,6 +599,11 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                     drop(target);
                     continue 'outer;
                 }
+                // up over everything, nothing covers it (and it is not beside a game)
+                if spotlight || hidden {
+                    covered = false;
+                    fullscreen = false;
+                }
                 let paused = ((covered || locked) && !need_frame) || shared.diag_pause.load(Ordering::Relaxed);
                 let bits = shared.diag_bits.load(Ordering::Relaxed);
                 levels.on.store(cfg.audio && !paused && bits & 1 == 0, Ordering::Relaxed);
@@ -544,7 +617,16 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                     let _ = MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT);
                 }
                 let df = shared.diag_fps.load(Ordering::Relaxed);
-                let fps = if df > 0 { df } else if fullscreen { 30 } else { cfg.fps };
+                // the 3D worlds go no faster than 60 (they glide slowly; more would only cost)
+                let fps = if df > 0 {
+                    df
+                } else if fullscreen {
+                    30
+                } else if scene.is_some() && (cfg.fps == 0 || cfg.fps > 60) {
+                    60
+                } else {
+                    cfg.fps
+                };
                 if fps > 0 && fps < 120 && !first {
                     let due = last + 1.0 / fps as f64 - 0.0015;
                     let wait = due - qpc();
@@ -585,7 +667,11 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                     was_down = down;
                 }
                 if bits & 2 == 0 {
-                    fl.frame(&g, sim_t, dt, &input, &fin.rtv, fin.w, fin.h);
+                    if let Some(sc) = scene.as_mut() {
+                        sc.frame(&g, sim_t, dt, input.audio, &fin.rtv, fin.w, fin.h);
+                    } else if let Some(f) = fl.as_mut() {
+                        f.frame(&g, sim_t, dt, &input, &fin.rtv, fin.w, fin.h);
+                    }
                 }
                 if bits & 4 == 0 {
                     if let Ok(bb) = target.sc.GetBuffer::<ID3D11Texture2D>(0) {
@@ -748,6 +834,83 @@ pub fn preview(out: &std::path::Path, kind: Option<u32>, secs: f32) {
         }
     }
     log_line(&format!("[wall] preview {total} frames in {:.2}s", t0.elapsed().as_secs_f32()));
+}
+
+/// `--wall-loop-test`: the real wallpaper loop in a window that is never shown (nothing on
+/// the desktop changes), switching from Flux through each 3D world and back; logs the
+/// frame rate each one ran at.
+pub fn loop_test() {
+    HIDDEN.store(true, Ordering::Relaxed);
+    let mut cfg = Config { scene: "flux".into(), quality: "high".into(), fps: 0, audio: false, mouse: false, kind: None };
+    let mut w = Wallpaper::start(cfg.clone(), HWND::default());
+    w.shared.want_backdrop.store(false, Ordering::Relaxed);
+    for id in ["flux", "space", "islands", "city", "cave", "ocean", "flux"] {
+        cfg.scene = id.into();
+        w.send(Cmd::Config(cfg.clone()));
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let f0 = w.shared.frames.load(Ordering::Relaxed);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let f1 = w.shared.frames.load(Ordering::Relaxed);
+        log_line(&format!("[wall] loop test {id}: {:.0} fps", (f1 - f0) as f64 / 2.0));
+        if !w.shared.running.load(Ordering::Relaxed) {
+            log_line("[wall] loop test: the loop stopped");
+            break;
+        }
+    }
+    w.send(Cmd::Stop);
+    if let Some(t) = w.thread.take() {
+        let _ = t.join();
+    }
+}
+
+/// `--scene-preview <dir> <scene> [secs...]`: stills of a 3D wallpaper at those times of
+/// flight (each on its own run, as if it had been flying that long), and the GPU time of
+/// one frame at the size the live wallpaper renders it.
+pub fn scene_preview(out: &std::path::Path, id: &str, times: &[f64]) {
+    let g = match gpu::G::new() {
+        Ok(g) => g,
+        Err(e) => return log_line(&format!("[wall] scene preview gpu: {e}")),
+    };
+    let (w, h) = (1920u32, 540u32);
+    let fin = g.tex(w, h, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
+    let wic: windows::Win32::Graphics::Imaging::IWICImagingFactory = unsafe { windows::Win32::System::Com::CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER).unwrap() };
+    for (n, &t) in times.iter().enumerate() {
+        let mut sc = match scenes::Scene::new(&g, id) {
+            Ok(s) => s,
+            Err(e) => return log_line(&format!("[wall] scene {id}: {e}")),
+        };
+        // fly there in big steps (the camera paths integrate), then the frame
+        let mut tt = 0.0;
+        while tt < t {
+            let step = (t - tt).min(0.1);
+            tt += step;
+            sc.frame_cam(tt, step as f32);
+        }
+        sc.frame(&g, t, 1.0 / 60.0, [0.3, 0.2, 0.1], &fin.rtv, w, h);
+        let px = read_tex(&g, &fin);
+        let _ = crate::gfx::save_png(&wic, &out.join(format!("scene-{id}-{n}.png")), w, h, &px, false);
+    }
+    // timing at the live size (2560 x 720 for two 1440p displays at balanced quality)
+    let (lw, lh) = (2560u32, 720u32);
+    let big = g.tex(lw, lh, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
+    // the same four worlds every time (fixed seeds), so timings compare between builds
+    let mut total = 0.0;
+    let mut worst = 0.0f64;
+    for seed in 1..=4 {
+        let Ok(mut sc) = scenes::Scene::new(&g, id) else { break };
+        sc.reseed(seed * 7919);
+        sc.frame(&g, 100.0, 0.016, [0.0; 3], &big.rtv, lw, lh);
+        let _ = read_tex(&g, &big);
+        let t0 = std::time::Instant::now();
+        for i in 0..30 {
+            sc.frame(&g, 100.0 + i as f64 / 60.0, 1.0 / 60.0, [0.0; 3], &big.rtv, lw, lh);
+        }
+        let _ = read_tex(&g, &big);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / 30.0;
+        total += ms;
+        worst = worst.max(ms);
+    }
+    log_line(&format!("[wall] scene {id}: {:.2} ms a frame at {lw}x{lh} (worst {:.2})", total / 4.0, worst));
 }
 
 pub fn read_tex(g: &gpu::G, t: &gpu::Tex) -> Vec<u8> {

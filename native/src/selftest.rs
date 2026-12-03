@@ -85,6 +85,8 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
     st.info.mic = audio::volume(true);
     st.info.outs = audio::devices(false);
     st.info.bt = info::bluetooth();
+    st.info.batteries = info::device_batteries();
+    crate::log!("ui selftest: batteries {:?}", st.info.batteries);
     st.info.media = Some(info::Media { title: "Midnight City".into(), artist: "M83".into(), playing: true, app: String::new() });
     st.info.about = Some(info::about());
     st.info.weather = Some(info::Weather { place: "Osijek".into(), temp: 4.0, feels: 1.0, code: 2, is_day: true, hi: 7.0, lo: -1.0, hourly: vec![], error: None });
@@ -184,6 +186,18 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
     std::thread::sleep(std::time::Duration::from_millis(300));
     lp.win.capture = Some(save("launchpad"));
     lp.paint(&gpu, &st, &mut imgs, &mut icons);
+
+    // notification banners (made-up sample texts, nothing read from the machine)
+    let mut bn = crate::ui::banner::Banners::new(&gpu);
+    let t0 = crate::util::now() - 5.0;
+    bn.push("Discord", "Ana", "Are you coming tonight?", t0);
+    bn.push("Bluetooth", "Redmi Buds battery low", "12% left. Charge it soon.", t0 + 0.5);
+    bn.place(&gpu, &m0, crate::ui::menubar::H);
+    bn.tick(t0 + 1.5);
+    bn.win.capture = Some(save("banners"));
+    bn.paint(&gpu, &st, t0 + 1.5);
+    let texts = crate::notify::toast_texts("<toast><visual><binding template=\"ToastGeneric\"><text>Title &amp; more</text><text>Line &lt;2&gt;</text><text placement=\"attribution\">via x</text></binding></visual></toast>");
+    crate::log!("ui selftest: toast texts {:?}, names {} / {} / {}", texts, crate::notify::app_name("com.squirrel.Discord.Discord", ""), crate::notify::app_name("Microsoft.WindowsStore_8wekyb3d8bbwe!App", ""), crate::notify::app_name(r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe", ""));
 
     // widgets (not the note)
     let mut wg = Widgets::new();

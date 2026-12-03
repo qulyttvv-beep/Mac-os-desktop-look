@@ -455,6 +455,44 @@ pub fn taskbar_keep_hidden(on: bool) {
     }
 }
 
+/// The desktop's icon view: the list view in SHELLDLL_DefView, under Progman or a WorkerW.
+fn desktop_icon_view() -> Option<HWND> {
+    unsafe {
+        let mut view = FindWindowW(w!("Progman"), PCWSTR::null()).ok().and_then(|p| FindWindowExW(Some(p), None, w!("SHELLDLL_DefView"), PCWSTR::null()).ok());
+        let mut w: Option<HWND> = None;
+        while view.is_none() {
+            let Ok(n) = FindWindowExW(None, w, w!("WorkerW"), PCWSTR::null()) else { break };
+            view = FindWindowExW(Some(n), None, w!("SHELLDLL_DefView"), PCWSTR::null()).ok();
+            w = Some(n);
+        }
+        FindWindowExW(Some(view?), None, w!("SysListView32"), PCWSTR::null()).ok()
+    }
+}
+
+/// Show or hide the icons on the desktop. Only the window is hidden, not Explorer's own
+/// setting, so the icons come back when Explorer restarts or we put them back on quit.
+pub fn desktop_icons_show(show: bool) {
+    if let Some(v) = desktop_icon_view() {
+        unsafe {
+            if IsWindowVisible(v).as_bool() != show {
+                let _ = ShowWindowAsync(v, if show { SW_SHOWNA } else { SW_HIDE });
+            }
+        }
+    }
+}
+
+/// Milliseconds since the last keyboard or mouse input in this session.
+pub fn idle_ms() -> u32 {
+    unsafe {
+        let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        if GetLastInputInfo(&mut li).as_bool() {
+            windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(li.dwTime)
+        } else {
+            0
+        }
+    }
+}
+
 /// Place a window just above the desktop icons (widgets live there).
 pub fn send_to_desktop(h: HWND) {
     unsafe {

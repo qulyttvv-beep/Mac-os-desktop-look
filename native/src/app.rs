@@ -54,6 +54,7 @@ pub struct Info {
     pub mem: (u64, u64),
     pub disk: Option<(u64, u64)>,
     pub uptime: u64,
+    pub batteries: Vec<(String, u8)>, // devices that report their battery (name, percent)
 }
 
 pub struct State {
@@ -116,6 +117,7 @@ pub enum Act {
     DarkMode(bool),
     Brightness(usize, u32),
     WallKind(Option<u32>),
+    WallScene(String),
     ArrangeWidgets,
     NotesText(String),
     WeatherCity(String),
@@ -131,6 +133,8 @@ pub enum Bg {
     Media(Option<info::Media>),
     About(info::About),
     Weather(info::Weather),
+    IdleMedia(Option<info::Media>),
+    Batteries(Vec<(String, u8)>),
     Done,
 }
 
@@ -214,6 +218,22 @@ unsafe extern "system" fn fg_hook(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: 
     ui::post(Ev::App(M_FOREGROUND, h.0 as usize, 0));
 }
 
+/// The idle screen (see App::check_idle).
+#[derive(Default)]
+struct Idle {
+    on: bool,
+    pending: bool,   // a media check is on its way
+    not_before: f64, // a video was playing: try again later
+    t_next: f64,
+    since: u32, // idle_ms when it came up
+}
+
+/// Apps whose playing media is a video someone watches (a browser playing YouTube).
+fn is_video_app(app: &str) -> bool {
+    let a = app.to_ascii_lowercase();
+    ["chrome", "msedge", "firefox", "opera", "brave", "vivaldi", "vlc", "mpv", "potplayer", "mpc-", "netflix", "disney", "primevideo", "zunevideo", "kodi", "plex", "stremio"].iter().any(|k| a.contains(k))
+}
+
 // ------------------------------------------------------------------ the app
 pub struct App {
     pub gpu: Gpu,
@@ -229,6 +249,9 @@ pub struct App {
     spot: Spotlight,
     pad: Launchpad,
     widgets: Widgets,
+    banners: ui::banner::Banners,
+    low_warned: Vec<String>,
+    t_devbat: f64,
     wall: Option<Wallpaper>,
     wall_cfg: Option<wall::Config>,
     mons: Vec<Mon>,
@@ -259,6 +282,8 @@ pub struct App {
     fullscreen_mon: Vec<bool>,
     tray_added: bool,
     taskbar_hidden: bool,
+    icons_hidden: bool,
+    idle: Idle,
     static_wall: Option<String>,
     laid_out: bool,
 }
@@ -316,6 +341,7 @@ impl App {
         let spot = Spotlight::new(&gpu);
         let pad = Launchpad::new(&gpu);
         let widgets = Widgets::new();
+        let banners = ui::banner::Banners::new(&gpu);
         let mut app = App {
             gpu,
             st,
@@ -330,6 +356,9 @@ impl App {
             spot,
             pad,
             widgets,
+            banners,
+            low_warned: vec![],
+            t_devbat: now() + 30.0,
             wall: None,
             wall_cfg: None,
             mons: vec![],
@@ -360,6 +389,8 @@ impl App {
             fullscreen_mon: vec![],
             tray_added: false,
             taskbar_hidden: false,
+            icons_hidden: false,
+            idle: Idle::default(),
             static_wall: None,
             laid_out: false,
         };
@@ -371,6 +402,12 @@ impl App {
             SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(fg_hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
         start_hook(msg);
+        std::thread::spawn(crate::eqhost::register);
+        crate::notify::spawn();
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            crate::wall::scenes::warm_cache();
+        });
         app.add_tray();
         app.load_index();
         app.update_fg(unsafe { GetForegroundWindow() });
@@ -412,7 +449,9 @@ impl App {
         self.st.wall_kind = s.get("wallpaper.fluxKind").as_u64().map(|k| k as u32);
         HOOK_ON.store(s.get("startMenu.winKey").as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
         let on = s.get("wallpaper.on").as_bool().unwrap_or(true);
-        let cfg = wall::Config { scene: "flux".into(), quality: s.str("wallpaper.quality"), fps: fps_of(s.get("wallpaper.fps")), audio: s.get("wallpaper.audio").as_bool().unwrap_or(true), mouse: s.bool("wallpaper.mouse"), kind: self.st.wall_kind };
+        let scene = s.str("wallpaper.scene");
+        let scene = if wall::scenes::is_scene(&scene) { scene } else { "flux".to_string() };
+        let cfg = wall::Config { scene, quality: s.str("wallpaper.quality"), fps: fps_of(s.get("wallpaper.fps")), audio: s.get("wallpaper.audio").as_bool().unwrap_or(true), mouse: s.bool("wallpaper.mouse"), kind: self.st.wall_kind };
         let hide = s.get("hideTaskbar").as_bool().unwrap_or(true);
         let login = s.bool("openAtLogin");
         self.update_dock_model();
@@ -443,6 +482,12 @@ impl App {
         // taskbar
         if hide != self.taskbar_hidden || first {
             self.set_taskbar_hidden(hide);
+        }
+        // desktop icons
+        let hide_icons = self.settings.bool("desktop.hideIcons");
+        if hide_icons != self.icons_hidden || first {
+            self.icons_hidden = hide_icons;
+            win::desktop_icons_show(!hide_icons);
         }
         // login item
         set_login_item(login);
@@ -616,7 +661,7 @@ impl App {
     }
 
     fn animating(&self) -> bool {
-        self.docks.iter().any(|d| d.animating()) || self.popup.animating() || self.spot.animating() || self.pad.animating() || self.widgets.animating()
+        self.docks.iter().any(|d| d.animating()) || self.popup.animating() || self.spot.animating() || self.pad.animating() || self.widgets.animating() || self.banners.animating()
     }
 
     fn next_timeout(&self) -> u32 {
@@ -637,6 +682,9 @@ impl App {
         }
         win::appbar_remove_all();
         win::taskbar_keep_hidden(false);
+        if self.icons_hidden {
+            win::desktop_icons_show(true);
+        }
         if self.taskbar_hidden {
             let orig = self.settings.f("_taskbar.originalState", 2.0) as u32;
             win::taskbar_set_state(orig);
@@ -735,6 +783,9 @@ impl App {
                     win::taskbar_show(false);
                     win::taskbar_keep_hidden(true); // the new Explorer process
                 }
+                if self.icons_hidden {
+                    win::desktop_icons_show(false);
+                }
                 self.widgets.restack();
                 return;
             }
@@ -748,6 +799,25 @@ impl App {
             Ev::Power => {
                 self.st.power = win::power_status();
                 self.dirty_bars();
+                return;
+            }
+            Ev::Copy(text) => {
+                // the equalizer extension's popup changed something (through eqhost)
+                if let Ok(v) = serde_json::from_str::<Value>(text) {
+                    // a Windows notification (from notify.rs): a Mac banner
+                    if v["notify"].is_object() {
+                        let n = &v["notify"];
+                        let s = |k: &str| n[k].as_str().unwrap_or("").to_string();
+                        self.banner(&s("app"), &s("title"), &s("body"));
+                        return;
+                    }
+                    if v["eq"].is_object() {
+                        self.set("eq", v["eq"].clone());
+                        if matches!(self.popup.kind, Some(Kind::Control)) {
+                            self.popup.win.dirty = true;
+                        }
+                    }
+                }
                 return;
             }
             _ => {}
@@ -771,6 +841,8 @@ impl App {
                 self.spot.event(&e, &self.apps, &mut acts);
             } else if h == self.pad.win.hwnd {
                 self.pad.event(&e, &self.apps, &mut acts);
+            } else if h == self.banners.win.hwnd {
+                self.banners.event(&e, now());
             } else if self.widgets.owns(h) {
                 self.widgets.event(&self.gpu, &e, &self.mons, &mut acts);
             }
@@ -805,6 +877,22 @@ impl App {
                 self.st.info.mons = m;
                 self.popup.relayout(&self.gpu, &self.st);
             }
+            Bg::Batteries(b) => {
+                // a device running low: a banner, once until it has been charged again
+                for (name, pct) in &b {
+                    let warned = self.low_warned.contains(name);
+                    if *pct <= 15 && !warned {
+                        self.low_warned.push(name.clone());
+                        self.banner("Bluetooth", &format!("{name} battery low"), &format!("{pct}% left. Charge it soon."));
+                    } else if *pct >= 30 && warned {
+                        self.low_warned.retain(|n| n != name);
+                    }
+                }
+                if b != self.st.info.batteries {
+                    self.st.info.batteries = b;
+                    self.popup.relayout(&self.gpu, &self.st);
+                }
+            }
             Bg::Media(m) => {
                 if m != self.st.info.media {
                     self.st.info.media = m;
@@ -814,6 +902,16 @@ impl App {
             Bg::About(a) => {
                 self.st.info.about = Some(a);
                 self.popup.relayout(&self.gpu, &self.st);
+            }
+            Bg::IdleMedia(m) => {
+                self.idle.pending = false;
+                // a video playing in a window keeps the idle screen away (music does not)
+                let video = m.map(|m| m.playing && is_video_app(&m.app)).unwrap_or(false);
+                if video {
+                    self.idle.not_before = now() + 60.0;
+                } else if !self.idle.on && self.idle_due() {
+                    self.set_idle(true);
+                }
             }
             Bg::Weather(w) => {
                 self.st.info.weather = Some(w);
@@ -874,6 +972,20 @@ impl App {
         }
     }
 
+    /// A Mac-style banner, unless they are off, the session is locked or a full-screen app
+    /// (a game) is on the main display: nothing pops up over a game.
+    fn banner(&mut self, app: &str, title: &str, body: &str) {
+        if !self.settings.get("notifications.mac").as_bool().unwrap_or(true) || self.locked || self.fullscreen_mon.first().copied().unwrap_or(false) {
+            return;
+        }
+        let t = now();
+        self.banners.push(app, title, body, t);
+        if let Some(m) = self.mons.first().copied() {
+            self.banners.place(&self.gpu, &m, ui::menubar::H);
+        }
+        self.banners.tick(t);
+    }
+
     fn dirty_bars(&mut self) {
         for b in &mut self.bars {
             b.win.dirty = true;
@@ -910,6 +1022,7 @@ impl App {
                 self.worker.run(|| Bg::Bt(info::bluetooth()));
                 self.worker.run(|| Bg::Mons(info::monitors()));
                 self.worker.run(|| Bg::Media(info::media()));
+                self.worker.run(|| Bg::Batteries(info::device_batteries()));
                 self.refresh_net();
                 true
             }
@@ -1287,6 +1400,17 @@ impl App {
             Act::WallKind(k) => {
                 self.st.wall_kind = k;
                 self.set("wallpaper.fluxKind", k.map(|k| json!(k)).unwrap_or(Value::Null));
+                // a Flux pattern brings Flux back
+                if self.settings.str("wallpaper.scene") != "flux" {
+                    self.set("wallpaper.scene", json!("flux"));
+                }
+                if !self.settings.get("wallpaper.on").as_bool().unwrap_or(true) {
+                    self.set("wallpaper.on", json!(true));
+                }
+                self.popup.win.dirty = true;
+            }
+            Act::WallScene(id) => {
+                self.set("wallpaper.scene", json!(id));
                 if !self.settings.get("wallpaper.on").as_bool().unwrap_or(true) {
                     self.set("wallpaper.on", json!(true));
                 }
@@ -1409,7 +1533,20 @@ impl App {
             if self.taskbar_hidden {
                 win::taskbar_show(false);
             }
+            if self.icons_hidden {
+                win::desktop_icons_show(false);
+            }
             self.check_reserve();
+        }
+        if t >= self.t_devbat {
+            self.t_devbat = t + 5.0 * 60.0;
+            self.worker.run(|| Bg::Batteries(info::device_batteries()));
+        }
+        if self.banners.animating() || self.banners.win.shown {
+            self.banners.tick(t);
+            if let Some(m) = self.mons.first().copied() {
+                self.banners.place(&self.gpu, &m, ui::menubar::H);
+            }
         }
         if t >= self.t_power {
             self.t_power = t + 20.0;
@@ -1443,6 +1580,7 @@ impl App {
                     self.popup.win.dirty = true;
                 }
                 self.worker.run(|| Bg::Media(info::media()));
+                self.worker.run(|| Bg::Batteries(info::device_batteries()));
             }
         }
         if t >= self.t_weather {
@@ -1466,6 +1604,7 @@ impl App {
             self.t_fullscreen = t + 1.0;
             self.check_fullscreen();
         }
+        self.check_idle(t);
         if t >= self.t_diag {
             self.t_diag = t + 3.0;
             self.apply_diag();
@@ -1572,6 +1711,45 @@ impl App {
         self.census = Some(c);
     }
 
+    /// Minutes of no input after which the live wallpaper comes up over everything.
+    fn idle_due(&self) -> bool {
+        let on = self.settings.get("screensaver.on").as_bool().unwrap_or(true);
+        let mins = self.settings.f("screensaver.minutes", 5.0).max(1.0);
+        on && self.wall.is_some() && !self.locked && win::idle_ms() as f64 >= mins * 60_000.0 && !self.fullscreen_mon.iter().any(|&f| f)
+    }
+
+    /// The idle screen: up after the idle time (not over a full-screen app or game, nor
+    /// while a video plays), down at the next key or pointer move.
+    fn check_idle(&mut self, t: f64) {
+        if self.idle.on {
+            if win::idle_ms() < self.idle.since || self.locked {
+                self.set_idle(false);
+            }
+            return;
+        }
+        if t < self.idle.t_next {
+            return;
+        }
+        self.idle.t_next = t + 1.0;
+        if self.idle.pending || t < self.idle.not_before || !self.idle_due() {
+            return;
+        }
+        self.idle.pending = true;
+        self.worker.run(|| Bg::IdleMedia(info::media()));
+    }
+
+    fn set_idle(&mut self, on: bool) {
+        self.idle.on = on;
+        self.idle.since = win::idle_ms();
+        if let Some(w) = &self.wall {
+            w.send(wall::Cmd::Spotlight(on));
+        }
+        if on {
+            self.close_popup();
+        }
+        log_line(&format!("idle screen {}", if on { "on" } else { "off" }));
+    }
+
     /// Keep the strip under each menu bar reserved (maximized windows stop below it).
     fn check_reserve(&mut self) {
         if !self.settings.get("menubar.reserve").as_bool().unwrap_or(true) {
@@ -1655,6 +1833,10 @@ impl App {
             painted = true;
         }
         if self.widgets.paint(&self.gpu, &self.st) {
+            painted = true;
+        }
+        if self.banners.win.dirty && self.banners.win.shown {
+            self.banners.paint(&self.gpu, &self.st, now());
             painted = true;
         }
         if painted {

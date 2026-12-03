@@ -1,6 +1,7 @@
 // Windows of the shell: transparent, composited (DirectComposition) popups drawn with
 // Direct2D. Window messages are turned into events that the app handles after dispatch,
 // so no component is ever borrowed twice.
+pub mod banner;
 pub mod dock;
 pub mod launchpad;
 pub mod menubar;
@@ -40,6 +41,8 @@ pub enum Ev {
     TaskbarCreated,
     Tray(u32),
     Power,
+    /// Text another process of ours sent (WM_COPYDATA): the Chrome equalizer's host.
+    Copy(String),
 }
 
 #[derive(Default, Clone, Copy)]
@@ -85,6 +88,8 @@ fn xy(h: HWND, l: LPARAM) -> (f32, f32) {
 }
 
 pub const WM_TRAY: u32 = WM_APP + 10;
+/// WM_COPYDATA tag for UTF-8 text between our processes.
+pub const COPY_TEXT: usize = 0x4d44_4551;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -166,6 +171,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_COPYDATA => {
+            let cd = &*(l.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT);
+            if cd.dwData == COPY_TEXT && !cd.lpData.is_null() && cd.cbData < 65536 {
+                let b = std::slice::from_raw_parts(cd.lpData as *const u8, cd.cbData as usize);
+                push(Ev::Copy(String::from_utf8_lossy(b).into_owned()));
+                return LRESULT(1);
+            }
+            LRESULT(0)
+        }
         WM_DISPLAYCHANGE => {
             push(Ev::Display);
             DefWindowProcW(h, m, w, l)

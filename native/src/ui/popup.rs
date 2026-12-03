@@ -163,7 +163,7 @@ impl Popup {
                 let max = ((m.bottom - ay) as f32 / scale - PAD * 2.0 - 30.0).max(300.0);
                 (400.0, settings_height().min(max))
             }
-            Kind::Wallpaper => (436.0, 430.0),
+            Kind::Wallpaper => (436.0, 560.0),
             Kind::Confirm(_) => (300.0, 132.0),
         };
         self.size = (w, h);
@@ -362,6 +362,8 @@ fn slider_act(id: u32, v: f32, st: &State) -> Act {
         1 => Act::MicVolume(v),
         2 => Act::Set("dock.size".into(), json!((24.0 + v * (96.0 - 24.0)).round())),
         3 => Act::Set("dock.magnifyScale".into(), json!(((1.0 + v * 1.5) * 100.0).round() / 100.0)),
+        4 => Act::Set("eq.bass".into(), json!((v * 15.0).round())),
+        5 => Act::Set("eq.boost".into(), json!(((1.0 + v) * 20.0).round() / 20.0)),
         n if n >= 10 => {
             let i = (n - 10) as usize;
             let m = st.info.mons.iter().find(|m| m.index == i);
@@ -458,6 +460,11 @@ fn menu_defs(k: &str, st: &State) -> Vec<Item> {
             it("Show Details Pane", "Alt+Shift+P", keys("alt+shift+p")),
             sep(),
             it("Refresh", "F5", keys("f5")),
+            sep(),
+            {
+                let hidden = st.settings["desktop"]["hideIcons"].as_bool().unwrap_or(false);
+                it(if hidden { "Show Desktop Icons" } else { "Hide Desktop Icons" }, "", Act::Set("desktop.hideIcons".into(), json!(!hidden)))
+            },
         ],
         "menu:View" => vec![
             it("Zoom In", "Ctrl +", keys("ctrl+plus")),
@@ -598,8 +605,13 @@ fn control_height(st: &State) -> f32 {
     }
     h += 34.0 + 30.0 + st.info.outs.len().min(4) as f32 * 26.0 + 10.0; // sound
     h += 34.0 + 30.0 + 10.0; // mic
+    h += 128.0 + 10.0; // equalizer
     if st.info.media.as_ref().map(|m| !m.title.is_empty()).unwrap_or(false) {
         h += 70.0 + 10.0;
+    }
+    let nb = st.info.batteries.len().min(5);
+    if nb > 0 {
+        h += 34.0 + nb as f32 * 24.0 + 6.0 + 10.0; // device batteries
     }
     h += 84.0 + 10.0; // tiles
     h += 2.0 * 28.0 + 8.0;
@@ -682,6 +694,45 @@ fn paint_control(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hover:
     p.svg(st.svgs.g(if mmuted { "micOff" } else { "mic" }), mr.inset(4.0), if mmuted { C::hex("#ff453a") } else { th.text2() });
     hits.add(mr, H::Act(Act::MicMute(!mmuted)));
     y += 64.0 + 10.0;
+    // the equalizer for YouTube in Chrome (the Mac Desktop Equalizer extension)
+    let eq = &s["eq"];
+    let on = eq["on"].as_bool().unwrap_or(true);
+    let r = R::new(x, y, w, 128.0);
+    module(p, r, dark);
+    title(p, "Equalizer", x + 12.0, y + 10.0, dark);
+    p.text("YouTube in Chrome", x + 92.0, y + 11.5, 11.0, 400, th.text2(), 0.0);
+    let tr = R::new(x + w - 12.0 - 38.0, y + 8.0, 38.0, 22.0);
+    toggle(p, tr, on, dark);
+    hits.add(tr, H::Act(Act::Set("eq.on".into(), json!(!on))));
+    let presets = [("Flat", "flat"), ("Bass", "bass"), ("Bass+", "bassplus"), ("Vocal", "vocal"), ("Treble", "treble")];
+    let cur = eq["preset"].as_str().unwrap_or("flat");
+    let sel = presets.iter().position(|q| q.1 == cur).unwrap_or(presets.len());
+    let acts: Vec<(&str, Act)> = presets.iter().map(|(l, v)| (*l, Act::Set("eq.preset".into(), json!(v)))).collect();
+    seg(p, hits, R::new(x + 12.0, y + 38.0, w - 24.0, 24.0), &acts, sel, dark);
+    let bass = (eq["bass"].as_f64().unwrap_or(0.0) as f32 / 15.0).clamp(0.0, 1.0);
+    let boost = (eq["boost"].as_f64().unwrap_or(1.0) as f32 - 1.0).clamp(0.0, 1.0);
+    for (i, (label, id, v, val)) in [("Bass", 4u32, bass, format!("+{:.0} dB", bass * 15.0)), ("Volume", 5, boost, format!("{:.0}%", (1.0 + boost) * 100.0))].iter().enumerate() {
+        let ry = y + 70.0 + i as f32 * 28.0;
+        p.text_in(label, R::new(x + 12.0, ry, 56.0, 22.0), 12.0, 500, th.text(), Align::Left);
+        p.text_in(val, R::new(x + w - 12.0 - 52.0, ry, 52.0, 22.0), 11.5, 500, th.text2(), Align::Right);
+        slider(p, hits, *id, R::new(x + 68.0, ry, w - 68.0 - 12.0 - 58.0, 22.0), *v, st.svgs.g("speaker"), dark);
+    }
+    y += r.h + 10.0;
+    // batteries of the devices that report one
+    if !st.info.batteries.is_empty() {
+        let n = st.info.batteries.len().min(5);
+        let r = R::new(x, y, w, 34.0 + n as f32 * 24.0 + 6.0);
+        module(p, r, dark);
+        title(p, "Batteries", x + 12.0, y + 10.0, dark);
+        for (i, (name, pct)) in st.info.batteries.iter().take(5).enumerate() {
+            let ry = y + 34.0 + i as f32 * 24.0;
+            p.text(name, x + 12.0, ry + 2.0, 12.5, 500, th.text(), w - 24.0 - 80.0);
+            let low = *pct <= 20;
+            p.text_al(&format!("{pct}%"), x + 12.0, ry + 2.0, 12.0, 600, if low { C::hex("#ff453a") } else { th.text2() }, w - 24.0 - 34.0, Align::Right);
+            crate::ui::menubar::battery(p, x + w - 12.0 - 25.0, ry + 4.0, *pct as f32, false, if low { C::hex("#ff453a") } else { th.text() });
+        }
+        y += r.h + 10.0;
+    }
     // now playing
     if let Some(m) = st.info.media.as_ref().filter(|m| !m.title.is_empty()) {
         let r = R::new(x, y, w, 70.0);
@@ -915,10 +966,15 @@ fn settings_rows() -> Vec<Row> {
         Seg("Frame rate", "wallpaper.fps", &[("30", "30"), ("60", "60"), ("Max", "max")]),
         Toggle("React to music", "wallpaper.audio", true),
         Toggle("React to the pointer", "wallpaper.mouse", true),
+        Toggle("Show over everything when idle", "screensaver.on", true),
+        Seg("Idle after", "screensaver.minutes", &[("2 min", "2"), ("5 min", "5"), ("10 min", "10")]),
         Head("Desktop"),
         Toggle("Hide the Windows taskbar", "hideTaskbar", true),
+        Toggle("Hide desktop icons", "desktop.hideIcons", false),
         Toggle("Windows key opens Launchpad", "startMenu.winKey", true),
         Toggle("Open at login", "openAtLogin", false),
+        Head("Notifications"),
+        Toggle("Mac-style notifications", "notifications.mac", true),
         Head("Widgets"),
         Toggle("Clock", "widgets.clock.on", true),
         Toggle("Weather", "widgets.weather.on", true),
@@ -983,12 +1039,15 @@ fn paint_settings(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, scrol
                     serde_json::Value::String(s) => s.clone(),
                     _ => String::new(),
                 };
-                let sel = opts.iter().position(|o| o.1 == cur).unwrap_or(if path == "wallpaper.quality" { 1 } else { 0 });
+                let sel = opts.iter().position(|o| o.1 == cur).unwrap_or(if path == "wallpaper.quality" || path == "screensaver.minutes" { 1 } else { 0 });
                 p.text_in(label, R::new(x, y, 120.0, 30.0), 13.0, 400, th.text(), Align::Left);
                 let acts: Vec<(&str, Act)> = opts
                     .iter()
                     .map(|(l, v)| {
-                        let val = if path == "wallpaper.fps" && *v != "max" { json!(v.parse::<u32>().unwrap_or(60)) } else { json!(v) };
+                        let val = match v.parse::<u32>() {
+                            Ok(n) => json!(n),
+                            Err(_) => json!(v),
+                        };
                         (*l, Act::Set(path.into(), val))
                     })
                     .collect();
@@ -1055,7 +1114,40 @@ fn paint_wallpaper(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hove
     toggle(p, tr, on, dark);
     hits.add(tr, H::Act(Act::Set("wallpaper.on".into(), json!(!on))));
     y += 34.0;
-    p.text_box("Flux — flowing light that follows music. Pick a pattern, or Shuffle to let it change by itself.", R::new(x, y, w, 34.0), 12.0, 400, th.text2(), Align::Left);
+    // the scene: Flux, or one of the 3D worlds
+    let scene = st.settings["wallpaper"]["scene"].as_str().unwrap_or("flux");
+    let scenes: [(&str, &str, &str, &str); 6] = [
+        ("flux", "Flux", "#7b5cff", "#ff5ca8"),
+        ("space", "Space", "#0b1026", "#5b2a86"),
+        ("islands", "Islands", "#62b6f0", "#3f9b4b"),
+        ("city", "Neon City", "#2a0845", "#ff2e88"),
+        ("cave", "Crystal Cave", "#0f2f3a", "#7a3cff"),
+        ("ocean", "Ocean", "#0a4d8c", "#5fd0e6"),
+    ];
+    let (sc_cols, sgap, sh) = (3, 8.0, 44.0);
+    let scw = (w - sgap * (sc_cols - 1) as f32) / sc_cols as f32;
+    for (i, (id, name, a, b)) in scenes.iter().enumerate() {
+        let r = R::new(x + (i % sc_cols) as f32 * (scw + sgap), y + (i / sc_cols) as f32 * (sh + sgap), scw, sh);
+        p.gradient_rrect(r, 10.0, C::hex(a), C::hex(b));
+        p.rrect(r, 10.0, C::black(0.15));
+        if *id == scene && on {
+            p.rrect_stroke(r.inset(-2.0), 12.0, 2.5, crate::gfx::ACCENT);
+        } else if hover.map(|(hx, hy)| r.has(hx, hy)).unwrap_or(false) {
+            p.rrect_stroke(r.inset(-1.5), 11.5, 1.5, if dark { C::white(0.5) } else { C::black(0.3) });
+        }
+        p.text_in(name, r.inset2(6.0, 0.0), 12.5, 650, C::white(1.0), Align::Center);
+        hits.add(r, H::Act(Act::WallScene(id.to_string())));
+    }
+    y += 2.0 * (sh + sgap) + 8.0;
+    let about = match scene {
+        "space" => "Space — flying between stars, nebulae and planets. A new sky every time, it never repeats.",
+        "islands" => "Islands — floating islands over a sea of clouds, waterfalls, the sky of the time of day.",
+        "city" => "Neon City — a rainy night up an avenue of towers, neon signs, light trails of cars.",
+        "cave" => "Crystal Cave — an endless winding cave, glowing crystals mirrored in a still stream.",
+        "ocean" => "Ocean — drifting over the open sea; the sun or the moon follow the time of day.",
+        _ => "Flux — flowing light that follows music. Pick a pattern, or Shuffle to let it change by itself.",
+    };
+    p.text_box(about, R::new(x, y, w, 34.0), 12.0, 400, th.text2(), Align::Left);
     y += 38.0;
     let cols = 4;
     let gap = 8.0;
@@ -1068,7 +1160,7 @@ fn paint_wallpaper(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hove
         p.gradient_rrect(r, 10.0, C::hex(a), C::hex(b));
         p.rrect(r, 10.0, C::black(0.18));
         let kind = if i == 0 { None } else { Some(i as u32 - 1) };
-        let sel = st.wall_kind == kind && on;
+        let sel = st.wall_kind == kind && on && scene == "flux";
         if sel {
             p.rrect_stroke(r.inset(-2.0), 12.0, 2.5, crate::gfx::ACCENT);
         } else if hover.map(|(hx, hy)| r.has(hx, hy)).unwrap_or(false) {

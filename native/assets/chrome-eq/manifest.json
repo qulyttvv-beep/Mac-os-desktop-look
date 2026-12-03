@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Mac Desktop Equalizer",
+  "version": "1.0.0",
+  "description": "Equalizer, bass boost and volume boost for YouTube, controlled from Mac Desktop's Control Center.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1OpSaQk14wTV3KLSzIFrTfZrFUzXrIkD76D/rOjWW7Lbj99ZWWPOqklkGZV1rZd4OQZGCifUHJrpOxFj8+FI0SBN/aD9FBergfU5cU6dgIFKB2JVvb3MHXodtaYO2cwoDnu8fsU33LZJo9rkhCCIeoQ8X3Aaud2Zsr97LwEOgaVUlIpYeeYVZgPkFV5cRyg78/WZv6in9xPoTmngLiF3siQND7wunX8GRzq8SzN/Koxv9Sk32BpfW4yih6bcvYrAaVjiS8QXY1DSTHPr5MeDaLIAu2hfumnyIrsKWib3EyRDnMmfPbiMU0X6T30rQScD4eeEtHLU3mh1JX+nVKsWnQIDAQAB",
+  "permissions": ["storage", "nativeMessaging", "alarms"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["*://*.youtube.com/*", "*://music.youtube.com/*", "*://*.youtube-nocookie.com/*"],
+      "js": ["eq.js", "content.js"],
+      "all_frames": true,
+      "run_at": "document_start"
+    }
+  ],
+  "action": { "default_popup": "popup.html", "default_title": "Equalizer" }
+}

@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Equalizer</h1>
+      <p id="status">YouTube</p>
+    </div>
+    <label class="switch"><input id="on" type="checkbox"><span></span></label>
+  </header>
+  <div id="presets" class="chips"></div>
+  <div id="bands" class="bands"></div>
+  <div class="row"><span>Bass boost</span><input id="bass" type="range" min="0" max="15" step="1"><b id="bassv"></b></div>
+  <div class="row"><span>Volume</span><input id="boost" type="range" min="1" max="2" step="0.05"><b id="boostv"></b></div>
+  <script src="eq.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
