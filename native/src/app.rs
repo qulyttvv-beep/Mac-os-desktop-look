@@ -224,7 +224,7 @@ pub struct App {
     icons: Icons,
     imgs: IconImages,
     bars: Vec<MenuBar>,
-    dock: Dock,
+    docks: Vec<Dock>, // one per display, the main one first
     popup: Popup,
     spot: Spotlight,
     pad: Launchpad,
@@ -312,7 +312,6 @@ impl App {
         }
         let icons = Icons::new(msg);
         let worker = Worker::new(msg);
-        let dock = Dock::new(&gpu);
         let popup = Popup::new(&gpu);
         let spot = Spotlight::new(&gpu);
         let pad = Launchpad::new(&gpu);
@@ -326,7 +325,7 @@ impl App {
             icons,
             imgs: IconImages::new(),
             bars: vec![],
-            dock,
+            docks: vec![],
             popup,
             spot,
             pad,
@@ -417,7 +416,9 @@ impl App {
         let hide = s.get("hideTaskbar").as_bool().unwrap_or(true);
         let login = s.bool("openAtLogin");
         self.update_dock_model();
-        self.dock.configure(&self.st);
+        for d in &mut self.docks {
+            d.configure(&self.st);
+        }
         // wallpaper
         if on {
             match &self.wall {
@@ -473,13 +474,16 @@ impl App {
             win::TASKBAR_ORIGINAL.store(self.settings.f("_taskbar.originalState", 2.0) as u32, std::sync::atomic::Ordering::Relaxed);
             win::taskbar_set_state(1);
             win::taskbar_show(false);
+            win::taskbar_keep_hidden(true);
         } else if self.settings.bool("_taskbar.hiddenByUs") {
+            win::taskbar_keep_hidden(false);
             let orig = self.settings.f("_taskbar.originalState", 2.0) as u32;
             win::taskbar_set_state(orig);
             win::taskbar_show(true);
             self.settings.set("_taskbar", json!({ "hiddenByUs": false, "originalState": orig }));
             self.settings.save_now();
         } else {
+            win::taskbar_keep_hidden(false);
             win::taskbar_show(true);
         }
     }
@@ -534,8 +538,22 @@ impl App {
                 win::appbar_remove(b.win.hwnd);
             }
         }
-        let primary = self.mons[0];
-        self.dock.place(&self.gpu, &primary);
+        // a Dock on every display (each reveals at the bottom of its own display)
+        let want = if self.settings.get("dock.allDisplays").as_bool().unwrap_or(true) { self.mons.len() } else { 1 };
+        while self.docks.len() > want {
+            let d = self.docks.pop().unwrap();
+            unsafe {
+                let _ = DestroyWindow(d.win.hwnd);
+            }
+        }
+        while self.docks.len() < want {
+            let mut d = Dock::new(&self.gpu);
+            d.configure(&self.st);
+            self.docks.push(d);
+        }
+        for (i, d) in self.docks.iter_mut().enumerate() {
+            d.place(&self.gpu, &self.mons[i]);
+        }
         self.widgets.configure(&self.gpu, &self.st, &self.mons);
         // (the wallpaper thread notices display changes itself; this only hurries it)
         if let (Some(w), true) = (&self.wall, self.laid_out) {
@@ -598,14 +616,14 @@ impl App {
     }
 
     fn animating(&self) -> bool {
-        self.dock.animating() || self.popup.animating() || self.spot.animating() || self.pad.animating() || self.widgets.animating()
+        self.docks.iter().any(|d| d.animating()) || self.popup.animating() || self.spot.animating() || self.pad.animating() || self.widgets.animating()
     }
 
     fn next_timeout(&self) -> u32 {
         // the pointer is polled for the Dock (reveal at the screen edge, hover)
         let (cx, cy) = win::cursor();
-        let near = self.mons.first().map(|m| cy > m.rc.bottom - 260 && cx >= m.rc.left && cx < m.rc.right).unwrap_or(false);
-        if near || self.dock.menu_open {
+        let near = self.mons.iter().take(self.docks.len()).any(|m| cy > m.rc.bottom - 260 && cx >= m.rc.left && cx < m.rc.right);
+        if near || self.docks.iter().any(|d| d.menu_open) {
             16
         } else {
             100
@@ -618,6 +636,7 @@ impl App {
             w.stop();
         }
         win::appbar_remove_all();
+        win::taskbar_keep_hidden(false);
         if self.taskbar_hidden {
             let orig = self.settings.f("_taskbar.originalState", 2.0) as u32;
             win::taskbar_set_state(orig);
@@ -649,7 +668,9 @@ impl App {
                     for s in &done {
                         self.imgs.forget(s);
                     }
-                    self.dock.win.dirty = true;
+                    for d in &mut self.docks {
+                        d.win.dirty = true;
+                    }
                     self.pad.win.dirty = true;
                     self.spot.win.dirty = true;
                     self.popup.win.dirty = true;
@@ -672,6 +693,9 @@ impl App {
             Ev::App(M_FOREGROUND, h, _) => {
                 self.update_fg(HWND(*h as *mut _));
                 self.t_apps = self.t_apps.min(now() + 0.3);
+                // a full-screen app that just came up: hide the menu bar now, not in a second
+                self.check_fullscreen();
+                self.t_fullscreen = now() + 0.3;
                 return;
             }
             Ev::Display | Ev::Dpi(..) => {
@@ -709,6 +733,7 @@ impl App {
                 if self.taskbar_hidden {
                     win::taskbar_set_state(1);
                     win::taskbar_show(false);
+                    win::taskbar_keep_hidden(true); // the new Explorer process
                 }
                 self.widgets.restack();
                 return;
@@ -734,11 +759,11 @@ impl App {
         if let Some(h) = h {
             if let Some(b) = self.bars.iter_mut().find(|b| b.win.hwnd == h) {
                 b.event(&e, &mut acts);
-            } else if h == self.dock.win.hwnd {
-                self.dock.event(&e, &mut acts);
+            } else if let Some(d) = self.docks.iter_mut().find(|d| d.win.hwnd == h) {
+                d.event(&e, &mut acts);
                 if let Ev::Move(_, ..) = e {
                     let (cx, cy) = win::cursor();
-                    self.dock.pointer(cx, cy, &mut acts);
+                    d.pointer(cx, cy, &mut acts);
                 }
             } else if h == self.popup.win.hwnd {
                 self.popup.event(&self.gpu, &self.st, &e, &mut acts);
@@ -805,7 +830,9 @@ impl App {
         if items != self.st.dock {
             self.st.dock = items;
         }
-        self.dock.configure(&self.st);
+        for d in &mut self.docks {
+            d.configure(&self.st);
+        }
     }
 
     fn ours(&self, h: HWND) -> bool {
@@ -854,7 +881,9 @@ impl App {
     }
     fn dirty_all(&mut self) {
         self.dirty_bars();
-        self.dock.win.dirty = true;
+        for d in &mut self.docks {
+            d.win.dirty = true;
+        }
         self.popup.win.dirty = true;
         self.spot.win.dirty = true;
         self.pad.win.dirty = true;
@@ -867,7 +896,9 @@ impl App {
         for b in &mut self.bars {
             b.set_open(None);
         }
-        self.dock.menu_open = false;
+        for d in &mut self.docks {
+            d.menu_open = false;
+        }
     }
 
     fn open_kind(&mut self, kind: Kind, x: i32, y: i32, right: bool) {
@@ -986,7 +1017,9 @@ impl App {
                         let pinned = self.pinned();
                         let (launched, internal) = self.apps.activate(&pinned, &id);
                         if launched {
-                            self.dock.bounce(&id);
+                            for d in &mut self.docks {
+                                d.bounce(&id);
+                            }
                         }
                         if let Some(i) = internal {
                             self.act(Act::Open(i));
@@ -997,7 +1030,10 @@ impl App {
             }
             Act::DockMenu { id, x, y } => {
                 self.close_popup();
-                self.dock.menu_open = true;
+                // the menu belongs to the Dock it was opened on
+                if let Some(d) = self.docks.iter_mut().find(|d| d.on_display(x, y)) {
+                    d.menu_open = true;
+                }
                 let mut defs = vec![];
                 let pinned = self.pinned();
                 if id == "trash" {
@@ -1144,7 +1180,9 @@ impl App {
                 // bounce the Dock icon if it is there
                 if let Some(it) = self.st.dock.iter().find(|d| d.id == format!("app:{id}")) {
                     let iid = it.id.clone();
-                    self.dock.bounce(&iid);
+                    for d in &mut self.docks {
+                        d.bounce(&iid);
+                    }
                 }
                 self.t_apps = now() + 1.0;
             }
@@ -1318,8 +1356,10 @@ impl App {
         // the pointer, for the Dock
         let (cx, cy) = win::cursor();
         let mut acts = vec![];
-        self.dock.pointer(cx, cy, &mut acts);
-        self.dock.tick();
+        for d in &mut self.docks {
+            d.pointer(cx, cy, &mut acts);
+            d.tick();
+        }
         self.popup.tick(&self.st);
         // fades and page slides draw a new frame every time round
         if self.spot.animating() {
@@ -1334,9 +1374,11 @@ impl App {
                     b.set_open(None);
                 }
             }
-            if self.dock.menu_open {
-                self.dock.menu_open = false;
-                self.dock.win.dirty = true;
+            for d in &mut self.docks {
+                if d.menu_open {
+                    d.menu_open = false;
+                    d.win.dirty = true;
+                }
             }
         }
         if t >= self.t_clock {
@@ -1439,8 +1481,10 @@ impl App {
             self.backdrop_dirty = false;
             self.t_backdrop_paint = t;
             // glass refracts the moving wallpaper: repaint what shows glass
-            if self.dock.visible() {
-                self.dock.win.dirty = true;
+            for d in &mut self.docks {
+                if d.visible() {
+                    d.win.dirty = true;
+                }
             }
             if self.popup.is_open() {
                 self.popup.win.dirty = true;
@@ -1546,10 +1590,12 @@ impl App {
         }
     }
 
-    /// Hide the menu bar and Dock on a display where an app runs full screen.
+    /// Hide the menu bar on a display where an app runs full screen. The Docks stay, above
+    /// the app: one that keeps itself top-most would cover them, so they go back on top.
     fn check_fullscreen(&mut self) {
         let fg = unsafe { GetForegroundWindow() };
         let mut fs = vec![false; self.mons.len()];
+        let mut fg_topmost = false;
         if !fg.is_invalid() && !self.ours(fg) {
             let cls = win::class_name(fg);
             if !matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
@@ -1562,6 +1608,7 @@ impl App {
                         let style = unsafe { GetWindowLongW(fg, GWL_STYLE) } as u32;
                         if style & WS_CAPTION.0 != WS_CAPTION.0 {
                             fs[i] = true;
+                            fg_topmost = unsafe { GetWindowLongW(fg, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
                         }
                     }
                 }
@@ -1572,8 +1619,11 @@ impl App {
             for (i, b) in self.bars.iter_mut().enumerate() {
                 b.win.show(!fs.get(i).copied().unwrap_or(false));
             }
-            let dock_fs = fs.first().copied().unwrap_or(false);
-            self.dock.win.show(!dock_fs);
+        }
+        if fg_topmost {
+            for d in &self.docks {
+                d.win.raise();
+            }
         }
     }
 
@@ -1585,9 +1635,11 @@ impl App {
                 painted = true;
             }
         }
-        if self.dock.win.dirty && self.dock.win.shown {
-            self.dock.paint(&self.gpu, &self.st, &mut self.imgs, &mut self.icons);
-            painted = true;
+        for d in &mut self.docks {
+            if d.win.dirty && d.win.shown {
+                d.paint(&self.gpu, &self.st, &mut self.imgs, &mut self.icons);
+                painted = true;
+            }
         }
         if self.popup.win.dirty && self.popup.win.shown {
             self.popup.paint(&self.gpu, &self.st);

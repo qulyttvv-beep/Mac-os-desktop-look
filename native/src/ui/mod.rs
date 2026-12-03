@@ -363,6 +363,17 @@ impl Win {
         self.dirty = true;
     }
 
+    /// Put a top-most window back above the other top-most windows (a full-screen app that
+    /// keeps itself top-most covers it when it comes to the front).
+    pub fn raise(&self) {
+        if capturing() {
+            return;
+        }
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        }
+    }
+
     /// Let clicks fall through to whatever is below (or not).
     pub fn set_through(&mut self, on: bool) {
         if on == self.through {

@@ -410,9 +410,48 @@ pub fn taskbar_show(visible: bool) {
                 let _ = ShowWindow(h, SW_SHOWNA);
             }
             if !visible && vis {
-                let _ = ShowWindow(h, SW_HIDE);
+                let _ = ShowWindowAsync(h, SW_HIDE);
             }
         }
+    }
+}
+
+static TB_HIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TB_HOOK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+unsafe extern "system" fn taskbar_shown(_: windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
+    if obj != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || !TB_HIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if matches!(class_name(h).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+        let _ = ShowWindowAsync(h, SW_HIDE);
+    }
+}
+
+/// Keep every taskbar hidden: Explorer shows one again now and then (autohide reveal,
+/// a flashing button, a new display, Ctrl+Esc), and this hides it again as soon as it
+/// does. Out of context, so call it on the thread that pumps messages; again after
+/// Explorer restarts (the hook is on its process).
+pub fn taskbar_keep_hidden(on: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    use windows::Win32::UI::Accessibility::*;
+    TB_HIDE.store(on, Relaxed);
+    unsafe {
+        let old = TB_HOOK.swap(0, Relaxed);
+        if old != 0 {
+            let _ = UnhookWinEvent(HWINEVENTHOOK(old as *mut _));
+        }
+        if !on {
+            return;
+        }
+        let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) else { return };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(tb, Some(&mut pid));
+        if pid == 0 {
+            return;
+        }
+        let h = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(taskbar_shown), pid, 0, WINEVENT_OUTOFCONTEXT);
+        TB_HOOK.store(h.0 as isize, Relaxed);
     }
 }
 

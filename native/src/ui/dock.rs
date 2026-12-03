@@ -1,7 +1,8 @@
 // The Dock: pinned and running apps, Downloads and Trash on a Liquid Glass shelf at the
-// bottom of the main display. Icons magnify under the pointer, running apps have a dot,
-// launching bounces, and with autohide it slides away until the pointer reaches the edge.
-// Outside the shelf the window lets every click through to what is below.
+// bottom of a display (the app keeps one on each). Icons magnify under the pointer, running
+// apps have a dot, launching bounces, and with autohide it slides away until the pointer
+// reaches the bottom edge, also over a full-screen app or game. Outside the shelf the window
+// lets every click through to what is below; slid away, the window is hidden altogether.
 use super::*;
 use crate::app::{Act, State};
 use crate::gfx::{Glass, R};
@@ -147,6 +148,11 @@ impl Dock {
         self.rect
     }
 
+    /// Whether (x, y), physical px, is on this Dock's display.
+    pub fn on_display(&self, x: i32, y: i32) -> bool {
+        self.mon.map(|m| x >= m.rc.left && x < m.rc.right && y >= m.rc.top && y < m.rc.bottom).unwrap_or(false)
+    }
+
     pub fn visible(&self) -> bool {
         self.win.shown && self.slide < 0.999
     }
@@ -290,6 +296,16 @@ impl Dock {
         });
         if !self.bounce.is_empty() || before != self.bounce.len() {
             self.win.dirty = true;
+        }
+        // Slid away (and the empty frame drawn), the window goes too: nothing of ours stays
+        // over a full-screen game, which keeps its direct path to the display. It comes back
+        // as the pointer reaches the edge, on top of a game that keeps itself top-most.
+        let want = self.shown || self.reveal_at.is_some() || self.slide < 1.0 || self.win.dirty;
+        if want != self.win.shown {
+            self.win.show(want);
+            if want {
+                self.win.raise();
+            }
         }
     }
 
