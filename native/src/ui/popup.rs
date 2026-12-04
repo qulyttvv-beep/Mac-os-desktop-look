@@ -21,6 +21,7 @@ pub enum Kind {
     Wallpaper,
     Confirm(String),
     EqSetup,
+    Music,
     DockMenu(String),
     WidgetMenu(String),
 }
@@ -169,12 +170,13 @@ impl Popup {
             Kind::Wallpaper => (436.0, 560.0),
             Kind::Confirm(_) => (300.0, 132.0),
             Kind::EqSetup => (440.0, 384.0),
+            Kind::Music => (420.0, 466.0),
         };
         self.size = (w, h);
         let m = monitor_rect_at(ax, ay);
         let (pw, ph) = (((w + PAD * 2.0) * scale) as i32, ((h + PAD * 2.0) * scale) as i32);
         let pad = (PAD * scale) as i32;
-        let centred = matches!(kind, Kind::About | Kind::Settings | Kind::Wallpaper | Kind::Confirm(_) | Kind::EqSetup);
+        let centred = matches!(kind, Kind::About | Kind::Settings | Kind::Wallpaper | Kind::Confirm(_) | Kind::EqSetup | Kind::Music);
         let mut x = if centred {
             ax - pw / 2
         } else if right {
@@ -202,7 +204,7 @@ impl Popup {
             Ev::Move(_, x, y) => {
                 self.hover = Some((x, y));
                 if let Some((id, r)) = self.drag {
-                    let v = ((x - r.x) / r.w).clamp(0.0, 1.0);
+                    let v = slide(id, r, x, y);
                     if crate::util::now() - self.drag_sent > 0.03 {
                         self.drag_sent = crate::util::now();
                         acts.push(slider_act(id, v, st));
@@ -233,7 +235,7 @@ impl Popup {
                 match self.hits.at(x, y) {
                     Some(H::Slider(id, r)) => {
                         self.drag = Some((id, r));
-                        let v = ((x - r.x) / r.w).clamp(0.0, 1.0);
+                        let v = slide(id, r, x, y);
                         acts.push(slider_act(id, v, st));
                     }
                     Some(H::Act(a)) => {
@@ -252,7 +254,7 @@ impl Popup {
             }
             Ev::Up(_, x, y, 0) => {
                 if let Some((id, r)) = self.drag.take() {
-                    let v = ((x - r.x) / r.w).clamp(0.0, 1.0);
+                    let v = slide(id, r, x, y);
                     acts.push(slider_act(id, v, st));
                     return;
                 }
@@ -359,6 +361,7 @@ impl Popup {
                 Kind::Wallpaper => paint_wallpaper(p, hits, st, panel, hover),
                 Kind::Confirm(op) => paint_confirm(p, hits, st, panel, op),
                 Kind::EqSetup => paint_eqsetup(p, hits, st, panel, hover, copied),
+                Kind::Music => paint_music(p, hits, st, panel, hover),
             }
         });
         self.content_h = content_h;
@@ -369,8 +372,26 @@ fn monitor_rect_at(x: i32, y: i32) -> RECT {
     monitors().into_iter().find(|m| x >= m.rc.left && x < m.rc.right && y >= m.rc.top && y < m.rc.bottom).map(|m| m.rc).unwrap_or(RECT { left: 0, top: 0, right: 1920, bottom: 1080 })
 }
 
+/// Where along a slider (x, y) is, 0..1: the Music panel's band sliders (20..25) stand up.
+fn slide(id: u32, r: R, x: f32, y: f32) -> f32 {
+    if (20..25).contains(&id) {
+        (1.0 - (y - r.y) / r.h).clamp(0.0, 1.0)
+    } else {
+        ((x - r.x) / r.w).clamp(0.0, 1.0)
+    }
+}
+
 fn slider_act(id: u32, v: f32, st: &State) -> Act {
     match id {
+        20..=24 => {
+            // a band: 0..2, sticking at 1 (as designed) near the middle
+            let mut g = music_gains(st);
+            let x = v * 2.0;
+            g[(id - 20) as usize] = if (x - 1.0).abs() < 0.05 { 1.0 } else { (x * 20.0).round() / 20.0 };
+            Act::Set("wallpaper.music.gains".into(), json!(g))
+        }
+        25 => Act::Set("wallpaper.music.strength".into(), json!(((v * 2.0) * 20.0).round() / 20.0)),
+        26 => Act::Set("wallpaper.music.punch".into(), json!((v * 20.0).round() / 20.0)),
         0 => Act::Volume(v),
         1 => Act::MicVolume(v),
         2 => Act::Set("dock.size".into(), json!((24.0 + v * (96.0 - 24.0)).round())),
@@ -1199,15 +1220,16 @@ fn paint_wallpaper(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hove
     y += 34.0;
     // the scene: Flux, or one of the 3D worlds
     let scene = st.settings["wallpaper"]["scene"].as_str().unwrap_or("flux");
-    let scenes: [(&str, &str, &str, &str); 6] = [
+    let scenes: [(&str, &str, &str, &str); 7] = [
         ("flux", "Flux", "#7b5cff", "#ff5ca8"),
+        ("dancers", "Dancers", "#3a0a52", "#0f6e62"),
         ("space", "Space", "#0b1026", "#5b2a86"),
         ("islands", "Islands", "#62b6f0", "#3f9b4b"),
         ("city", "Neon City", "#2a0845", "#ff2e88"),
         ("cave", "Crystal Cave", "#0f2f3a", "#7a3cff"),
         ("ocean", "Ocean", "#0a4d8c", "#5fd0e6"),
     ];
-    let (sc_cols, sgap, sh) = (3, 8.0, 44.0);
+    let (sc_cols, sgap, sh) = (4, 8.0, 44.0);
     let scw = (w - sgap * (sc_cols - 1) as f32) / sc_cols as f32;
     for (i, (id, name, a, b)) in scenes.iter().enumerate() {
         let r = R::new(x + (i % sc_cols) as f32 * (scw + sgap), y + (i / sc_cols) as f32 * (sh + sgap), scw, sh);
@@ -1221,6 +1243,21 @@ fn paint_wallpaper(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hove
         p.text_in(name, r.inset2(6.0, 0.0), 12.5, 650, C::white(1.0), Align::Center);
         hits.add(r, H::Act(Act::WallScene(id.to_string())));
     }
+    // the eighth tile: the music controls
+    {
+        let i = scenes.len();
+        let r = R::new(x + (i % sc_cols) as f32 * (scw + sgap), y + (i / sc_cols) as f32 * (sh + sgap), scw, sh);
+        let hov = hover.map(|(hx, hy)| r.has(hx, hy)).unwrap_or(false);
+        p.rrect(r, 10.0, if dark { C::white(if hov { 0.16 } else { 0.1 }) } else { C::black(if hov { 0.1 } else { 0.06 }) });
+        p.rrect_stroke(r.inset(0.5), 10.0, 1.0, if dark { C::white(0.2) } else { C::black(0.12) });
+        // three little EQ bars
+        let bx = r.x + 10.0;
+        for (k, h) in [10.0f32, 18.0, 13.0].iter().enumerate() {
+            p.rrect(R::new(bx + k as f32 * 5.0, r.cy() + 9.0 - h, 3.0, *h), 1.5, crate::gfx::ACCENT);
+        }
+        p.text_in("Music & EQ", R::new(r.x + 22.0, r.y, r.w - 26.0, r.h), 12.0, 650, th.text(), Align::Center);
+        hits.add(r, H::Act(Act::Open("music".into())));
+    }
     y += 2.0 * (sh + sgap) + 8.0;
     let about = match scene {
         "space" => "Space — flying between stars, nebulae and planets. A new sky every time, it never repeats.",
@@ -1228,6 +1265,7 @@ fn paint_wallpaper(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hove
         "city" => "Neon City — a rainy night up an avenue of towers, neon signs, light trails of cars.",
         "cave" => "Crystal Cave — an endless winding cave, glowing crystals mirrored in a still stream.",
         "ocean" => "Ocean — drifting over the open sea; the sun or the moon follow the time of day.",
+        "dancers" => "Neon Dancers — wireframe dancers in worlds of glowing boxes, dancing to your music. Every scene is new.",
         _ => "Flux — flowing light that follows music. Pick a pattern, or Shuffle to let it change by itself.",
     };
     p.text_box(about, R::new(x, y, w, 34.0), 12.0, 400, th.text2(), Align::Left);
@@ -1295,4 +1333,132 @@ fn paint_confirm(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, op: &s
     p.text_in(b, or, 13.0, 600, C::white(1.0), Align::Center);
     hits.add(cr, H::Act(Act::ClosePopup));
     hits.add(or, H::Act(Act::Power(op.to_string())));
+}
+
+// ------------------------------------------------------------------ Music (the wallpaper's equalizer)
+/// The five bands as set (Wallpaper > Music), 1 = as designed.
+fn music_gains(st: &State) -> [f32; 5] {
+    let mut g = [1.0f32; 5];
+    if let Some(a) = st.settings["wallpaper"]["music"]["gains"].as_array() {
+        for (i, x) in a.iter().take(5).enumerate() {
+            if let Some(x) = x.as_f64() {
+                g[i] = (x as f32).clamp(0.0, 2.0);
+            }
+        }
+    }
+    g
+}
+
+const BANDS: [(&str, &str); 5] = [("Sub", "Pulse"), ("Bass", "Kick"), ("Mid", "Swirl"), ("High", "Snap"), ("Air", "Glitter")];
+/// name, band gains, strength, punch
+const PRESETS: [(&str, [f32; 5], f32, f32); 5] = [
+    ("Flat", [1.0; 5], 1.0, 0.6),
+    ("Bass", [1.6, 1.5, 0.9, 0.8, 0.7], 1.1, 0.75),
+    ("Vocal", [0.6, 0.8, 1.6, 1.2, 0.9], 1.0, 0.45),
+    ("Bright", [0.8, 0.9, 1.0, 1.5, 1.7], 1.0, 0.6),
+    ("Party", [1.4, 1.6, 1.2, 1.4, 1.3], 1.5, 0.95),
+];
+
+fn paint_music(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hover: Option<(f32, f32)>) {
+    let dark = st.dark;
+    let th = Theme { dark };
+    let x = panel.x + 18.0;
+    let w = panel.w - 36.0;
+    let mut y = panel.y + 16.0;
+    let m = &st.settings["wallpaper"]["music"];
+    let gains = music_gains(st);
+    let strength = m["strength"].as_f64().map(|v| v as f32).unwrap_or(1.0).clamp(0.0, 2.0);
+    let punch = m["punch"].as_f64().map(|v| v as f32).unwrap_or(0.6).clamp(0.0, 1.0);
+    let audio = st.settings["wallpaper"]["audio"].as_bool().unwrap_or(true);
+    let snap = &st.music;
+    let live = audio && snap.playing;
+
+    p.text("Music", x, y, 16.0, 700, th.text(), 0.0);
+    p.text_in("React to music", R::new(x + w - 160.0, y - 2.0, 114.0, 24.0), 12.5, 500, th.text2(), Align::Right);
+    let tr = R::new(x + w - 38.0, y, 38.0, 22.0);
+    toggle(p, tr, audio, dark);
+    hits.add(tr, H::Act(Act::Set("wallpaper.audio".into(), json!(!audio))));
+    y += 34.0;
+
+    // the live spectrum, through the bands as set
+    let sr = R::new(x, y, w, 92.0);
+    p.rrect(sr, 12.0, if dark { C::black(0.35) } else { C::black(0.78) });
+    let n = snap.bars.len();
+    let gap = 3.0;
+    let bw = (sr.w - 20.0 - gap * (n as f32 - 1.0)) / n as f32;
+    for (i, &b) in snap.bars.iter().enumerate() {
+        // which band this bar sits in (bars run low to high)
+        let band = (i * 5 / n).min(4);
+        let v = if live { (b * gains[band] * strength.max(0.15)).clamp(0.0, 1.0) } else { 0.0 };
+        let h = 4.0 + (sr.h - 30.0) * v;
+        let r = R::new(sr.x + 10.0 + i as f32 * (bw + gap), sr.b() - 10.0 - h, bw, h);
+        let t = i as f32 / (n - 1) as f32;
+        let top = C::hex("#ff4fd8").mix(C::hex("#4fe3ff"), t);
+        p.gradient_rrect(r, bw.min(4.0) / 2.0, top, top.mix(C::hex("#7b5cff"), 0.6).alpha(0.75));
+    }
+    let tempo = if !audio {
+        "Off".to_string()
+    } else if !snap.playing {
+        "Waiting for music…".to_string()
+    } else if snap.conf > 0.12 {
+        format!("{:.0} BPM", snap.bpm)
+    } else {
+        "Listening…".to_string()
+    };
+    p.text_in(&tempo, R::new(sr.x + 12.0, sr.y + 6.0, sr.w - 24.0, 18.0), 11.5, 600, C::white(0.8), Align::Right);
+    if live && snap.conf > 0.12 {
+        // the beat: a dot that lights on each one
+        let k = (1.0 - snap.phase).powi(3);
+        p.circle(sr.x + 16.0, sr.y + 15.0, 4.0, C::hex("#ff4fd8").alpha(0.25 + 0.75 * k));
+    }
+    y += sr.h + 14.0;
+
+    // the five bands, standing sliders over each band's live level
+    let col = w / 5.0;
+    let th_h = 132.0;
+    for (i, (name, role)) in BANDS.iter().enumerate() {
+        let cx = x + col * (i as f32 + 0.5);
+        let g = gains[i];
+        p.text_in(&format!("{:.0}%", g * 100.0), R::new(cx - col / 2.0, y, col, 16.0), 11.0, 600, th.text2(), Align::Center);
+        let tr = R::new(cx - 9.0, y + 20.0, 18.0, th_h);
+        p.rrect(tr, 9.0, if dark { C::white(0.12) } else { C::black(0.08) });
+        let lvl = if live { (snap.band[i] * g).clamp(0.0, 1.0) } else { 0.0 };
+        if lvl > 0.01 {
+            let lh = (tr.h * lvl).max(tr.w);
+            let t = i as f32 / 4.0;
+            let c = C::hex("#ff4fd8").mix(C::hex("#4fe3ff"), t);
+            p.gradient_rrect(R::new(tr.x, tr.b() - lh, tr.w, lh), 9.0, c.alpha(0.9), c.alpha(0.35));
+        }
+        // "as designed" mark
+        p.fill(R::new(tr.x - 5.0, tr.y + tr.h * 0.5 - 0.5, tr.w + 10.0, 1.0), if dark { C::white(0.25) } else { C::black(0.2) });
+        let v = g / 2.0;
+        let ky = tr.b() - tr.h * v;
+        let kr = R::new(cx - 15.0, ky - 7.0, 30.0, 14.0);
+        p.rrect(R::new(kr.x, kr.y + 1.0, kr.w, kr.h), 7.0, C::black(0.18));
+        p.rrect(kr, 7.0, C::white(1.0));
+        p.rrect_stroke(kr.inset(0.25), 7.0, 0.5, C::black(0.15));
+        hits.add(R::new(cx - col / 2.0 + 4.0, tr.y - 8.0, col - 8.0, tr.h + 16.0), H::Slider(20 + i as u32, tr));
+        p.text_in(name, R::new(cx - col / 2.0, tr.b() + 8.0, col, 16.0), 12.0, 650, th.text(), Align::Center);
+        p.text_in(role, R::new(cx - col / 2.0, tr.b() + 24.0, col, 14.0), 10.5, 500, th.text2(), Align::Center);
+    }
+    y += 20.0 + th_h + 46.0;
+
+    // strength and punch
+    p.text_in("Strength", R::new(x, y, 90.0, 22.0), 13.0, 400, th.text(), Align::Left);
+    slider(p, hits, 25, R::new(x + 96.0, y + 3.0, w - 96.0 - 46.0, 16.0), strength / 2.0, "", dark);
+    p.text_in(&format!("{:.0}%", strength * 100.0), R::new(x + w - 42.0, y, 42.0, 22.0), 11.5, 600, th.text2(), Align::Right);
+    y += 32.0;
+    p.text_in("Punch", R::new(x, y, 90.0, 22.0), 13.0, 400, th.text(), Align::Left);
+    slider(p, hits, 26, R::new(x + 96.0, y + 3.0, w - 96.0 - 46.0, 16.0), punch, "", dark);
+    p.text_in(if punch < 0.34 { "Smooth" } else if punch < 0.67 { "Even" } else { "Punchy" }, R::new(x + w - 46.0, y, 46.0, 22.0), 11.5, 600, th.text2(), Align::Right);
+    y += 34.0;
+
+    // presets
+    let sel = PRESETS
+        .iter()
+        .position(|(_, g, s, pu)| g.iter().zip(gains.iter()).all(|(a, b)| (a - b).abs() < 0.03) && (s - strength).abs() < 0.03 && (pu - punch).abs() < 0.03)
+        .unwrap_or(usize::MAX);
+    let opts: Vec<(&str, Act)> = PRESETS.iter().map(|(name, g, s, pu)| (*name, Act::Set("wallpaper.music".into(), json!({ "gains": g, "strength": s, "punch": pu })))).collect();
+    seg(p, hits, R::new(x, y, w, 26.0), &opts, sel, dark);
+    let _ = hover;
 }

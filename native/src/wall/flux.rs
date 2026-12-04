@@ -12,7 +12,9 @@ use windows::core::Result;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
+use super::audio::{Ears, Snap};
 use super::gpu::{Post, Tex, G};
+use super::Music;
 use crate::util::Rng;
 
 const NOISE: &str = r#"
@@ -288,7 +290,11 @@ cbuffer StepCb : register(b0) {
   float4 sB0;   // shockwave x, y, age, strength
   float4 sB1;
   float4 sCV;   // click whirlpool x, y, strength, radius
-  float4 sC;    // pointer on, piece mix, -, -
+  float4 sC;    // pointer on, piece mix, displays, -
+  float4 sB2;
+  float4 sB3;
+  float4 sPump; // sub-bass breathing: amount (+ out, - in), -, -, -
+  float4 sDc[3]; // display centres x, y, half w, half h
 };
 Texture2D<float4> tState : register(t0);
 Texture2D tField : register(t1);
@@ -319,7 +325,22 @@ float4 psStep(VO i) : SV_Target {
     float k = exp(-dot(d, d) / 0.012);
     v += sPtr.zw * k * 14.0 + float2(-d.y, d.x) * k * 9.0;
   }
-  v += shock(p, sB0) + shock(p, sB1);
+  v += shock(p, sB0) + shock(p, sB1) + shock(p, sB2) + shock(p, sB3);
+  if (sPump.x != 0.0) {
+    // the picture breathes with the sub-bass, out from the middle of each display
+    float2 acc = 0.0;
+    float ws = 0.0;
+    [unroll] for (int k = 0; k < 3; k++) {
+      if (float(k) < sC.z) {
+        float2 e = max(abs(p - sDc[k].xy) - sDc[k].zw, 0.0);
+        float w = exp(-dot(e, e) / 0.03) + 1e-6;
+        float2 d = p - sDc[k].xy;
+        acc += w * d / (length(d) + 0.12);
+        ws += w;
+      }
+    }
+    v += acc / max(ws, 1e-6) * sPump.x;
+  }
   if (sCV.z != 0.0) {
     float2 e = p - sCV.xy;
     v += float2(-e.y, e.x) * sCV.z * exp(-dot(e, e) / (sCV.w * sCV.w)) / (sCV.w * sCV.w);
@@ -345,6 +366,9 @@ cbuffer DrawCb : register(b0) {
   float4 dC;   // sparkle, monitor shift A, B, pointer on
   float4 dD;   // pointer x, y, target w, h
   float4 dE;   // white share A, B, colour spread A, B
+  float4 dF;   // music: sub, bass, mid, high
+  float4 dG;   // music: air, glitter amount, glitter seed, kick width
+  float4 dH;   // music: white flash, bands on, -, -
   float4 palA[4];
   float4 palB[4];
 };
@@ -376,7 +400,14 @@ SO vsSeg(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   }
   float glow = dC.w * exp(-dot(b.xy - dD.xy, b.xy - dD.xy) / 0.02);
   float sp = step(0.82, hash11(seed * 97.0 + float(iid) * 0.013));
-  float wdt = dA.z * (1.0 + dC.x * sp + glow * 0.6);
+  // every particle listens to one of the five bands (its colours go with it, through the
+  // seed): the picture lights up in different colours for the kick, the voice, the hats
+  int bi = min(int(seed * 5.0), 4);
+  float be = bi == 0 ? dF.x : (bi == 1 ? dF.y : (bi == 2 ? dF.z : (bi == 3 ? dF.w : dG.x)));
+  float bk = lerp(1.0, 0.6 + be * 0.8, dH.y);
+  // hi-hats: a different handful of particles flashes white on each one
+  float gl = step(0.95, hash11(seed * 131.7 + dG.z * 17.31 + float(iid) * 0.0007)) * dG.y;
+  float wdt = dA.z * (1.0 + dC.x * sp + glow * 0.6 + be * 0.25 * dH.y + dG.w * 0.3 + gl * 0.6);
   float r = wdt * 0.5 + 0.75;
   float2 t = L > 1e-3 ? dv / L : float2(1.0, 0.0);
   float2 nr = float2(-t.y, t.x);
@@ -398,9 +429,9 @@ SO vsSeg(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
   float l = dot(c, float3(0.2126, 0.7152, 0.0722));
   c = max(lerp(l, c, 1.3), 0.0);
   // a share of the particles burns white, with a breath of their colour left in them
-  float wh = step(1.0 - lerp(dE.x, dE.y, m), hash11(seed * 61.7 + 3.1));
-  c = lerp(c, float3(0.6, 0.62, 0.66) + c * 0.1, wh);
-  o.col = c * dA.w * (1.0 + glow * 2.5) * smoothstep(0.0, 0.12, life) * smoothstep(1.0, 0.7, life) * (1.0 + sp * dC.x * 0.5);
+  float wh = step(1.0 - lerp(dE.x, dE.y, m) - dH.x * 0.12, hash11(seed * 61.7 + 3.1));
+  c = lerp(c, float3(0.6, 0.62, 0.66) + c * 0.1, max(wh, gl));
+  o.col = c * dA.w * (1.0 + glow * 2.5) * smoothstep(0.0, 0.12, life) * smoothstep(1.0, 0.7, life) * (1.0 + sp * dC.x * 0.5) * bk * (1.0 + gl * 1.2);
   return o;
 }
 float4 psSeg(SO i) : SV_Target {
@@ -439,6 +470,10 @@ struct StepCb {
     b1: [f32; 4],
     cv: [f32; 4],
     c: [f32; 4],
+    b2: [f32; 4],
+    b3: [f32; 4],
+    pump: [f32; 4],
+    dc: [[f32; 4]; 3],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -448,6 +483,9 @@ struct DrawCb {
     c: [f32; 4],
     d: [f32; 4],
     e: [f32; 4],
+    f: [f32; 4],
+    g: [f32; 4],
+    h: [f32; 4],
     pal_a: [[f32; 4]; 4],
     pal_b: [[f32; 4]; 4],
 }
@@ -613,10 +651,14 @@ pub struct Disp {
     pub hh: f32,
 }
 
-struct Audio {
-    peak: [f32; 3],
-    avg_bass: f32,
-    last_beat: f64,
+/// What the music is doing, as Flux follows it.
+struct Au {
+    ears: Ears,
+    glitter: f32,
+    glitter_seed: f32,
+    kickw: f32,
+    white: f32,
+    spot: usize,
 }
 
 pub struct Flux {
@@ -645,8 +687,8 @@ pub struct Flux {
     b: Option<Piece>,
     b_t0: f64,
     next_piece: f64,
-    bursts: [[f32; 4]; 2],
-    burst_at: [f64; 2],
+    bursts: [[f32; 4]; 4],
+    burst_at: [f64; 4],
     nb: usize,
     click_v: [f32; 4],
     click_at: f64,
@@ -655,7 +697,11 @@ pub struct Flux {
     hue: f32,
     hue_target: f32,
     next_idle: f64,
-    audio: Audio,
+    au: Au,
+    flow_t: f64,
+    xf: f32,
+    mood: f32,
+    pub music: Music,
     auto: f32,
     measure_at: f64,
     pub kind_override: Option<u32>,
@@ -669,7 +715,7 @@ pub struct Input {
     pub ptr: Option<(f32, f32)>,
     pub ptr_vel: (f32, f32),
     pub clicks: Vec<(f32, f32)>,
-    pub audio: [f32; 3], // raw bass, mid, treble levels
+    pub audio: Snap,
 }
 
 fn wander(rng: &mut Rng, x: f32, y: f32, a: f32) -> Wander {
@@ -715,8 +761,8 @@ impl Flux {
             b: None,
             b_t0: 0.0,
             next_piece: 0.0,
-            bursts: [[0.0, 0.0, 99.0, 0.0]; 2],
-            burst_at: [-99.0; 2],
+            bursts: [[0.0, 0.0, 99.0, 0.0]; 4],
+            burst_at: [-99.0; 4],
             nb: 0,
             click_v: [0.0, 0.0, 0.0, 0.18],
             click_at: -99.0,
@@ -725,7 +771,11 @@ impl Flux {
             hue: 0.0,
             hue_target: 0.0,
             next_idle: 0.0,
-            audio: Audio { peak: [0.15; 3], avg_bass: 0.05, last_beat: -9.0 },
+            au: Au { ears: Ears::default(), glitter: 0.0, glitter_seed: 0.0, kickw: 0.0, white: 0.0, spot: 0 },
+            flow_t: 0.0,
+            xf: 16.0,
+            mood: 0.0,
+            music: Music::default(),
             auto: 1.0,
             measure_at: 0.0,
             kind_override: None,
@@ -777,8 +827,13 @@ impl Flux {
         let rng = &mut self.rng;
         let aspect = self.aspect;
         let multi = self.disps.len() > 1;
+        let mood = self.mood;
         let kind = self.kind_override.unwrap_or_else(|| {
-            rng.weighted(&[0.08, 0.08, 0.07, 0.06, 0.08, 0.05, 0.07, 0.07, 0.09, 0.07, 0.07, 0.05, 0.06, 0.09, 0.06]) as u32
+            // loud, fast music leans to the lively kinds, quiet music to the flowing ones
+            const BASE: [f32; 15] = [0.08, 0.08, 0.07, 0.06, 0.08, 0.05, 0.07, 0.07, 0.09, 0.07, 0.07, 0.05, 0.06, 0.09, 0.06];
+            const LIVELY: [f32; 15] = [-1.0, 1.0, -1.0, -0.5, 1.0, 1.0, 1.0, -1.0, 0.0, -0.5, -0.5, 1.0, 1.0, -1.0, 1.0];
+            let w: Vec<f32> = (0..15).map(|i| BASE[i] * (1.0 + mood * LIVELY[i]).max(0.15)).collect();
+            rng.weighted(&w) as u32
         });
         // sometimes a second kind shows through in drifting patches
         let mut h = [0.0f32; 4];
@@ -865,17 +920,21 @@ impl Flux {
         }
     }
 
-    fn piece_cb(p: &Piece, t: f64) -> PieceCb {
+    /// The piece's constants at time `t`; `flow` is the field's own clock (it runs faster
+    /// with the music) and `mid` stirs the flow up.
+    fn piece_cb(p: &Piece, t: f64, flow: f64, mid: f32) -> PieceCb {
         let mut v = [[0.0f32; 4]; 4];
         for (i, w) in p.vort.iter().enumerate() {
             if let Some(w) = w {
                 let tt = t as f32;
-                v[i] = [w.x + (tt * w.wx + w.ph).sin() * w.ax, w.y + (tt * w.wy + w.ph * 1.3).cos() * w.ay, w.s, w.r];
+                v[i] = [w.x + (tt * w.wx + w.ph).sin() * w.ax, w.y + (tt * w.wy + w.ph * 1.3).cos() * w.ay, w.s * (1.0 + mid * 0.8), w.r];
             }
         }
+        let mut f = p.f;
+        f[2] += mid * 0.35;
         PieceCb {
-            f: p.f,
-            g: [p.drift, ((t * p.f[1] as f64 + p.phase as f64) % 4096.0) as f32, p.pull, p.single],
+            f,
+            g: [p.drift, ((flow * p.f[1] as f64 + p.phase as f64) % 4096.0) as f32, p.pull, p.single],
             m: p.m,
             h: [p.h[0], p.h[1], p.h[2], p.cy],
             s: p.shapes,
@@ -886,27 +945,24 @@ impl Flux {
     fn burst(&mut self, x: f32, y: f32, strength: f32, t: f64) {
         self.bursts[self.nb] = [x, y, 0.0, strength];
         self.burst_at[self.nb] = t;
-        self.nb = (self.nb + 1) % 2;
+        self.nb = (self.nb + 1) % 4;
     }
 
-    /// Levels that react the same at any volume, plus a beat flag (as audio.js).
-    fn react(&mut self, raw: [f32; 3], t: f64) -> ([f32; 3], bool) {
-        let a = &mut self.audio;
-        let loud = (raw[0] + raw[1] + raw[2]) / 3.0;
-        let mut out = [0.0; 3];
-        let mut beat = false;
-        if loud > 0.015 {
-            for k in 0..3 {
-                a.peak[k] = (a.peak[k] * 0.996).max(raw[k]).max(0.06);
-                out[k] = (raw[k] / a.peak[k]).min(1.0);
-            }
-            if raw[0] > a.avg_bass * 1.32 && raw[0] > 0.2 && t - a.last_beat > 0.26 {
-                beat = true;
-                a.last_beat = t;
+    /// Somewhere for a hit to land: the middle of a display, a whirlpool, or anywhere.
+    fn hit_spot(&mut self) -> (f32, f32) {
+        self.au.spot += 1;
+        let n = self.disps.len();
+        let k = self.au.spot % (n + 2);
+        if k < n {
+            let d = self.disps[k];
+            return (d.x + self.rng.range(-0.4, 0.4) * d.hw, d.y + self.rng.range(-0.3, 0.3) * d.hh);
+        }
+        if k == n {
+            if let Some(Some(w)) = self.a.as_ref().map(|a| a.vort[self.rng.pick(4)]) {
+                return (w.x, w.y);
             }
         }
-        a.avg_bass = a.avg_bass * 0.94 + raw[0] * 0.06;
-        (out, beat)
+        (self.rng.range(0.1, self.aspect - 0.1), self.rng.range(0.15, 0.85))
     }
 
     /// Advance by `dt` seconds (time `t`) and draw the finished picture into `out`.
@@ -920,22 +976,57 @@ impl Flux {
             return;
         }
         let dt = dt.clamp(0.001, 1.0 / 30.0);
+        let snap = input.audio;
+        let heard = self.au.ears.listen(&snap, &self.music, dt);
+        let (e, hit, beat, drop) = (heard.e, heard.hit, heard.beat, heard.drop);
+        let on = self.au.ears.on;
+        // with music the pieces change on the music: after 32-64 beats, at the start of a
+        // phrase, crossfading over 8 beats; at once (over 2) when the music drops
+        let synced = on > 0.5 && snap.conf > 0.15;
+        let beat_s = 60.0 / snap.bpm.clamp(60.0, 200.0);
+        self.mood = if on > 0.5 { ((snap.energy - 0.45) * 1.6 + (snap.bpm - 115.0) / 60.0).clamp(-0.8, 0.8) } else { -0.3 };
+        let hold = |rng: &mut Rng, h: (f32, f32)| -> f64 {
+            if synced {
+                (beat_s * [32.0, 48.0, 64.0][rng.pick(3)]).clamp(12.0, 50.0) as f64
+            } else {
+                rng.range(h.0, h.1) as f64
+            }
+        };
         if self.a.is_none() {
             self.a = Some(self.make_piece());
-            self.next_piece = t + self.rng.range(self.hold.0, self.hold.1) as f64;
+            self.next_piece = t + hold(&mut self.rng, self.hold);
             self.next_idle = t + 4.0;
         }
-        if self.b.is_none() && (t > self.next_piece || t < self.next_piece - 400.0) {
-            self.b = Some(self.make_piece());
-            self.b_t0 = t;
+        if self.b.is_none() {
+            let due = t > self.next_piece || t < self.next_piece - 400.0;
+            let phrase = beat && snap.beats % 16 == 0;
+            let start = if drop {
+                Some((beat_s * 2.0).clamp(0.8, 2.0))
+            } else if synced && due {
+                // wait for a phrase to start (but not for ever)
+                if phrase || t > self.next_piece + 24.0 {
+                    Some((beat_s * 8.0).clamp(3.0, 9.0))
+                } else {
+                    None
+                }
+            } else if due {
+                Some(self.crossfade)
+            } else {
+                None
+            };
+            if let Some(xf) = start {
+                self.b = Some(self.make_piece());
+                self.b_t0 = t;
+                self.xf = if self.crossfade < 16.0 { self.crossfade.min(xf) } else { xf };
+            }
         }
         let mut mix = 0.0f32;
         if self.b.is_some() {
-            mix = ((t - self.b_t0) as f32 / self.crossfade).clamp(0.0, 1.0);
+            mix = ((t - self.b_t0) as f32 / self.xf).clamp(0.0, 1.0);
             if mix >= 1.0 || t < self.b_t0 {
                 self.a = self.b.take();
                 mix = 0.0;
-                self.next_piece = t + self.rng.range(self.hold.0, self.hold.1) as f64;
+                self.next_piece = t + hold(&mut self.rng, self.hold);
             }
         }
         // smootherstep: no visible start or end to the change
@@ -950,14 +1041,39 @@ impl Flux {
         };
 
         // ---- reactions
-        let (au, beat) = self.react(input.audio, t);
+        // kick: a shockwave from somewhere new, the lines swell, a flash
+        if let Some(k) = hit[0] {
+            let (x, y) = self.hit_spot();
+            self.burst(x, y, (0.7 + k * 1.9).min(3.2), t);
+            self.pulse = self.pulse.max((0.55 + k * 0.5).min(1.4));
+            self.flash = self.flash.max((0.2 + k * 0.35).min(0.9));
+            self.au.kickw = self.au.kickw.max(k.min(1.5));
+        }
+        // snare: a pull inwards, a jump of colour and a breath of white
+        if let Some(k) = hit[1] {
+            let (x, y) = self.hit_spot();
+            self.burst(x, y, -(0.4 + k * 0.8).min(1.4), t);
+            self.hue_target += (0.04 + k * 0.08).min(0.2);
+            self.au.white = self.au.white.max(k.min(1.2));
+        }
+        // hi-hat: glitter on a different handful of particles each time
+        if let Some(k) = hit[2] {
+            self.au.glitter_seed = (self.au.glitter_seed + 1.0) % 977.0;
+            self.au.glitter = self.au.glitter.max((0.35 + k * 0.7).min(1.2));
+        }
+        // the beat clock keeps a gentle pulse between the hits
         if beat {
-            self.pulse = 1.0;
-            self.flash = self.flash.max(0.4 + au[0] * 0.4);
-            self.hue_target += self.rng.range(0.04, 0.12);
-            if self.rng.chance(0.5) {
-                let (x, y, s) = (self.rng.range(0.1, self.aspect - 0.1), self.rng.range(0.15, 0.85), 1.2 + au[0] * 1.4);
-                self.burst(x, y, s, t);
+            self.pulse = self.pulse.max(0.3 * self.music.strength.min(1.5));
+        }
+        // a drop: everything at once
+        if drop {
+            self.flash = 1.0;
+            self.pulse = 1.4;
+            self.hue_target += 0.3;
+            self.au.white = 1.2;
+            for _ in 0..3 {
+                let (x, y) = self.hit_spot();
+                self.burst(x, y, 2.6, t);
             }
         }
         for &(cx, cy) in &input.clicks {
@@ -972,16 +1088,22 @@ impl Flux {
             self.burst(x, y, s, t);
             self.next_idle = t + self.rng.range(6.0, 14.0) as f64;
         }
-        self.pulse *= (-dt * 3.5).exp();
-        self.flash *= (-dt * 2.5).exp();
-        self.hue_target += cur(|p| p.hue_speed) * dt;
+        let punch = self.music.punch;
+        self.pulse *= (-dt * (2.5 + 3.5 * punch)).exp();
+        self.flash *= (-dt * (2.0 + 2.5 * punch)).exp();
+        self.au.kickw *= (-dt * (5.0 + 6.0 * punch)).exp();
+        self.au.glitter *= (-dt * 9.0).exp();
+        self.au.white *= (-dt * 3.0).exp();
+        // the flow runs faster and the colours drift quicker with the mids and the energy
+        self.flow_t += (dt * (1.0 + e[2] * 1.2 + snap.energy * on * 0.6)) as f64;
+        self.hue_target += cur(|p| p.hue_speed) * dt * (1.0 + e[2] * 1.5);
         self.hue += (self.hue_target - self.hue) * (1.0 - (-dt * 2.0).exp());
         if self.hue.abs() > 64.0 {
             let k = self.hue.floor();
             self.hue -= k;
             self.hue_target -= k;
         }
-        for i in 0..2 {
+        for i in 0..4 {
             self.bursts[i][2] = (t - self.burst_at[i]) as f32;
         }
         let cv_age = (t - self.click_at) as f32;
@@ -994,11 +1116,12 @@ impl Flux {
         for (i, d) in self.disps.iter().take(3).enumerate() {
             dc[i] = [d.x, d.y, d.hw, d.hh];
         }
-        let mut fcb = FieldCb { a: Self::piece_cb(&a, t), dc, misc: [self.aspect, 0.0, self.disps.len().min(3) as f32, (t % 4096.0) as f32] };
+        let flow = self.flow_t;
+        let mut fcb = FieldCb { a: Self::piece_cb(&a, t, flow, e[2]), dc, misc: [self.aspect, 0.0, self.disps.len().min(3) as f32, (t % 4096.0) as f32] };
         g.upload(&self.field_cb, &fcb);
         g.pass(&self.field_ps, &field.rtv, field.w, field.h, &[], &[&self.field_cb], &g.blend_none, 1.0);
         if let Some(b) = &b {
-            fcb.a = Self::piece_cb(b, t);
+            fcb.a = Self::piece_cb(b, t, flow, e[2]);
             fcb.misc[1] = 31.7;
             g.upload(&self.field_cb, &fcb);
             g.pass(&self.field_ps, &field_b.rtv, field_b.w, field_b.h, &[], &[&self.field_cb], &g.blend_none, 1.0);
@@ -1006,7 +1129,9 @@ impl Flux {
 
         // ---- particles
         let (src, dst) = (self.cur, 1 - self.cur);
-        let speed = cur(|p| p.speed) * (1.0 + self.pulse * 1.2 + au[0] * 0.5 + au[1] * 0.25);
+        let speed = cur(|p| p.speed) * (1.0 + self.pulse * 0.7 + e[1] * 0.35 + e[2] * 0.2 + snap.energy * on * 0.2);
+        // the sub-bass breathes: out as it swells, back in as it falls
+        let pump = ((self.au.ears.env[0] - self.au.ears.slow[0]) * self.music.gains[0] * self.music.strength * 1.6).clamp(-0.8, 0.8) * on;
         let (ptr_on, px, py) = match input.ptr {
             Some((x, y)) => (1.0, x, y),
             None => (0.0, -9.0, -9.0),
@@ -1017,7 +1142,11 @@ impl Flux {
             b0: self.bursts[0],
             b1: self.bursts[1],
             cv: [self.click_v[0], self.click_v[1], cv_s, self.click_v[3]],
-            c: [ptr_on, if b.is_some() { sm } else { 0.0 }, 0.0, 0.0],
+            c: [ptr_on, if b.is_some() { sm } else { 0.0 }, self.disps.len().min(3) as f32, 0.0],
+            b2: self.bursts[2],
+            b3: self.bursts[3],
+            pump: [pump, 0.0, 0.0, 0.0],
+            dc,
         };
         g.upload(&self.step_cb, &scb);
         g.pass(&self.step_ps, &self.state[dst].rtv, self.pw, self.ph, &[&self.state[src].srv, &field.srv, &field_b.srv], &[&self.step_cb], &g.blend_none, 1.0);
@@ -1030,7 +1159,7 @@ impl Flux {
         let count = (self.pw * self.ph) as f32;
         let density = count / (self.w * self.h) as f32;
         let size = cur(|p| p.size) * (self.h as f32 / 1080.0).max(0.6);
-        let intensity = 0.14 * (1.0 - fade) / (density * size * size) * cur(|p| p.bright) * (1.0 + au[0] * 0.6 + self.pulse * 0.5 + self.flash * 0.9) * k60;
+        let intensity = 0.14 * (1.0 - fade) / (density * size * size) * cur(|p| p.bright) * (1.0 + e[1] * 0.25 + self.pulse * 0.3 + self.flash * 0.5) * k60 / (1.0 + on * 0.25);
         let mut pal_a = [[0.0f32; 4]; 4];
         let mut pal_b = [[0.0f32; 4]; 4];
         let pb = b.as_ref().unwrap_or(&a);
@@ -1041,9 +1170,12 @@ impl Flux {
         let dcb = DrawCb {
             a: [self.pw as f32, self.aspect, size, intensity],
             b: [a.hue_dir, pb.hue_dir, self.hue, if b.is_some() { sm } else { 0.0 }],
-            c: [au[2] * 1.1 + self.flash * 0.5, a.mon, pb.mon, ptr_on],
+            c: [e[3] * 1.1 + self.flash * 0.5, a.mon, pb.mon, ptr_on],
             d: [px, py, self.w as f32, self.h as f32],
             e: [a.white, pb.white, a.spread, pb.spread],
+            f: [e[0], e[1], e[2], e[3]],
+            g: [e[4], self.au.glitter * (0.4 + 0.6 * (self.music.gains[4] * self.music.strength).min(1.5)), self.au.glitter_seed, self.au.kickw * 0.8],
+            h: [self.au.white * 0.8, on * self.music.strength.min(1.0), 0.0, 0.0],
             pal_a,
             pal_b,
         };
@@ -1052,6 +1184,8 @@ impl Flux {
         self.cur = dst;
 
         // ---- bloom, tone map, and a faint glow of the palette behind it all
+        let bloom = self.post.bloom;
+        self.post.bloom = bloom * (1.0 + self.pulse * 0.15 + self.flash * 0.15);
         self.post.bloom(g, trails, 1.0);
         // auto exposure: pieces where everything gathers into a few spots would burn out
         // to white, sparse ones would look dim; ease towards a steady overall brightness
@@ -1072,6 +1206,7 @@ impl Flux {
         let (c0, c2) = (mixc(0), mixc(2));
         self.post.finish(g, trails, 1.0, out, ow, oh, t as f32, [c0[0], c0[1], c0[2], 0.03], [c2[0], c2[1], c2[2], 0.0]);
         self.post.exposure = exposure;
+        self.post.bloom = bloom;
     }
 }
 

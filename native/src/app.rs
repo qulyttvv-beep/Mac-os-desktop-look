@@ -81,6 +81,8 @@ pub struct State {
     pub info: Info,
     pub settings: Value,
     pub wall_kind: Option<u32>,
+    /// the music as the wallpaper hears it (kept fresh while the Music panel shows)
+    pub music: crate::wall::audio::Snap,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -292,6 +294,26 @@ pub struct App {
     idle: Idle,
     static_wall: Option<String>,
     laid_out: bool,
+    t_music: f64,
+}
+
+/// Wallpaper > Music: band gains, strength and punch (anything missing or odd is the default).
+pub fn music_of(v: &Value) -> wall::Music {
+    let mut m = wall::Music::default();
+    if let Some(g) = v["gains"].as_array() {
+        for (i, x) in g.iter().take(5).enumerate() {
+            if let Some(x) = x.as_f64() {
+                m.gains[i] = (x as f32).clamp(0.0, 2.0);
+            }
+        }
+    }
+    if let Some(x) = v["strength"].as_f64() {
+        m.strength = (x as f32).clamp(0.0, 2.0);
+    }
+    if let Some(x) = v["punch"].as_f64() {
+        m.punch = (x as f32).clamp(0.0, 1.0);
+    }
+    m
 }
 
 fn fps_of(v: &Value) -> u32 {
@@ -336,6 +358,7 @@ impl App {
             info: Info::default(),
             settings: settings.data.clone(),
             wall_kind: None,
+            music: Default::default(),
         };
         let mut s2 = settings;
         if s2.get("dock.pinned").is_null() {
@@ -401,6 +424,7 @@ impl App {
             idle: Idle::default(),
             static_wall: None,
             laid_out: false,
+            t_music: 0.0,
         };
         app.apply_settings(true);
         app.layout();
@@ -458,8 +482,8 @@ impl App {
         HOOK_ON.store(s.get("startMenu.winKey").as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
         let on = s.get("wallpaper.on").as_bool().unwrap_or(true);
         let scene = s.str("wallpaper.scene");
-        let scene = if wall::scenes::is_scene(&scene) { scene } else { "flux".to_string() };
-        let cfg = wall::Config { scene, quality: s.str("wallpaper.quality"), fps: fps_of(s.get("wallpaper.fps")), audio: s.get("wallpaper.audio").as_bool().unwrap_or(true), mouse: s.bool("wallpaper.mouse"), kind: self.st.wall_kind };
+        let scene = if wall::known_scene(&scene) { scene } else { "flux".to_string() };
+        let cfg = wall::Config { scene, quality: s.str("wallpaper.quality"), fps: fps_of(s.get("wallpaper.fps")), audio: s.get("wallpaper.audio").as_bool().unwrap_or(true), mouse: s.bool("wallpaper.mouse"), kind: self.st.wall_kind, music: music_of(s.get("wallpaper.music")) };
         let hide = s.get("hideTaskbar").as_bool().unwrap_or(true);
         let login = s.bool("openAtLogin");
         self.update_dock_model();
@@ -678,6 +702,8 @@ impl App {
         let near = self.mons.iter().take(self.docks.len()).any(|m| cy > m.rc.bottom - 260 && cx >= m.rc.left && cx < m.rc.right);
         if near || self.docks.iter().any(|d| d.menu_open) {
             16
+        } else if self.popup.is_open() && matches!(self.popup.kind, Some(Kind::Music)) {
+            33 // the Music panel's live spectrum
         } else {
             100
         }
@@ -1077,7 +1103,7 @@ impl App {
     fn act(&mut self, a: Act) {
         match a {
             Act::Open(what) => {
-                let keep_popup = matches!(what.as_str(), "about" | "settings" | "wallpaper" | "eqsetup");
+                let keep_popup = matches!(what.as_str(), "about" | "settings" | "wallpaper" | "eqsetup" | "music");
                 if !keep_popup {
                     self.close_popup();
                 }
@@ -1102,7 +1128,7 @@ impl App {
                             self.pad.show(&self.gpu, &m);
                         }
                     }
-                    "about" | "settings" | "wallpaper" | "eqsetup" => {
+                    "about" | "settings" | "wallpaper" | "eqsetup" | "music" => {
                         self.close_popup();
                         let (x, y) = self.centre_anchor();
                         let k = match what.as_str() {
@@ -1113,6 +1139,7 @@ impl App {
                                 self.t_eqlink = 0.0;
                                 Kind::EqSetup
                             }
+                            "music" => Kind::Music,
                             _ => Kind::Wallpaper,
                         };
                         self.open_kind(k, x, y, false);
@@ -1519,6 +1546,15 @@ impl App {
         for d in &mut self.docks {
             d.pointer(cx, cy, &mut acts);
             d.tick();
+        }
+        if self.popup.is_open() && matches!(self.popup.kind, Some(Kind::Music)) {
+            if let Some(w) = &self.wall {
+                self.st.music = w.shared.levels.get();
+            }
+            if t - self.t_music >= 1.0 / 30.0 {
+                self.t_music = t;
+                self.popup.win.dirty = true;
+            }
         }
         self.popup.tick(&self.st);
         // fades and page slides draw a new frame every time round

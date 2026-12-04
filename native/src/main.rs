@@ -68,7 +68,20 @@ fn main() {
         let out = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
         let kind = args.get(i + 2).and_then(|k| k.parse::<u32>().ok());
         let secs = args.get(i + 3).and_then(|k| k.parse::<f32>().ok()).unwrap_or(40.0);
-        wall::preview(std::path::Path::new(&out), kind, secs);
+        let music = args.get(i + 4).map(|s| s == "music").unwrap_or(false);
+        wall::preview(std::path::Path::new(&out), kind, secs, music);
+        return;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--dance-preview") {
+        let out = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
+        let secs = args.get(i + 2).and_then(|k| k.parse::<f32>().ok()).unwrap_or(40.0);
+        wall::dance_preview(std::path::Path::new(&out), secs);
+        return;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--dance-model") {
+        let out = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
+        let world = args.get(i + 2).cloned();
+        wall::dance_model(std::path::Path::new(&out), world.as_deref());
         return;
     }
     if args.iter().any(|a| a == "--wall-loop-test") {

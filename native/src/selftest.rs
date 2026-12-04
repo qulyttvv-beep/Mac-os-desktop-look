@@ -80,6 +80,7 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
         info: Info::default(),
         settings: data.clone(),
         wall_kind: None,
+        music: Default::default(),
     };
     st.info.vol = audio::volume(false);
     st.info.mic = audio::volume(true);
@@ -89,6 +90,16 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
     crate::log!("ui selftest: batteries {:?}", st.info.batteries);
     st.info.media = Some(info::Media { title: "Midnight City".into(), artist: "M83".into(), playing: true, app: String::new() });
     st.info.about = Some(info::about());
+    // a made-up spectrum for the Music panel
+    st.music.playing = true;
+    st.music.bpm = 124.0;
+    st.music.conf = 0.8;
+    st.music.phase = 0.1;
+    for (i, b) in st.music.bars.iter_mut().enumerate() {
+        let t = i as f32 / 23.0;
+        *b = (0.85 - t * 0.55 + 0.15 * (t * 19.0).sin()).clamp(0.05, 1.0);
+    }
+    st.music.band = [0.8, 0.65, 0.5, 0.4, 0.3];
     st.info.weather = Some(info::Weather { place: "Osijek".into(), temp: 4.0, feels: 1.0, code: 2, is_day: true, hi: 7.0, lo: -1.0, hourly: vec![], error: None });
     let mut cpu = info::Cpu::new();
     cpu.sample();
@@ -151,9 +162,10 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
         ("wallpaper", Kind::Wallpaper, cx, false),
         ("confirm", Kind::Confirm("restart".into()), cx, false),
         ("eqsetup", Kind::EqSetup, cx, false),
+        ("music", Kind::Music, cx, false),
     ];
     for (name, kind, x, r) in cases {
-        let y = if matches!(kind, Kind::About | Kind::Settings | Kind::Wallpaper | Kind::Confirm(_) | Kind::EqSetup) { by + 60 } else { by };
+        let y = if matches!(kind, Kind::About | Kind::Settings | Kind::Wallpaper | Kind::Confirm(_) | Kind::EqSetup | Kind::Music) { by + 60 } else { by };
         pop.open(&gpu, &st, kind, x, y, r, false);
         // hover the third row of menus
         if name.starts_with("menu") {
@@ -345,6 +357,7 @@ pub fn leak_test() {
         info: Info::default(),
         settings: data.clone(),
         wall_kind: None,
+        music: Default::default(),
     };
     let mut icons = Icons::new(msg);
     let mut imgs = IconImages::new();

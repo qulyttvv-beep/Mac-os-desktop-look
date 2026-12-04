@@ -5,6 +5,9 @@
 // away), pauses only while the session is locked; drops to 30 fps beside a fullscreen game;
 // sends a small copy of each picture to the UI ~20x a second for the Liquid Glass.
 pub mod audio;
+pub mod dance;
+pub mod human;
+pub mod moves;
 pub mod flux;
 pub mod gpu;
 pub mod scenes;
@@ -35,6 +38,35 @@ pub struct Config {
     pub audio: bool,
     pub mouse: bool,
     pub kind: Option<u32>, // a fixed Flux pattern, or None for random
+    pub music: Music,
+}
+
+/// How the wallpaper reacts to music (Wallpaper > Music): how much each band drives it,
+/// how strongly overall, and how sharply (attack and release).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Music {
+    pub gains: [f32; 5], // sub, bass, mid, high, air: 0..2, 1 = as designed
+    pub strength: f32,   // 0..2
+    pub punch: f32,      // 0 smooth .. 1 punchy
+}
+
+impl Default for Music {
+    fn default() -> Self {
+        Music { gains: [1.0; 5], strength: 1.0, punch: 0.6 }
+    }
+}
+
+impl Music {
+    /// The old bass / mid / treble levels for the 3D worlds, through the same controls.
+    pub fn raw(&self, s: &audio::Snap) -> [f32; 3] {
+        let g = self.gains;
+        [s.raw[0] * (g[0] + g[1]) * 0.5 * self.strength, s.raw[1] * g[2] * self.strength, s.raw[2] * (g[3] + g[4]) * 0.5 * self.strength]
+    }
+}
+
+/// A wallpaper id the wallpaper knows (Flux, a 3D world, the dancers).
+pub fn known_scene(id: &str) -> bool {
+    id == "flux" || id == "dancers" || scenes::is_scene(id)
 }
 
 pub enum Cmd {
@@ -73,6 +105,7 @@ pub struct Shared {
     pub diag_bits: std::sync::atomic::AtomicU32, // diagnostics: 1 no audio, 2 no Flux frame, 4 no Present
     pub mode: std::sync::atomic::AtomicU32, // 0 flip, 1 copy model (see Target)
     pub frames: std::sync::atomic::AtomicU64, // frames presented so far
+    pub levels: Arc<audio::Levels>,           // the music, as the wallpaper hears it
 }
 
 pub struct Wallpaper {
@@ -85,7 +118,7 @@ pub const WM_BACKDROP: u32 = WM_APP + 1;
 
 impl Wallpaper {
     pub fn start(cfg: Config, notify: HWND) -> Wallpaper {
-        let shared = Arc::new(Shared { backdrop: Mutex::new(None), notify: AtomicIsize::new(notify.0 as isize), running: AtomicBool::new(true), want_backdrop: AtomicBool::new(true), diag_fps: std::sync::atomic::AtomicU32::new(0), diag_pause: AtomicBool::new(false), diag_bits: std::sync::atomic::AtomicU32::new(0), mode: std::sync::atomic::AtomicU32::new(0), frames: std::sync::atomic::AtomicU64::new(0) });
+        let shared = Arc::new(Shared { backdrop: Mutex::new(None), notify: AtomicIsize::new(notify.0 as isize), running: AtomicBool::new(true), want_backdrop: AtomicBool::new(true), diag_fps: std::sync::atomic::AtomicU32::new(0), diag_pause: AtomicBool::new(false), diag_bits: std::sync::atomic::AtomicU32::new(0), mode: std::sync::atomic::AtomicU32::new(0), frames: std::sync::atomic::AtomicU64::new(0), levels: audio::spawn() });
         let (tx, rx) = channel();
         let s2 = shared.clone();
         let thread = std::thread::Builder::new()
@@ -449,7 +482,8 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
     // Flux, or one of the 3D worlds: only the one on screen is kept (with its textures)
     let mut fl: Option<flux::Flux> = None;
     let mut scene: Option<scenes::Scene> = None;
-    let levels = audio::spawn();
+    let mut dn: Option<dance::Dance> = None;
+    let levels = shared.levels.clone();
     unsafe {
         let hinst = GetModuleHandleW(None)?;
         let cls = WStr::new("MacDesktopWallpaper");
@@ -488,12 +522,28 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
             } else {
                 scene = None;
             }
-            if scene.is_some() {
+            if cfg.scene == "dancers" {
+                if dn.is_none() {
+                    match dance::Dance::new(&g) {
+                        Ok(d) => dn = Some(d),
+                        Err(e) => log_line(&format!("[wall] dancers: {e}")),
+                    }
+                }
+            } else {
+                dn = None;
+            }
+            if scene.is_some() || dn.is_some() {
                 fl = None;
             } else if fl.is_none() {
                 let mut f = flux::Flux::new(&g)?;
                 f.kind_override = cfg.kind;
                 fl = Some(f);
+            }
+            if let Some(f) = fl.as_mut() {
+                f.music = cfg.music;
+            }
+            if let Some(d) = dn.as_mut() {
+                d.music = cfg.music;
             }
             let scale = match &scene {
                 Some(s) => scene_scale(&cfg.quality) * s.res_factor(),
@@ -507,10 +557,13 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
             if let Some(f) = fl.as_mut() {
                 f.resize(&g, rw, rh, frame_disps(v, &mons), false);
             }
+            if let Some(d) = dn.as_mut() {
+                d.resize(&g, rw, rh, frame_disps(v, &mons));
+            }
             if !hidden {
                 let _ = ShowWindow(hwnd, SW_SHOWNA);
             }
-            log_line(&format!("[wall] {}x{} span, rendering {} at {rw}x{rh}, parent {:?}", v.2, v.3, scene.as_ref().map(|s| s.id).unwrap_or("flux"), parent.0));
+            log_line(&format!("[wall] {}x{} span, rendering {} at {rw}x{rh}, parent {:?}", v.2, v.3, scene.as_ref().map(|s| s.id).unwrap_or(if dn.is_some() { "dancers" } else { "flux" }), parent.0));
 
             let mut freq = 0i64;
             let _ = windows::Win32::System::Performance::QueryPerformanceFrequency(&mut freq);
@@ -567,6 +620,10 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                                     f.kind_override = c.kind;
                                     f.change_soon();
                                 }
+                                f.music = c.music;
+                            }
+                            if let Some(d) = dn.as_mut() {
+                                d.music = c.music;
                             }
                             cfg = c;
                             need_frame = true;
@@ -620,7 +677,7 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                     df
                 } else if fullscreen {
                     30
-                } else if scene.is_some() && (cfg.fps == 0 || cfg.fps > 60) {
+                } else if (scene.is_some() || dn.is_some()) && (cfg.fps == 0 || cfg.fps > 60) {
                     60
                 } else {
                     cfg.fps
@@ -641,7 +698,7 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                 sim_t += dt as f64;
 
                 // pointer and clicks on the desktop
-                let mut input = flux::Input { audio: *levels.raw.lock().unwrap(), ..Default::default() };
+                let mut input = flux::Input { audio: levels.get(), ..Default::default() };
                 if cfg.mouse {
                     let mut p = POINT::default();
                     let _ = GetCursorPos(&mut p);
@@ -666,7 +723,9 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                 }
                 if bits & 2 == 0 {
                     if let Some(sc) = scene.as_mut() {
-                        sc.frame(&g, sim_t, dt, input.audio, &fin.rtv, fin.w, fin.h);
+                        sc.frame(&g, sim_t, dt, cfg.music.raw(&input.audio), &fin.rtv, fin.w, fin.h);
+                    } else if let Some(d) = dn.as_mut() {
+                        d.frame(&g, sim_t, dt, &input.audio, &fin.rtv, fin.w, fin.h);
                     } else if let Some(f) = fl.as_mut() {
                         f.frame(&g, sim_t, dt, &input, &fin.rtv, fin.w, fin.h);
                     }
@@ -746,7 +805,7 @@ pub fn leak_probe(measure: &mut dyn FnMut(&str, usize, &mut dyn FnMut(usize))) {
     fl.resize(&g, w, h, frame_disps(v, &mons), false);
     let Ok(fin) = g.tex(w, h, DXGI_FORMAT_B8G8R8A8_UNORM) else { return };
     let Ok(mut feed) = Feed::new(&g, w, h) else { return };
-    let shared = Shared { backdrop: Mutex::new(None), notify: AtomicIsize::new(0), running: AtomicBool::new(true), want_backdrop: AtomicBool::new(true), diag_fps: std::sync::atomic::AtomicU32::new(0), diag_pause: AtomicBool::new(false), diag_bits: std::sync::atomic::AtomicU32::new(0), mode: std::sync::atomic::AtomicU32::new(0), frames: std::sync::atomic::AtomicU64::new(0) };
+    let shared = Shared { backdrop: Mutex::new(None), notify: AtomicIsize::new(0), running: AtomicBool::new(true), want_backdrop: AtomicBool::new(true), diag_fps: std::sync::atomic::AtomicU32::new(0), diag_pause: AtomicBool::new(false), diag_bits: std::sync::atomic::AtomicU32::new(0), mode: std::sync::atomic::AtomicU32::new(0), frames: std::sync::atomic::AtomicU64::new(0), levels: audio::Levels::idle() };
     measure("occlusion", 1000, &mut |_| {
         let _ = occlusion(&mons);
     });
@@ -793,7 +852,7 @@ pub fn leak_probe(measure: &mut dyn FnMut(&str, usize, &mut dyn FnMut(usize))) {
 // ------------------------------------------------------------------ offscreen preview
 /// Renders the scene offscreen and saves PNGs (to check the look without touching the
 /// desktop): a 2-display span, frames over time and through a change of piece.
-pub fn preview(out: &std::path::Path, kind: Option<u32>, secs: f32) {
+pub fn preview(out: &std::path::Path, kind: Option<u32>, secs: f32, music: bool) {
     let g = match gpu::G::new() {
         Ok(g) => g,
         Err(e) => {
@@ -823,10 +882,11 @@ pub fn preview(out: &std::path::Path, kind: Option<u32>, secs: f32) {
     let t0 = std::time::Instant::now();
     for i in 0..total {
         let t = i as f64 * dt as f64;
-        fl.frame(&g, t, dt, &flux::Input::default(), &fin.rtv, w, h);
+        let input = flux::Input { audio: if music { audio::fake(t) } else { audio::Snap::default() }, ..Default::default() };
+        fl.frame(&g, t, dt, &input, &fin.rtv, w, h);
         if si < shots.len() && i as f32 >= shots[si] * total as f32 {
             let px = read_tex(&g, &fin);
-            let p = out.join(format!("flux-{}-{si}.png", kind.map(|k| k.to_string()).unwrap_or_else(|| "r".into())));
+            let p = out.join(format!("flux-{}{}-{si}.png", kind.map(|k| k.to_string()).unwrap_or_else(|| "r".into()), if music { "m" } else { "" }));
             let _ = crate::gfx::save_png(&wic, &p, w, h, &px, false);
             si += 1;
         }
@@ -834,15 +894,134 @@ pub fn preview(out: &std::path::Path, kind: Option<u32>, secs: f32) {
     log_line(&format!("[wall] preview {total} frames in {:.2}s", t0.elapsed().as_secs_f32()));
 }
 
+/// `--dance-preview <dir> [secs]`: Neon Dancers offscreen over a made-up track (two
+/// displays side by side): stills at a few moments, and the time a frame takes.
+pub fn dance_preview(out: &std::path::Path, secs: f32) {
+    let g = match gpu::G::new() {
+        Ok(g) => g,
+        Err(e) => return log_line(&format!("[wall] dance preview gpu: {e}")),
+    };
+    let mut d = match dance::Dance::new(&g) {
+        Ok(d) => d,
+        Err(e) => return log_line(&format!("[wall] dance preview: {e}")),
+    };
+    let (w, h) = (1920u32, 540u32);
+    d.resize(&g, w, h, vec![flux::Disp { x: 0.8889, y: 0.5, hw: 0.8889, hh: 0.5 }, flux::Disp { x: 2.6667, y: 0.5, hw: 0.8889, hh: 0.5 }]);
+    let fin = g.tex(w, h, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
+    let wic: windows::Win32::Graphics::Imaging::IWICImagingFactory = unsafe { windows::Win32::System::Com::CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER).unwrap() };
+    let dt = 1.0 / 60.0;
+    let total = (secs / dt) as u32;
+    let n = 10;
+    let mut si = 0;
+    let t0 = std::time::Instant::now();
+    for i in 0..total {
+        let t = i as f64 * dt as f64;
+        d.frame(&g, t, dt, &audio::fake(t), &fin.rtv, w, h);
+        if si < n && i >= (si + 1) * total / (n + 1) {
+            let px = read_tex(&g, &fin);
+            let _ = crate::gfx::save_png(&wic, &out.join(format!("dance-{si}.png")), w, h, &px, false);
+            si += 1;
+        }
+    }
+    log_line(&format!("[wall] dance preview {total} frames in {:.2}s", t0.elapsed().as_secs_f32()));
+    let (lw, lh) = (2560u32, 720u32);
+    let big = g.tex(lw, lh, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
+    d.resize(&g, lw, lh, vec![]);
+    d.frame(&g, 0.0, dt, &audio::fake(0.0), &big.rtv, lw, lh);
+    let _ = read_tex(&g, &big);
+    let t1 = std::time::Instant::now();
+    for i in 0..60 {
+        let t = 30.0 + i as f64 / 60.0;
+        d.frame(&g, t, dt, &audio::fake(t), &big.rtv, lw, lh);
+    }
+    let _ = read_tex(&g, &big);
+    log_line(&format!("[wall] dancers: {:.2} ms a frame at {lw}x{lh} (CPU+GPU)", t1.elapsed().as_secs_f64() * 1000.0 / 60.0));
+}
+
+/// `--dance-model <dir> [world]`: the Neon Dancers' body on contact sheets (nine views of
+/// 640x360 on a 1920x1080 sheet): standing from all sides and close up, then nine moves,
+/// twice. With a world name (city, shelves, corridor, room, shaft, forest), nine views of
+/// that world instead.
+pub fn dance_model(out: &std::path::Path, world: Option<&str>) {
+    use human::v3;
+    let g = match gpu::G::new() {
+        Ok(g) => g,
+        Err(e) => return log_line(&format!("[wall] dance model gpu: {e}")),
+    };
+    let t0 = std::time::Instant::now();
+    let _ = human::body();
+    log_line(&format!("[wall] body built in {:.3}s", t0.elapsed().as_secs_f32()));
+    let mut d = match dance::Dance::new(&g) {
+        Ok(d) => d,
+        Err(e) => return log_line(&format!("[wall] dance model: {e}")),
+    };
+    let (w, h) = (1920u32, 1080u32);
+    let tw = 16.0 / 9.0 / 6.0;
+    let disps: Vec<flux::Disp> = (0..9).map(|i| flux::Disp { x: (2 * (i % 3) + 1) as f32 * tw, y: (2 * (i / 3) + 1) as f32 / 6.0, hw: tw, hh: 1.0 / 6.0 }).collect();
+    d.resize(&g, w, h, disps);
+    let fin = g.tex(w, h, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
+    let wic: windows::Win32::Graphics::Imaging::IWICImagingFactory = unsafe { windows::Win32::System::Com::CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER).unwrap() };
+    let shoot = |d: &mut dance::Dance, name: &str| {
+        for _ in 0..3 {
+            d.frame(&g, 1.0, 1.0 / 60.0, &audio::Snap::default(), &fin.rtv, w, h);
+        }
+        let px = read_tex(&g, &fin);
+        let _ = crate::gfx::save_png(&wic, &out.join(name), w, h, &px, false);
+    };
+    let o = v3(0.0, 0.0, 0.0);
+    if let Some(wn) = world {
+        let kind = match wn {
+            "shelves" => dance::Kind::Shelves,
+            "corridor" => dance::Kind::Corridor,
+            "room" => dance::Kind::Room,
+            "shaft" => dance::Kind::Shaft,
+            "forest" => dance::Kind::Forest,
+            _ => dance::Kind::City,
+        };
+        d.show_world(kind, 7);
+        for i in 0..4 {
+            d.frame(&g, i as f64 * 0.5, 1.0 / 60.0, &audio::Snap::default(), &fin.rtv, w, h);
+        }
+        let px = read_tex(&g, &fin);
+        let _ = crate::gfx::save_png(&wic, &out.join(format!("world-{wn}.png")), w, h, &px, false);
+        return;
+    }
+    let c = v3(0.0, 0.95, 0.0);
+    d.fix(dance::Fixed {
+        world: None,
+        seed: 1,
+        dancers: vec![(o, 0.0, moves::IDLE, 0.0)],
+        cams: vec![
+            (v3(0.0, 1.0, 3.6), c, 0.62),
+            (v3(2.4, 1.25, 2.6), c, 0.62),
+            (v3(3.6, 1.0, 0.0), c, 0.62),
+            (v3(0.0, 1.2, -3.6), c, 0.62),
+            (v3(0.0, 1.7, 0.62), v3(0.0, 1.69, 0.0), 0.62),
+            (v3(0.36, 1.73, 0.5), v3(0.0, 1.69, 0.02), 0.62),
+            (v3(0.3, 1.3, 1.3), v3(0.0, 1.24, 0.0), 0.72),
+            (v3(0.75, 0.95, 0.55), v3(0.27, 0.9, 0.05), 0.5),
+            (v3(0.4, 0.55, 2.2), v3(0.0, 1.2, 0.0), 1.0),
+        ],
+    });
+    shoot(&mut d, "model-a.png");
+    let mv = [moves::GROOVE, moves::ARMSUP, moves::SQUAT, moves::KICK, moves::JUMP, moves::WAVE, moves::POP, moves::CART, moves::HAND];
+    for (k, beat) in [(0, 0.5f64), (1, 1.3), (2, 2.6)] {
+        let dancers: Vec<(human::V3, f32, usize, f64)> = mv.iter().enumerate().map(|(i, m)| (v3((i as f32 - 4.0) * 4.0, 0.0, 0.0), 0.0, *m, beat)).collect();
+        let cams: Vec<(human::V3, human::V3, f32)> = (0..9).map(|i| (v3((i as f32 - 4.0) * 4.0, 1.1, 4.4), v3((i as f32 - 4.0) * 4.0, 1.0, 0.0), 0.62)).collect();
+        d.fix(dance::Fixed { world: None, seed: 1, dancers, cams });
+        shoot(&mut d, &format!("model-moves{k}.png"));
+    }
+}
+
 /// `--wall-loop-test`: the real wallpaper loop in a window that is never shown (nothing on
 /// the desktop changes), switching from Flux through each 3D world and back; logs the
 /// frame rate each one ran at.
 pub fn loop_test() {
     HIDDEN.store(true, Ordering::Relaxed);
-    let mut cfg = Config { scene: "flux".into(), quality: "high".into(), fps: 0, audio: false, mouse: false, kind: None };
+    let mut cfg = Config { scene: "flux".into(), quality: "high".into(), fps: 0, audio: false, mouse: false, kind: None, music: Music::default() };
     let mut w = Wallpaper::start(cfg.clone(), HWND::default());
     w.shared.want_backdrop.store(false, Ordering::Relaxed);
-    for id in ["flux", "space", "islands", "city", "cave", "ocean", "flux"] {
+    for id in ["flux", "space", "islands", "city", "cave", "ocean", "dancers", "flux"] {
         cfg.scene = id.into();
         w.send(Cmd::Config(cfg.clone()));
         std::thread::sleep(std::time::Duration::from_millis(1500));
