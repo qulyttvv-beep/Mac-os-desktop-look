@@ -84,6 +84,19 @@ fn main() {
         wall::dance_model(std::path::Path::new(&out), world.as_deref());
         return;
     }
+    // `--window-op <hwnd> focus|restore|minimize|close`: what the Dock does to a window, for
+    // tests (from a process with fewer rights than the window's)
+    if let Some(i) = args.iter().position(|a| a == "--window-op") {
+        if let (Some(h), Some(op)) = (args.get(i + 1).and_then(|h| h.parse::<isize>().ok()), args.get(i + 2)) {
+            let h = windows::Win32::Foundation::HWND(h as *mut _);
+            if op == "focus" {
+                sys::win::focus(h);
+            } else {
+                sys::win::window_op(h, op);
+            }
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--wall-loop-test") {
         wall::loop_test();
         return;

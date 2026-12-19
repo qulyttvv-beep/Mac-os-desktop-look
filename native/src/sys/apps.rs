@@ -486,7 +486,8 @@ impl Apps {
                 self.last_fg = None;
                 return (false, None);
             }
-            for &h in wins.iter().rev() {
+            // (focus restores the first one itself)
+            for &h in wins.iter().skip(1).rev() {
                 if win::minimized(h) {
                     win::window_op(h, "restore");
                 }

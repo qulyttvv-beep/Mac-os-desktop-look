@@ -240,6 +240,74 @@ fn is_video_app(app: &str) -> bool {
     ["chrome", "msedge", "firefox", "opera", "brave", "vivaldi", "vlc", "mpv", "potplayer", "mpc-", "netflix", "disney", "primevideo", "zunevideo", "kodi", "plex", "stremio"].iter().any(|k| a.contains(k))
 }
 
+/// Whether the middle of window `w` is on display `m`.
+fn on_display(w: &RECT, m: &RECT) -> bool {
+    let (x, y) = ((w.left + w.right) / 2, (w.top + w.bottom) / 2);
+    x >= m.left && x < m.right && y >= m.top && y < m.bottom
+}
+
+/// The displays an app runs full screen on, per display: `fs` it does and has the focus;
+/// `away` the focus is elsewhere; `front` the full-screen window in front there (0 = none);
+/// `held` the one that had the focus last, kept up to date here. Without this the menu bar
+/// came back over a game as soon as you clicked something on the other display.
+fn hold_fullscreen(fs: &[bool], away: &[bool], front: &[isize], fg: isize, held: &mut [isize]) -> Vec<bool> {
+    (0..fs.len())
+        .map(|i| {
+            if fs[i] {
+                held[i] = fg;
+            } else if held[i] != front[i] {
+                held[i] = 0; // minimized, closed, or something covers it
+            }
+            fs[i] || (away[i] && held[i] != 0)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_game_keeps_its_display() {
+        let mut held = [0, 0];
+        let mut step = |fs: [bool; 2], away: [bool; 2], front: [isize; 2], fg: isize| hold_fullscreen(&fs, &away, &front, fg, &mut held);
+        // a full-screen window that never had the focus does not hide the menu bar
+        assert_eq!(step([false, false], [true, false], [7, 0], 9), [false, false]);
+        // the game (7) in front with the focus, then a click on the other display
+        assert_eq!(step([true, false], [false, true], [0, 0], 7), [true, false]);
+        assert_eq!(step([false, false], [true, false], [7, 0], 9), [true, false]);
+        // the focus nowhere or on the desktop for a moment
+        assert_eq!(step([false, false], [true, true], [7, 0], 0), [true, false]);
+        // one of our panels over the game: the menu bar is there, and goes again after
+        assert_eq!(step([false, false], [false, true], [7, 0], 5), [false, false]);
+        assert_eq!(step([false, false], [true, false], [7, 0], 9), [true, false]);
+        // the game minimized or closed: the menu bar is back, and stays
+        assert_eq!(step([false, false], [true, false], [0, 0], 9), [false, false]);
+        assert_eq!(step([false, false], [true, false], [7, 0], 9), [false, false]);
+    }
+
+    #[test]
+    fn displays() {
+        let m = [RECT { left: 0, top: 0, right: 2560, bottom: 1440 }, RECT { left: 2560, top: 0, right: 5120, bottom: 1440 }];
+        // a maximized window hangs 8 px over the edge of the next display
+        let w = RECT { left: 2552, top: -8, right: 5128, bottom: 1448 };
+        assert!(!on_display(&w, &m[0]) && on_display(&w, &m[1]));
+    }
+
+    /// `cargo test --release live_fullscreen -- --ignored --nocapture`: only looks.
+    #[test]
+    #[ignore]
+    fn live_fullscreen() {
+        unsafe {
+            let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        let rcs: Vec<RECT> = ui::monitors().iter().map(|m| m.rc).collect();
+        for (rc, h) in rcs.iter().zip(wall::fullscreen_windows(&rcs)) {
+            println!("display at {},{}: full-screen window {h:X} {}", rc.left, rc.top, win::class_name(HWND(h as *mut _)));
+        }
+    }
+}
+
 // ------------------------------------------------------------------ the app
 pub struct App {
     pub gpu: Gpu,
@@ -288,6 +356,7 @@ pub struct App {
     pending_keys: Option<(f64, String)>,
     cpu: info::Cpu,
     fullscreen_mon: Vec<bool>,
+    fullscreen_win: Vec<isize>, // the app that went full screen on each display (0 = none)
     tray_added: bool,
     taskbar_hidden: bool,
     icons_hidden: bool,
@@ -418,6 +487,7 @@ impl App {
             pending_keys: None,
             cpu: info::Cpu::new(),
             fullscreen_mon: vec![],
+            fullscreen_win: vec![],
             tray_added: false,
             taskbar_hidden: false,
             icons_hidden: false,
@@ -604,6 +674,7 @@ impl App {
         }
         let reserve = self.settings.get("menubar.reserve").as_bool().unwrap_or(true);
         self.fullscreen_mon = vec![false; self.mons.len()];
+        self.fullscreen_win.resize(self.mons.len(), 0);
         for (i, b) in self.bars.iter_mut().enumerate() {
             let m = self.mons[i];
             b.mon = i;
@@ -1398,9 +1469,6 @@ impl App {
                 self.close_popup();
                 if let Some(h) = spec.strip_prefix("hwnd:").and_then(|s| s.parse::<isize>().ok()) {
                     let h = HWND(h as *mut _);
-                    if win::minimized(h) {
-                        win::window_op(h, "restore");
-                    }
                     win::focus(h);
                 }
             }
@@ -1865,6 +1933,14 @@ impl App {
         let fg = unsafe { GetForegroundWindow() };
         let mut fs = vec![false; self.mons.len()];
         let mut fg_topmost = false;
+        // where the focus is; None on the desktop itself (it spans every display) or nowhere
+        let mut fg_rc = None;
+        if !fg.is_invalid() && !matches!(win::class_name(fg).as_str(), "Progman" | "WorkerW") {
+            let mut r = RECT::default();
+            if unsafe { GetWindowRect(fg, &mut r) }.is_ok() {
+                fg_rc = Some(r);
+            }
+        }
         if !fg.is_invalid() && !self.ours(fg) {
             let cls = win::class_name(fg);
             if !matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
@@ -1883,11 +1959,21 @@ impl App {
                 }
             }
         }
-        if fs != self.fullscreen_mon {
-            self.fullscreen_mon = fs.clone();
+        // a game keeps its display to itself while you use a window on another one
+        let away: Vec<bool> = self.mons.iter().map(|m| fg_rc.map(|r| !on_display(&r, &m.rc)).unwrap_or(true)).collect();
+        let held = (0..fs.len()).any(|i| !fs[i] && self.fullscreen_win[i] != 0);
+        let front = if held {
+            let rcs: Vec<RECT> = self.mons.iter().map(|m| m.rc).collect();
+            wall::fullscreen_windows(&rcs)
+        } else {
+            vec![0; fs.len()]
+        };
+        let full = hold_fullscreen(&fs, &away, &front, fg.0 as isize, &mut self.fullscreen_win);
+        if full != self.fullscreen_mon {
             for (i, b) in self.bars.iter_mut().enumerate() {
-                b.win.show(!fs.get(i).copied().unwrap_or(false));
+                b.win.show(!full.get(i).copied().unwrap_or(false));
             }
+            self.fullscreen_mon = full;
         }
         for (i, d) in self.docks.iter_mut().enumerate() {
             d.set_game(fs.get(i).copied().unwrap_or(false));

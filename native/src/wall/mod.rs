@@ -222,6 +222,7 @@ struct Occl {
     rects: Vec<RECT>,
     fs_mons: Vec<RECT>,
     fs: Vec<Option<bool>>,
+    fs_win: Vec<isize>, // the full-screen window found there
 }
 
 unsafe extern "system" fn enum_occl(h: HWND, lp: LPARAM) -> BOOL {
@@ -264,17 +265,32 @@ unsafe extern "system" fn enum_occl(h: HWND, lp: LPARAM) -> BOOL {
         }
         let covers = r.left <= d.left && r.top <= d.top && r.right >= d.right && r.bottom >= d.bottom;
         let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
-        o.fs[i] = Some(covers && style & WS_CAPTION.0 != WS_CAPTION.0 && !IsZoomed(h).as_bool());
+        let full = covers && style & WS_CAPTION.0 != WS_CAPTION.0 && !IsZoomed(h).as_bool();
+        o.fs[i] = Some(full);
+        if full {
+            o.fs_win[i] = h.0 as isize;
+        }
     }
     TRUE
 }
 
-/// (every display covered by windows, a fullscreen app on some display)
-fn occlusion(mons: &[RECT]) -> (bool, bool) {
-    let mut o = Occl { own: unsafe { GetCurrentProcessId() }, rects: vec![], fs_mons: mons.to_vec(), fs: vec![None; mons.len()] };
+fn scan(mons: &[RECT]) -> Occl {
+    let mut o = Occl { own: unsafe { GetCurrentProcessId() }, rects: vec![], fs_mons: mons.to_vec(), fs: vec![None; mons.len()], fs_win: vec![0; mons.len()] };
     unsafe {
         let _ = EnumWindows(Some(enum_occl), LPARAM(&mut o as *mut _ as isize));
     }
+    o
+}
+
+/// The app that fills each display, if its front window does (0 = none), with or without
+/// the focus.
+pub fn fullscreen_windows(mons: &[RECT]) -> Vec<isize> {
+    scan(mons).fs_win
+}
+
+/// (every display covered by windows, a fullscreen app on some display)
+fn occlusion(mons: &[RECT]) -> (bool, bool) {
+    let o = scan(mons);
     let fullscreen = o.fs.iter().any(|x| *x == Some(true));
     let (gx, gy) = (40, 24);
     let mut all = !mons.is_empty();

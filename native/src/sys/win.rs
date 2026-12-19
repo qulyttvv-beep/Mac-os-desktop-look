@@ -246,10 +246,21 @@ pub fn is_foreground(h: HWND) -> bool {
     unsafe { GetForegroundWindow() == h }
 }
 
+/// Bring `h` to the front, out of the Dock if it is minimized.
 pub fn focus(h: HWND) -> bool {
     unsafe {
         if IsIconic(h).as_bool() {
             let _ = ShowWindow(h, SW_RESTORE);
+            if IsIconic(h).as_bool() {
+                // it runs as administrator (see window_op): what Alt+Tab does still works
+                SwitchToThisWindow(h, true);
+                for _ in 0..30 {
+                    if GetForegroundWindow() == h && !IsIconic(h).as_bool() {
+                        return true;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
         }
         let _ = SetForegroundWindow(h);
         if GetForegroundWindow() == h {
@@ -276,20 +287,34 @@ pub fn focus(h: HWND) -> bool {
     }
 }
 
+/// Windows refuses ShowWindow and WM_CLOSE from us on the windows of a program that runs as
+/// administrator (Kerbal Space Program from its launcher, say), but lets the title bar's own
+/// commands through: those are the second try. It lets nobody maximize one.
 pub fn window_op(h: HWND, op: &str) {
+    let syscmd = |c: u32| unsafe {
+        let _ = PostMessageW(Some(h), WM_SYSCOMMAND, WPARAM(c as usize), LPARAM(0));
+    };
     unsafe {
         match op {
             "minimize" => {
                 let _ = ShowWindow(h, SW_MINIMIZE);
+                if !IsIconic(h).as_bool() {
+                    syscmd(SC_MINIMIZE);
+                }
             }
             "zoom" => {
                 let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
             }
             "restore" => {
                 let _ = ShowWindow(h, SW_RESTORE);
+                if IsIconic(h).as_bool() {
+                    syscmd(SC_RESTORE);
+                }
             }
             "close" => {
-                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                if PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).is_err() {
+                    syscmd(SC_CLOSE);
+                }
             }
             _ => {}
         }
