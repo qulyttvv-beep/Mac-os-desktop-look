@@ -81,6 +81,7 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
         settings: data.clone(),
         wall_kind: None,
         music: Default::default(),
+        fg_fills: false,
     };
     st.info.vol = audio::volume(false);
     st.info.mic = audio::volume(true);
@@ -154,11 +155,13 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
     let cases: Vec<(&str, Kind, i32, bool)> = vec![
         ("menu-logo", Kind::Menu("logo".into()), bx, false),
         ("menu-file", Kind::Menu("menu:File".into()), bx + 120, false),
+        ("menu-window", Kind::Menu("menu:Window".into()), bx + 120, false),
         ("control", Kind::Control, right, true),
         ("clock", Kind::Clock, right, true),
         ("wifi", Kind::Wifi, right - 60, true),
         ("about", Kind::About, cx, false),
         ("settings", Kind::Settings, cx, false),
+        ("settings-end", Kind::Settings, cx, false),
         ("wallpaper", Kind::Wallpaper, cx, false),
         ("confirm", Kind::Confirm("restart".into()), cx, false),
         ("eqsetup", Kind::EqSetup, cx, false),
@@ -173,6 +176,10 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
             let mut acts = vec![];
             pop.paint(&gpu, &st);
             pop.event(&gpu, &st, &e, &mut acts);
+        }
+        if name == "settings-end" {
+            pop.paint(&gpu, &st);
+            pop.event(&gpu, &st, &Ev::Wheel(pop.win.hwnd, -100.0), &mut vec![]);
         }
         pop.win.capture = Some(save(name));
         pop.paint(&gpu, &st);
@@ -358,6 +365,7 @@ pub fn leak_test() {
         settings: data.clone(),
         wall_kind: None,
         music: Default::default(),
+        fg_fills: false,
     };
     let mut icons = Icons::new(msg);
     let mut imgs = IconImages::new();

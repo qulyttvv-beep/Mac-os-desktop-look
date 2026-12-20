@@ -48,6 +48,7 @@ pub struct Dock {
     mon: Option<Mon>,
     ptr: Option<(f32, f32)>,
     game: bool,        // a full-screen app or game is in front on this display
+    quiet: bool,       // one we made full screen: its hidden pointer wanders to the edge
     blank_drawn: bool, // the last frame drawn was the slid-away (empty) one
 }
 
@@ -83,6 +84,7 @@ impl Dock {
             mon: None,
             ptr: None,
             game: false,
+            quiet: false,
             blank_drawn: false,
         }
     }
@@ -90,8 +92,9 @@ impl Dock {
     /// A full-screen app or game is in front on this display. The Dock then never takes the
     /// focus from it (a game in exclusive full screen minimizes when it loses it): no menu on
     /// a right click, and it comes up only when the pointer stays at the edge a moment.
-    pub fn set_game(&mut self, on: bool) {
+    pub fn set_game(&mut self, on: bool, quiet: bool) {
         self.game = on;
+        self.quiet = on && quiet;
     }
 
     pub fn configure(&mut self, st: &State) {
@@ -186,7 +189,7 @@ impl Dock {
         let on_mon = sx >= m.rc.left && sx < m.rc.right && sy >= m.rc.top && sy <= m.rc.bottom;
         let hd = self.win.h as f32 / self.win.scale;
         if self.autohide && !self.shown {
-            if on_mon && sy >= m.rc.bottom - 4 {
+            if on_mon && sy >= m.rc.bottom - 4 && !(self.quiet && crate::sys::win::pointer_hidden()) {
                 if self.reveal_at.is_none() {
                     self.reveal_at = Some(t + if self.game { 0.4 } else { 0.09 });
                 }

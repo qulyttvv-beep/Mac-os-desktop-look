@@ -530,6 +530,7 @@ fn menu_defs(k: &str, st: &State) -> Vec<Item> {
         "menu:Window" => vec![
             it("Minimize", "Win+↓", Act::WinOp("minimize".into())),
             it("Zoom", "", Act::WinOp("zoom".into())),
+            it(if st.fg_fills { "✓ Fill Screen Without Borders" } else { "Fill Screen Without Borders" }, "", Act::WinOp("fill".into())),
             sep(),
             it("Tile Window to Left of Screen", "Win+←", keys("win+left")),
             it("Tile Window to Right of Screen", "Win+→", keys("win+right")),
@@ -1077,6 +1078,8 @@ fn settings_rows() -> Vec<Row> {
         Toggle("Hide desktop icons", "desktop.hideIcons", false),
         Toggle("Windows key opens Launchpad", "startMenu.winKey", true),
         Toggle("Open at login", "openAtLogin", false),
+        Head("Games"),
+        Toggle("Keep games on screen", "games.keep", true),
         Head("Notifications"),
         Toggle("Mac-style notifications", "notifications.mac", true),
         Head("Widgets"),

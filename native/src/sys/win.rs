@@ -241,6 +241,14 @@ pub fn set_clipboard(text: &str) -> bool {
     }
 }
 
+/// The pointer is hidden right now (a game that steers with the mouse).
+pub fn pointer_hidden() -> bool {
+    unsafe {
+        let mut c = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+        GetCursorInfo(&mut c).is_ok() && c.flags.0 & CURSOR_SHOWING.0 == 0
+    }
+}
+
 /// Whether `h` is the active window right now.
 pub fn is_foreground(h: HWND) -> bool {
     unsafe { GetForegroundWindow() == h }
@@ -297,6 +305,7 @@ pub fn window_op(h: HWND, op: &str) {
     unsafe {
         match op {
             "minimize" => {
+                super::games::minimizing(h);
                 let _ = ShowWindow(h, SW_MINIMIZE);
                 if !IsIconic(h).as_bool() {
                     syscmd(SC_MINIMIZE);

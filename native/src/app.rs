@@ -20,7 +20,7 @@ use crate::gfx::Gpu;
 use crate::settings::Settings;
 use crate::sys::apps::{self, Apps, DockItem, IndexApp};
 use crate::sys::icons::Icons;
-use crate::sys::{audio, info, win};
+use crate::sys::{audio, games, info, win};
 use crate::ui::dock::Dock;
 use crate::ui::launchpad::Launchpad;
 use crate::ui::menubar::{self, MenuBar};
@@ -83,6 +83,8 @@ pub struct State {
     pub wall_kind: Option<u32>,
     /// the music as the wallpaper hears it (kept fresh while the Music panel shows)
     pub music: crate::wall::audio::Snap,
+    /// the front app's window is made to fill the screen (Window menu)
+    pub fg_fills: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -202,6 +204,7 @@ unsafe extern "system" fn kb_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
             } else if down && WIN_DOWN {
                 COMBO = true;
+                games::win_combo(k.vkCode);
             }
         }
     }
@@ -355,6 +358,7 @@ pub struct App {
     last_app: HWND,
     pending_keys: Option<(f64, String)>,
     cpu: info::Cpu,
+    games: games::Games,
     fullscreen_mon: Vec<bool>,
     fullscreen_win: Vec<isize>, // the app that went full screen on each display (0 = none)
     tray_added: bool,
@@ -428,6 +432,7 @@ impl App {
             settings: settings.data.clone(),
             wall_kind: None,
             music: Default::default(),
+            fg_fills: false,
         };
         let mut s2 = settings;
         if s2.get("dock.pinned").is_null() {
@@ -486,6 +491,7 @@ impl App {
             last_app: HWND::default(),
             pending_keys: None,
             cpu: info::Cpu::new(),
+            games: Default::default(),
             fullscreen_mon: vec![],
             fullscreen_win: vec![],
             tray_added: false,
@@ -548,6 +554,8 @@ impl App {
         self.st.dock_autohide = s.get("dock.autohide").as_bool().unwrap_or(true);
         self.st.show_battery = s.get("menubar.showBattery").as_bool().unwrap_or(true);
         self.st.clock24 = s.bool("menubar.clock24");
+        self.games.keep = s.get("games.keep").as_bool().unwrap_or(true);
+        self.games.list = s.get("games.fill").as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_lowercase())).collect()).unwrap_or_default();
         self.st.wall_kind = s.get("wallpaper.fluxKind").as_u64().map(|k| k as u32);
         HOOK_ON.store(s.get("startMenu.winKey").as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
         let on = s.get("wallpaper.on").as_bool().unwrap_or(true);
@@ -773,6 +781,8 @@ impl App {
         let near = self.mons.iter().take(self.docks.len()).any(|m| cy > m.rc.bottom - 260 && cx >= m.rc.left && cx < m.rc.right);
         if near || self.docks.iter().any(|d| d.menu_open) {
             16
+        } else if self.games.busy(now()) {
+            16
         } else if self.popup.is_open() && matches!(self.popup.kind, Some(Kind::Music)) {
             33 // the Music panel's live spectrum
         } else {
@@ -785,6 +795,7 @@ impl App {
         if let Some(w) = self.wall.take() {
             w.stop();
         }
+        self.games.stop();
         win::appbar_remove_all();
         win::taskbar_keep_hidden(false);
         if self.icons_hidden {
@@ -841,6 +852,12 @@ impl App {
                 return;
             }
             Ev::App(M_WINKEY, ..) => {
+                // in a game the key lets go of the mouse; from there it opens Launchpad again
+                let fg = unsafe { GetForegroundWindow() };
+                if !fg.is_invalid() && self.games.game() == fg.0 as isize {
+                    self.games.leave();
+                    return;
+                }
                 acts.push(Act::Open("launchpad".into()));
             }
             Ev::App(M_FOREGROUND, h, _) => {
@@ -1083,6 +1100,7 @@ impl App {
             self.st.fg_finder = finder;
             self.dirty_bars();
         }
+        self.st.fg_fills = self.games.listed(self.last_app);
     }
 
     /// A Mac-style banner, unless they are off, the session is locked or a full-screen app
@@ -1352,7 +1370,21 @@ impl App {
                 if !self.last_app.is_invalid() && win::alive(self.last_app) {
                     win::focus(self.last_app);
                 }
+                if matches!(k.as_str(), "win+d" | "win+m" | "win+down") {
+                    games::win_combo(0x44);
+                }
                 self.pending_keys = Some((now() + 0.08, k));
+            }
+            Act::WinOp(op) if op == "fill" => {
+                self.close_popup();
+                let h = self.last_app;
+                if !h.is_invalid() && win::alive(h) {
+                    let rc = self.display_of(h);
+                    let l = self.games.toggle(h, rc);
+                    self.set("games.fill", json!(l));
+                    self.st.fg_fills = self.games.listed(h);
+                    win::focus(h);
+                }
             }
             Act::WinOp(op) => {
                 self.close_popup();
@@ -1607,6 +1639,10 @@ impl App {
                 let (_, k) = self.pending_keys.take().unwrap();
                 win::send_keys(&k);
             }
+        }
+        if let Some(name) = self.games.tick(t, unsafe { GetForegroundWindow() }) {
+            self.check_fullscreen(); // it is gone from its display: banners may show again
+            self.banner(&name, "It cannot stay on screen yet", "It uses exclusive full screen. Choose Windowed or Borderless in its display settings, and it will.");
         }
         // the pointer, for the Dock
         let (cx, cy) = win::cursor();
@@ -1927,6 +1963,15 @@ impl App {
         }
     }
 
+    /// The display the middle of `h` is on.
+    fn display_of(&self, h: HWND) -> RECT {
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(h, &mut r);
+        }
+        self.mons.iter().find(|m| on_display(&r, &m.rc)).map(|m| m.rc).unwrap_or_default()
+    }
+
     /// Hide the menu bar on a display where an app runs full screen. The Docks stay, above
     /// the app: one that keeps itself top-most would cover them, so they go back on top.
     fn check_fullscreen(&mut self) {
@@ -1944,6 +1989,8 @@ impl App {
         if !fg.is_invalid() && !self.ours(fg) {
             let cls = win::class_name(fg);
             if !matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+                let rc = self.display_of(fg);
+                self.games.dress(fg, rc);
                 let mut r = RECT::default();
                 unsafe {
                     let _ = GetWindowRect(fg, &mut r);
@@ -1953,6 +2000,7 @@ impl App {
                         let style = unsafe { GetWindowLongW(fg, GWL_STYLE) } as u32;
                         if style & WS_CAPTION.0 != WS_CAPTION.0 {
                             fs[i] = true;
+                            self.games.playing(fg, m.rc);
                             fg_topmost = unsafe { GetWindowLongW(fg, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
                         }
                     }
@@ -1961,13 +2009,20 @@ impl App {
         }
         // a game keeps its display to itself while you use a window on another one
         let away: Vec<bool> = self.mons.iter().map(|m| fg_rc.map(|r| !on_display(&r, &m.rc)).unwrap_or(true)).collect();
-        let held = (0..fs.len()).any(|i| !fs[i] && self.fullscreen_win[i] != 0);
+        let game = self.games.game();
+        let held = (0..fs.len()).any(|i| !fs[i] && (self.fullscreen_win[i] != 0 || game != 0));
         let front = if held {
             let rcs: Vec<RECT> = self.mons.iter().map(|m| m.rc).collect();
             wall::fullscreen_windows(&rcs)
         } else {
             vec![0; fs.len()]
         };
+        // a game that came back by itself after it was minimized
+        for i in 0..fs.len() {
+            if game != 0 && front[i] == game {
+                self.fullscreen_win[i] = game;
+            }
+        }
         let full = hold_fullscreen(&fs, &away, &front, fg.0 as isize, &mut self.fullscreen_win);
         if full != self.fullscreen_mon {
             for (i, b) in self.bars.iter_mut().enumerate() {
@@ -1976,7 +2031,7 @@ impl App {
             self.fullscreen_mon = full;
         }
         for (i, d) in self.docks.iter_mut().enumerate() {
-            d.set_game(fs.get(i).copied().unwrap_or(false));
+            d.set_game(fs.get(i).copied().unwrap_or(false), self.games.is_filled(fg));
             if fg_topmost && d.win.shown {
                 d.win.raise();
             }
