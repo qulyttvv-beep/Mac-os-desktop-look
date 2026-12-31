@@ -41,13 +41,14 @@ fn hex(c: u32) -> V3 {
     [((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0]
 }
 
-/// sRGB -> light and light -> what the screen shows: as it is up to 0.8, then a soft shoulder,
+/// sRGB -> light and light -> what the screen shows: as it is up to KNEE, then a soft shoulder,
 /// so that a white symbol has room for a highlight.
 struct Curves {
     lin: Vec<f32>,
     dev: Vec<f32>,
 }
 const LIGHT_MAX: f32 = 2.0;
+const KNEE: f32 = 0.88;
 fn curves() -> &'static Curves {
     static C: OnceLock<Curves> = OnceLock::new();
     C.get_or_init(|| Curves {
@@ -55,7 +56,7 @@ fn curves() -> &'static Curves {
         dev: (0..=2048)
             .map(|i| {
                 let x = i as f32 / 2048.0 * LIGHT_MAX;
-                let y = if x < 0.8 { x } else { 0.8 + 0.2 * (1.0 - (-(x - 0.8) / 0.2).exp()) };
+                let y = if x < KNEE { x } else { KNEE + (1.0 - KNEE) * (1.0 - (-(x - KNEE) / (1.0 - KNEE)).exp()) };
                 y.powf(1.0 / 2.2)
             })
             .collect(),
@@ -74,8 +75,7 @@ fn lin(c: V3) -> V3 {
 fn develop(c: V3) -> V3 {
     let t = &curves().dev;
     let m = c[0].max(c[1]).max(c[2]).max(1e-5);
-    // (0.8 is where the shoulder begins)
-    if m < 0.8 {
+    if m < KNEE {
         return [look_up(t, c[0] / LIGHT_MAX), look_up(t, c[1] / LIGHT_MAX), look_up(t, c[2] / LIGHT_MAX)];
     }
     let top = look_up(t, m / LIGHT_MAX).powf(2.2) / m;
@@ -159,6 +159,28 @@ impl Pic {
             p[3] = p[3].clamp(0.0, 1.0);
             for c in 0..3 {
                 p[c] = p[c].clamp(0.0, p[3]);
+            }
+        }
+        o
+    }
+    /// A finished disc stretched to the plate's outline: the middle stays, the rim moves out.
+    fn stretch(&self) -> Pic {
+        let mut o = Pic::new(N, N);
+        for y in 0..N {
+            for x in 0..N {
+                let (dx, dy) = (x as f32 + 0.5 - MID, y as f32 + 0.5 - MID);
+                let l = (dx * dx + dy * dy).sqrt().max(1e-3);
+                let (a, b) = ((dx / l).abs(), (dy / l).abs());
+                // how far out the plate reaches this way
+                let far = HALF / (a.powi(5) + b.powi(5)).powf(0.2);
+                let k = mix(1.0, HALF / far, smooth(0.62, 1.0, l / far));
+                let (sx, sy) = ((MID + dx * k - 0.5).clamp(0.0, N as f32 - 1.001), (MID + dy * k - 0.5).clamp(0.0, N as f32 - 1.001));
+                let (i, j) = (sx as usize, sy as usize);
+                let (tx, ty) = (sx - i as f32, sy - j as f32);
+                let q = j * N + i;
+                for c in 0..4 {
+                    o.px[y * N + x][c] = mix(mix(self.px[q][c], self.px[q + 1][c], tx), mix(self.px[q + N][c], self.px[q + N + 1][c], tx), ty);
+                }
             }
         }
         o
@@ -378,6 +400,14 @@ struct Split {
     print: Option<Pic>,
     /// share of the rim it covers
     touches: f32,
+    seen: Seen,
+}
+/// How well the ground fits, and how much is on it (shares of the tile).
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    rms: f32,
+    share: f32,
+    printed: f32,
 }
 
 fn outline(p: &Pic, b: &Bounds) -> (Outline, Vec<bool>) {
@@ -540,48 +570,93 @@ fn take_off(p: &Pic, deep: &[f32], inset: f32, ground: Ground, rms: f32, area: f
                 continue;
             }
             let c = p.col(i);
-            let (mut edge, mut a, mut f, mut best) = (false, 1.0f32, c, 0.0f32);
-            for yy in y.saturating_sub(2)..=(y + 2).min(h - 1) {
-                for xx in x.saturating_sub(2)..=(x + 2).min(w - 1) {
+            let q = sub(c, b[i]);
+            let around = || (y.saturating_sub(2)..=(y + 2).min(h - 1)).flat_map(move |yy| (x.saturating_sub(2)..=(x + 2).min(w - 1)).map(move |xx| (xx, yy)));
+            let (mut edge, mut most) = (false, 0f32);
+            for (xx, yy) in around() {
+                let j = yy * w + xx;
+                if deep[j] >= inset - 0.5 {
+                    edge |= r[j] <= low && xx.abs_diff(x) + yy.abs_diff(y) < 3;
+                    most = most.max(r[j]);
+                }
+            }
+            let mut best = None::<(f32, f32, V3)>;
+            if edge {
+                // of the colours that stand well clear of the ground, the one that explains it best
+                for (xx, yy) in around() {
                     let j = yy * w + xx;
-                    if deep[j] < inset - 0.5 {
+                    if r[j] < most * 0.6 || r[j] <= r[i] || r[j] <= low {
                         continue;
                     }
-                    if r[j] <= low {
-                        edge |= xx.abs_diff(x) + yy.abs_diff(y) < 3;
-                        continue;
-                    }
-                    if r[j] <= best || r[j] < r[i] {
-                        continue;
-                    }
-                    let (d, q) = (sub(p.col(j), b[i]), sub(c, b[i]));
-                    let k = (dot(q, d) / dot(d, d)).clamp(0.0, 1.0);
-                    if far_off(q, [d[0] * k, d[1] * k, d[2] * k]) < 0.035 {
-                        best = r[j];
-                        a = k;
-                        f = p.col(j);
+                    let d = sub(p.col(j), b[i]);
+                    let k = (dot(q, d) / dot(d, d).max(1e-6)).clamp(0.0, 1.0);
+                    let off = far_off(q, [d[0] * k, d[1] * k, d[2] * k]);
+                    if off < 0.04 + 0.1 * r[j] && best.is_none_or(|(o, ..)| off < o) {
+                        best = Some((off, k, p.col(j)));
                     }
                 }
             }
-            if !edge {
-                (a, f) = (1.0, c);
-            }
+            let (a, f) = match best {
+                Some((_, k, f)) => (k, f),
+                // the halo a resampled picture has along its edges is ground
+                None if edge && most > r[i] * 3.0 => continue,
+                None => (1.0, c),
+            };
             top.px[i] = [f[0] * a, f[1] * a, f[2] * a, a];
         }
     }
-    // faint or tiny things are printed on the ground, not standing on it
-    let strong: Vec<bool> = (0..w * h).map(|i| r[i] > 0.16 && top.px[i][3] > 0.5).collect();
-    let mut keep = vec![false; w * h];
+    // a hole shows the ground: its edge is sharp all around. Where a smooth shade only passes
+    // the colour of the ground, it is part of what stands there.
     let mut seen = vec![false; w * h];
-    let mut big = 0.0;
-    for s in 0..w * h {
-        if !strong[s] || seen[s] {
+    let mut stack = vec![];
+    for s0 in 0..w * h {
+        if seen[s0] || top.px[s0][3] >= 0.5 || deep[s0] < inset {
             continue;
         }
-        let (mut part, mut stack) = (vec![], vec![s]);
-        seen[s] = true;
+        let (mut part, mut rim, mut weak) = (vec![], 0u32, 0u32);
+        let mut open = false;
+        stack.push(s0);
+        seen[s0] = true;
         while let Some(i) = stack.pop() {
             part.push(i);
+            let (x, y) = (i % w, i / w);
+            for (ok, j) in [(x > 0, i.wrapping_sub(1)), (x + 1 < w, i + 1), (y > 0, i.wrapping_sub(w)), (y + 1 < h, i + w)] {
+                if !ok || deep[j] < inset {
+                    open = true;
+                } else if top.px[j][3] >= 0.5 {
+                    rim += 1;
+                    weak += (r[j] < low * 1.6) as u32;
+                } else if !seen[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        if !open && weak * 9 > rim {
+            for i in part {
+                let c = p.col(i);
+                top.px[i] = [c[0], c[1], c[2], 1.0];
+            }
+        }
+    }
+    // faint lines and tiny things are printed on the ground, not standing on it
+    let u = (area / 60000.0).sqrt().max(0.2);
+    let mut wide: Vec<f32> = top.px.iter().map(|q| q[3]).collect();
+    blur(&mut wide, w, h, 2.5 * u);
+    let strong: Vec<bool> = (0..w * h).map(|i| top.px[i][3] > 0.5 && (r[i] > 0.34 || (wide[i] > 0.62 && (r[i] > 0.16 || r[i] <= low)))).collect();
+    let mut keep = vec![false; w * h];
+    seen.iter_mut().for_each(|s| *s = false);
+    let mut big = 0.0;
+    for s0 in 0..w * h {
+        if !strong[s0] || seen[s0] {
+            continue;
+        }
+        let (mut part, mut in_most) = (vec![], 0f32);
+        stack.push(s0);
+        seen[s0] = true;
+        while let Some(i) = stack.pop() {
+            part.push(i);
+            in_most = in_most.max(deep[i]);
             let (x, y) = (i % w, i / w);
             for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
                 for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
@@ -593,7 +668,8 @@ fn take_off(p: &Pic, deep: &[f32], inset: f32, ground: Ground, rms: f32, area: f
                 }
             }
         }
-        if part.len() as f32 > area * 0.0007 {
+        // (what only runs along the rim is a leftover of the outline)
+        if part.len() as f32 > area * 0.0007 && in_most > inset + 9.0 * u {
             big += part.len() as f32;
             for i in part {
                 keep[i] = true;
@@ -605,19 +681,26 @@ fn take_off(p: &Pic, deep: &[f32], inset: f32, ground: Ground, rms: f32, area: f
         return None;
     }
     // (with the soft edge around what is kept)
-    let mut near = keep.iter().map(|k| *k as u32 as f32).collect::<Vec<f32>>();
+    let mut near: Vec<f32> = keep.iter().map(|k| *k as u32 as f32).collect();
     near = distance(&near, w, h);
     let mut print = Pic::new(w, h);
     let mut printed = 0.0;
     for i in 0..w * h {
         if near[i] > 2.6 && top.px[i][3] > 0.0 {
-            print.px[i] = top.px[i];
-            printed += top.px[i][3];
+            if deep[i] > inset + 5.0 * u {
+                print.px[i] = top.px[i];
+                printed += top.px[i][3];
+            }
             top.px[i] = [0.0; 4];
         }
     }
+    // a ground that is full of faint things is a picture
+    if printed > area * 0.09 {
+        return None;
+    }
     let touches = ring.iter().filter(|&&i| top.px[i][3] > 0.5).count() as f32 / ring.len() as f32;
-    Some(Split { ground, inset, top, print: (printed > area * 0.004).then_some(print), touches })
+    let seen = Seen { rms, share, printed: printed / area };
+    Some(Split { ground, inset: inset + 1.5 * u, top, print: (printed > area * 0.004).then_some(print), touches, seen })
 }
 
 // ------------------------------------------------------------------ light
@@ -849,30 +932,44 @@ struct Scene {
 
 fn render(s: &Scene) -> Vec<u8> {
     let st = studio();
-    let mask: Vec<f32> = s.top.px.iter().map(|p| ((p[3] - 0.3) / 0.4).clamp(0.0, 1.0)).collect();
-    let any = mask.iter().any(|m| *m > 0.5);
-    // the height of what stands on the plate; where the plate's own edge falls away it sinks in
-    let mut z = vec![0f32; N * N];
+    let any = s.top.px.iter().any(|p| p[3] > 0.5);
     let mut plate = vec![(0f32, 0f32, 0f32); N * N];
     for y in 0..N {
         for x in 0..N {
             plate[y * N + x] = squircle(x as f32 + 0.5 - MID, y as f32 + 0.5 - MID);
         }
     }
+    // The height of what stands on the plate. A blurred mask is a distance to its edge that is
+    // smooth and good to a fraction of a pixel, and thin strokes come out lower by themselves.
+    // Where the plate's own edge falls away, it sinks into it.
+    let (mut z, mut edge) = (vec![0f32; N * N], vec![0f32; N * N]);
     if any {
-        let d = distance(&mask, N, N);
+        for (m, p) in edge.iter_mut().zip(&s.top.px) {
+            *m = ((p[3] - 0.25) / 0.5).clamp(0.0, 1.0);
+        }
+        z.copy_from_slice(&edge);
+        blur(&mut edge, N, N, s.round * 0.42);
         for i in 0..N * N {
-            let t = (-d[i] / s.round).clamp(0.0, 1.0);
-            let f = (1.0 - (1.0 - t) * (1.0 - t)).sqrt();
-            let body = (s.high - s.round) * smooth(0.6, -0.6, d[i]) + s.round * f;
-            z[i] = body * smooth(-1.0, 12.0, -plate[i].0);
+            let t = ((edge[i] - 0.33) / 0.65).clamp(0.0, 1.0);
+            let sink = smooth(-1.0, 12.0, -plate[i].0);
+            edge[i] = s.round * (1.0 - (1.0 - t) * (1.0 - t)).sqrt() * sink;
+            z[i] *= s.high * sink;
         }
     }
     let (key, sky) = shadows(&z);
-    let mut soft = z.clone();
-    blur(&mut soft, N, N, 0.75);
     let mut out = vec![0u8; N * N * 4];
     const EDGE: f32 = 8.0;
+    // The plate keeps its colour as a whole, however much shadow falls on it.
+    let expose = {
+        let (mut sum, mut n) = (0.0, 0.0);
+        for i in (0..N * N).step_by(7) {
+            if plate[i].0 < -EDGE && s.top.px[i][3] < 0.1 {
+                sum += 0.74 * key[i] + 0.26 * sky[i];
+                n += 1.0;
+            }
+        }
+        if n > 60.0 { (n / sum as f32).clamp(1.0, 1.22) } else { 1.0 }
+    };
     for y in 0..N {
         for x in 0..N {
             let i = y * N + x;
@@ -894,22 +991,22 @@ fn render(s: &Scene) -> Vec<u8> {
                     c[k] = c[k] * (1.0 - q[3]) + q[k];
                 }
             }
-            let t = (1.0 + d.min(0.0) / EDGE).clamp(0.0, 1.0);
-            let t = t.min(0.97);
+            let t = (1.0 + d.min(0.0) / EDGE).clamp(0.0, 0.93);
             let (nx, ny) = (gx * t + 0.03 * px, -gy * t - 0.03 * py);
             let (k, w, shine) = st.at(nx, ny);
             let fall = 1.0 - 0.13 * py;
-            let l = (k * key[i] + w * sky[i]) / st.face * fall;
+            let l = (k * key[i] + w * sky[i]) / st.face * fall * expose;
             let c = lin(c);
             let sh = shine * (0.35 + 0.65 * key[i]);
             let mut o = develop([c[0] * l + sh, c[1] * l + sh, c[2] * l + sh]);
             let q = s.top.px[i];
             if q[3] > 0.0 {
                 let c = lin(s.top.col(i));
-                let (xm, xp) = (soft[y * N + x.saturating_sub(1)], soft[y * N + (x + 1).min(N - 1)]);
-                let (ym, yp) = (soft[y.saturating_sub(1) * N + x], soft[(y + 1).min(N - 1) * N + x]);
+                let (xm, xp) = (edge[y * N + x.saturating_sub(1)], edge[y * N + (x + 1).min(N - 1)]);
+                let (ym, yp) = (edge[y.saturating_sub(1) * N + x], edge[(y + 1).min(N - 1) * N + x]);
                 let (dx, dy) = ((xm - xp) * 0.5 * s.bold, (yp - ym) * 0.5 * s.bold);
-                let l = 1.0 / (dx * dx + dy * dy + 1.0).sqrt();
+                // (never quite sideways: an edge seen along its side would mirror like glass)
+                let l = 0.9 / (dx * dx + dy * dy + 0.81).sqrt();
                 let (k, w, shine) = st.at(dx * l, dy * l);
                 let l = (k + w) / st.face * (1.0 - 0.05 * py);
                 let e = develop([c[0] * l + shine, c[1] * l + shine, c[2] * l + shine]);
@@ -951,17 +1048,20 @@ fn make(w: usize, h: usize, px: &[u8]) -> Option<(Vec<u8>, Notes)> {
     let empty = || Pic::new(N, N);
     let mut note = format!("{bw}x{bh} {shape:?}");
     if shape != Outline::Free && side < bw.min(bh) * 1.5 && !small {
-        if let Some(s) = split(&p, &full, &b) {
+        // (a window or a card is a plate only if its ground runs all around)
+        if let Some(s) = split(&p, &full, &b).filter(|s| square || (s.touches < 0.01 && s.inset < side * 0.03)) {
             // the plate takes the ground over, what stands on it keeps its place
             let k = (HALF + 0.5) / (bw.min(bh) / 2.0 - s.inset);
             let k = if square { k } else { (HALF + 0.5) / (side / 2.0 - s.inset) };
             let f = bounds(w, h, |i| s.top.px[i][3] > 0.5)?;
             let m = f.w().max(f.h()) as f32 * k / (2.0 * HALF);
-            note += &format!(" split inset {:.0} top {:.2} touches {:.2}{}", s.inset, m, s.touches, if s.print.is_some() { " print" } else { "" });
+            note += &format!(" split inset {:.0} top {:.2} touches {:.2} rms {:.3} share {:.2} printed {:.3}", s.inset, m, s.touches, s.seen.rms, s.seen.share, s.seen.printed);
+            // a symbol that runs into the rim of a disc runs on to the rim of the plate
+            let lay = |p: Pic| if shape == Outline::Disc && s.touches > 0.0 { p.place(N, cx, cy, k).stretch() } else { p.place(N, cx, cy, k) };
             let scene = Scene {
                 plate: Plate::Ground(s.ground, k * bw / 2.0),
-                print: s.print.map(|p| p.place(N, cx, cy, k)),
-                top: s.top.place(N, cx, cy, k),
+                print: s.print.map(lay),
+                top: lay(s.top),
                 high: 13.0,
                 round: 6.0,
                 bold: 0.8,
@@ -1122,6 +1222,19 @@ fn preview(out: &std::path::Path, only: Option<&str>) {
                     p.image(img, R::new(x + 16.0 + dx * 148.0, y + 20.0, 128.0, 128.0), 1.0);
                     p.image(img, R::new(x + 6.0 + dx * 148.0, y + 153.0, 91.0, 91.0), 1.0);
                     p.image(img, R::new(x + 99.0 + dx * 148.0, y + 172.0, 52.0, 52.0), 1.0);
+                }
+            }
+        });
+    }
+    // a few of them at their full size
+    if only.is_some() {
+        let rows = shown.len().div_ceil(5);
+        save("big.png", 1400, rows as u32 * 280, &mut |p| {
+            for (i, s) in shown.iter().enumerate() {
+                let (x, y) = ((i % 5) as f32 * 280.0, (i / 5) as f32 * 280.0);
+                p.fill(R::new(x, y, 280.0, 280.0), C::hex(if (i + i / 5) % 2 == 0 { "#dfe3ea" } else { "#23262f" }));
+                if let Some(img) = &s.new {
+                    p.image(img, R::new(x + 12.0, y + 12.0, 256.0, 256.0), 1.0);
                 }
             }
         });
