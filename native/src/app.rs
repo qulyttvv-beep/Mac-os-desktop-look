@@ -42,6 +42,7 @@ pub const M_TRAY: u32 = 7; // other programs' icons changed (sys::tray)
 pub const M_ELSEWHERE: u32 = 8; // a window is on another virtual desktop now (sys::ident)
 pub const M_FAILED: u32 = 9; // something could not be opened (sys::win)
 pub const M_RENEW: u32 = 11; // start again in place (`--renew`)
+const M_HOT: u32 = 12; // a key of ours together with the Windows key
 
 /// Live system values the Control Center and widgets show.
 #[derive(Default, Clone)]
@@ -145,6 +146,9 @@ pub enum Act {
     ForceQuit(String),
     /// An entry of the menu a program has on its icon, and the program.
     Jump(jump::Entry, String),
+    /// Another window of an app, or the app again.
+    NewWindow(String),
+    AsAdmin(String),
     /// Files dropped on an icon in the Dock.
     DropOn(String, Vec<String>),
     /// The icon that was dragged, and the row as it is now.
@@ -198,9 +202,26 @@ static mut HOOK_NOTIFY: isize = 0;
 static HOOK_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static mut WIN_DOWN: bool = false;
 static mut COMBO: bool = false;
+/// Keys that do something here together with the Windows key, a bit for each.
+static HOT: [std::sync::atomic::AtomicU32; 8] = [const { std::sync::atomic::AtomicU32::new(0) }; 8];
+static mut HOT_DOWN: u32 = 0;
+
+/// Take these keys (with the Windows key held, alone or with Shift) instead of Windows.
+fn set_hot(keys: &[u32]) {
+    let mut v = [0u32; 8];
+    for k in keys {
+        v[(k >> 5) as usize & 7] |= 1 << (k & 31);
+    }
+    for (a, b) in HOT.iter().zip(v) {
+        a.store(b, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+fn is_hot(vk: u32) -> bool {
+    vk < 256 && HOT[(vk >> 5) as usize].load(std::sync::atomic::Ordering::Relaxed) >> (vk & 31) & 1 != 0
+}
 
 unsafe extern "system" fn kb_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if code >= 0 && HOOK_ON.load(std::sync::atomic::Ordering::Relaxed) {
+    if code >= 0 {
         let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
         if k.flags.0 & 0x10 == 0 {
             let m = w.0 as u32;
@@ -212,7 +233,7 @@ unsafe extern "system" fn kb_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         COMBO = false;
                     }
                 } else {
-                    let lone = WIN_DOWN && !COMBO;
+                    let lone = WIN_DOWN && !COMBO && HOOK_ON.load(std::sync::atomic::Ordering::Relaxed);
                     WIN_DOWN = false;
                     if lone {
                         keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0);
@@ -225,6 +246,23 @@ unsafe extern "system" fn kb_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             } else if down && WIN_DOWN {
                 COMBO = true;
                 games::win_combo(k.vkCode);
+                let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
+                if is_hot(k.vkCode) && !held(VK_CONTROL) && !held(VK_MENU) {
+                    let again = HOT_DOWN == k.vkCode;
+                    if !again {
+                        // or Windows takes its key for pressed alone, and opens Start
+                        keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0);
+                        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
+                    }
+                    HOT_DOWN = k.vkCode;
+                    let how = held(VK_SHIFT) as isize | (again as isize) << 1;
+                    let _ = PostMessageW(Some(HWND(HOOK_NOTIFY as *mut _)), WM_APP + M_HOT, WPARAM(k.vkCode as usize), LPARAM(how));
+                    return LRESULT(1);
+                }
+            } else if !down && k.vkCode == HOT_DOWN {
+                // Windows never saw it go down
+                HOT_DOWN = 0;
+                return LRESULT(1);
             }
         }
     }
@@ -310,6 +348,15 @@ fn hold_fullscreen(fs: &[bool], away: &[bool], front: &[isize], fg: isize, held:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_are_taken_one_by_one() {
+        set_hot(&[0x31, 0x70, 0xff]);
+        assert!(is_hot(0x31) && is_hot(0x70) && is_hot(0xff));
+        assert!(!is_hot(0x30) && !is_hot(0x32) && !is_hot(0x4c) && !is_hot(0x100 + 0x31));
+        set_hot(&[]);
+        assert!(!is_hot(0x31));
+    }
 
     #[test]
     fn a_game_keeps_its_display() {
@@ -659,6 +706,7 @@ impl App {
         self.games.list = s.get("games.fill").as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_lowercase())).collect()).unwrap_or_default();
         self.st.wall_kind = s.get("wallpaper.fluxKind").as_u64().map(|k| k as u32);
         HOOK_ON.store(s.get("startMenu.winKey").as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
+        self.sync_hot();
         let on = s.get("wallpaper.on").as_bool().unwrap_or(true);
         let scene = s.str("wallpaper.scene");
         let scene = if wall::known_scene(&scene) { scene } else { "flux".to_string() };
@@ -1016,6 +1064,9 @@ impl App {
                 }
                 acts.push(Act::Open("launchpad".into()));
             }
+            Ev::App(M_HOT, vk, how) => {
+                self.hot_key(*vk as u32, how & 1 != 0, how & 2 != 0, &mut acts);
+            }
             Ev::App(M_RENEW, ..) => {
                 self.take_over("asked to");
                 return;
@@ -1163,7 +1214,7 @@ impl App {
             }
         }
         let h = match &e {
-            Ev::Move(h, ..) | Ev::Down(h, ..) | Ev::Up(h, ..) | Ev::Wheel(h, ..) | Ev::Leave(h) | Ev::Key(h, ..) | Ev::Char(h, ..) | Ev::Active(h, ..) | Ev::Lost(h) | Ev::Drag(h, ..) | Ev::DragLeave(h) | Ev::Drop(h, ..) => Some(*h),
+            Ev::Move(h, ..) | Ev::Down(h, ..) | Ev::Up(h, ..) | Ev::Middle(h, ..) | Ev::Wheel(h, ..) | Ev::Leave(h) | Ev::Key(h, ..) | Ev::Char(h, ..) | Ev::Active(h, ..) | Ev::Lost(h) | Ev::Drag(h, ..) | Ev::DragLeave(h) | Ev::Drop(h, ..) => Some(*h),
             _ => None,
         };
         if let Some(h) = h {
@@ -1652,6 +1703,12 @@ impl App {
                             defs.push(("Keep in Dock".into(), String::new(), Some(Act::Pin(k.to_string()))));
                         }
                     }
+                    if n > 0 && self.apps.start_spec(&pinned, &id).is_some() {
+                        defs.push(("Open Another Window".into(), String::new(), Some(Act::NewWindow(id.clone()))));
+                    }
+                    if self.apps.admin_spec(&pinned, &id).is_some() {
+                        defs.push(("Open as Administrator".into(), String::new(), Some(Act::AsAdmin(id.clone()))));
+                    }
                     if let Some(r) = rs.first() {
                         if !r.exe.is_empty() {
                             defs.push(("Show in Explorer".into(), String::new(), Some(Act::Explorer(format!("/select,\"{}\"", r.exe)))));
@@ -1845,6 +1902,26 @@ impl App {
                 self.close_popup();
                 jump::open(&e, &app);
                 self.t_apps = now() + 0.6;
+            }
+            Act::NewWindow(id) => {
+                self.close_popup();
+                let pinned = self.pinned();
+                match self.apps.start_spec(&pinned, &id) {
+                    Some(l) => {
+                        apps::launch(&l);
+                        for d in &mut self.docks {
+                            d.bounce(&id);
+                        }
+                        self.t_apps = now() + 0.4;
+                    }
+                    None => self.act(Act::DockClick(id)),
+                }
+            }
+            Act::AsAdmin(id) => {
+                self.close_popup();
+                if let Some((target, args)) = self.apps.admin_spec(&self.pinned(), &id) {
+                    win::open_as_admin(&target, &args);
+                }
             }
             Act::DropOn(id, files) => match id.as_str() {
                 "trash" => {
@@ -2425,6 +2502,25 @@ impl App {
 
     /// Only a deliberate Win press can put the Dock in front of a game. The Dock
     /// itself takes keyboard focus, so the game lets go of its pointer naturally.
+    /// The keys taken together with the Windows key. In a game they stay Windows' own.
+    fn sync_hot(&self) {
+        let mut keys = vec![];
+        if !self.gaming && self.settings.get("dock.numbers").as_bool().unwrap_or(true) {
+            keys.extend(0x30..=0x39); // 1 to 9 and 0, like the taskbar's buttons
+        }
+        set_hot(&keys);
+    }
+
+    /// One of those keys went down (`again`: it is held).
+    fn hot_key(&mut self, vk: u32, shift: bool, again: bool, acts: &mut Vec<Act>) {
+        if let (0x30..=0x39, false) = (vk, again) {
+            let n = if vk == 0x30 { 9 } else { vk as usize - 0x31 };
+            if let Some(i) = self.st.dock.get(n) {
+                acts.push(if shift { Act::NewWindow(i.id.clone()) } else { Act::DockClick(i.id.clone()) });
+            }
+        }
+    }
+
     fn game_key(&mut self) -> bool {
         let fg = unsafe { GetForegroundWindow() };
         if self.game_dock.is_some_and(|s| s.dock == fg) {
@@ -2522,6 +2618,7 @@ impl App {
         let gaming = session.is_some() || playing.iter().any(|&p| p);
         if self.gaming != gaming {
             self.gaming = gaming;
+            self.sync_hot();
             if gaming && self.idle.on {
                 self.set_idle(false);
             }

@@ -661,7 +661,7 @@ impl Tray {
         }
     }
 
-    /// The pointer on an icon: `button` 0 left, 1 right; None = moved over it. The program
+    /// The pointer on an icon: `button` 0 left, 1 right, 2 middle; None = moved over it. The program
     /// gets what Explorer would send it.
     pub fn pointer(&mut self, key: u64, button: Option<u8>, down: bool, x: i32, y: i32) {
         let (hwnd, uid, msg, version, rect) = {
@@ -710,6 +710,8 @@ impl Tray {
                     post(NIN_SELECT_);
                 }
             }
+            (2, true) => post(WM_MBUTTONDOWN),
+            (2, false) => post(WM_MBUTTONUP),
             (_, true) => post(WM_RBUTTONDOWN),
             (_, false) => {
                 post(WM_RBUTTONUP);

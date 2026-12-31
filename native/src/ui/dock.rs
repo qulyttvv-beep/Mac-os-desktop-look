@@ -311,6 +311,14 @@ impl Dock {
         if self.blocked() { return; }
         match *ev {
             Ev::Move(_, x, _) => self.reorder(x),
+            // like on the taskbar: another window of the app
+            Ev::Middle(_, x, y, false) if self.moving.is_none() => {
+                if let Some(Hit::Item(id)) = self.hits.at(x, y).filter(|_| self.mode == Mode::Desktop) {
+                    if !matches!(id.as_str(), "__sep" | "downloads" | "trash") {
+                        acts.push(Act::NewWindow(id));
+                    }
+                }
+            }
             Ev::Lost(_) => {
                 if self.pressed.take().is_some() {
                     self.win.dirty = true;
@@ -768,6 +776,11 @@ mod tests {
             d.event(&Ev::Down(h, 25.0, 60.0, 0), &mut acts);
             d.event(&Ev::Up(h, 26.0, 60.0, 0), &mut acts);
             assert_eq!(acts, [Act::DockClick("b".into())]);
+            acts.clear();
+            d.event(&Ev::Middle(h, 75.0, 60.0, true), &mut acts);
+            d.event(&Ev::Middle(h, 75.0, 60.0, false), &mut acts);
+            d.event(&Ev::Middle(h, 280.0, 60.0, false), &mut acts); // the Trash: nothing
+            assert_eq!(acts, [Act::NewWindow("c".into())]);
             acts.clear();
             // something took the mouse away in the middle of it
             drawn(&mut d);

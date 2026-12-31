@@ -845,6 +845,10 @@ fn fresh_environment() {
 
 /// Windows' own start of a file, an address or a program; Err is the Windows error.
 fn execute(target: &str, args: &str, dir: &str) -> std::result::Result<(), u32> {
+    execute_as(target, args, dir, PCWSTR::null())
+}
+
+fn execute_as(target: &str, args: &str, dir: &str, verb: PCWSTR) -> std::result::Result<(), u32> {
     let t = WStr::new(target);
     let a = WStr::new(args);
     let d = if dir.is_empty() || !std::path::Path::new(dir).is_dir() { start_dir(target) } else { Some(dir.to_string()) };
@@ -854,6 +858,7 @@ fn execute(target: &str, args: &str, dir: &str) -> std::result::Result<(), u32> 
     let mut i = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOASYNC | if address { 0 } else { SEE_MASK_FLAG_NO_UI },
+        lpVerb: verb,
         lpFile: t.pcwstr(),
         lpParameters: if args.is_empty() { PCWSTR::null() } else { a.pcwstr() },
         lpDirectory: d.as_ref().map(|d| d.pcwstr()).unwrap_or(PCWSTR::null()),
@@ -882,6 +887,15 @@ pub fn quoted(path: &str) -> String {
 
 /// `open_path` in a folder of its own ("" = the program's).
 pub fn open_in(target: &str, args: &str, dir: &str) {
+    start(target, args, dir, false);
+}
+
+/// Start a program as administrator: Windows asks the owner first.
+pub fn open_as_admin(target: &str, args: &str) {
+    start(target, args, "", true);
+}
+
+fn start(target: &str, args: &str, dir: &str, admin: bool) {
     let (target, args, dir) = (target.to_string(), args.to_string(), dir.to_string());
     unsafe {
         // the click was ours: what starts now may come to the front
@@ -893,7 +907,7 @@ pub fn open_in(target: &str, args: &str, dir: &str) {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         }
         fresh_environment();
-        let mut r = execute(&target, &args, &dir);
+        let mut r = execute_as(&target, &args, &dir, if admin { w!("runas") } else { PCWSTR::null() });
         if r.is_err() && target.to_lowercase().starts_with("shell:appsfolder\\") {
             r = execute("explorer.exe", &target, "");
         }

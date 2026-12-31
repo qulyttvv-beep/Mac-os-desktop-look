@@ -93,6 +93,11 @@ impl MenuBar {
                     acts.push(Act::Extra { key, button: Some(b), down: false, mon: self.mon });
                 }
             }
+            Ev::Middle(_, x, _, down) => {
+                if let Some(Item::Extra(key)) = self.item_at(x) {
+                    acts.push(Act::Extra { key, button: Some(2), down, mon: self.mon });
+                }
+            }
             Ev::Leave(_) => {
                 if self.over.take().is_some() {
                     acts.push(Act::Extra { key: 0, button: None, down: false, mon: self.mon });

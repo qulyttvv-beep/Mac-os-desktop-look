@@ -47,6 +47,8 @@ pub enum Ev {
     Setting,
     Session(u32),
     TaskbarCreated,
+    /// The middle button, down or up again.
+    Middle(HWND, f32, f32, bool),
     /// The mouse no longer belongs to a window it was pressed in (after `Up`, or instead of
     /// it when something else took it away).
     Lost(HWND),
@@ -144,6 +146,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_CAPTURECHANGED => {
             push(Ev::Lost(h));
+            LRESULT(0)
+        }
+        WM_MBUTTONDOWN | WM_MBUTTONUP => {
+            let (x, y) = xy(h, l);
+            push(Ev::Middle(h, x, y, m == WM_MBUTTONDOWN));
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {

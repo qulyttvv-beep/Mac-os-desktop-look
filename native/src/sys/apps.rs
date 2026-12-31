@@ -895,6 +895,27 @@ impl Apps {
         }
     }
 
+    /// How to start an item's program once more. None: it is one of our own windows, or runs
+    /// inside another program that cannot say how.
+    pub fn start_spec(&self, pinned: &[Value], id: &str) -> Option<Value> {
+        let (item, _) = self.find_item(pinned, id)?;
+        let p = item.or_else(|| self.pin_running(id.strip_prefix("run:")?))?;
+        Some(p["launch"].clone()).filter(|l| matches!(l["type"].as_str(), Some("path" | "appid" | "cmd" | "explorer" | "uri")))
+    }
+
+    /// The same for an administrator: only for programs with a file of their own.
+    pub fn admin_spec(&self, pinned: &[Value], id: &str) -> Option<(String, String)> {
+        let l = self.start_spec(pinned, id)?;
+        let v = l["value"].as_str().unwrap_or("").to_string();
+        let low = v.to_lowercase();
+        match l["type"].as_str()? {
+            "cmd" => Some((v, l["args"].as_str().unwrap_or("").to_string())),
+            "path" if low.ends_with(".exe") || low.ends_with(".lnk") => Some((v, String::new())),
+            "appid" => Some((self.exe_of(pinned, id), String::new())).filter(|e| !e.0.is_empty()),
+            _ => None,
+        }
+    }
+
     /// Open files with an item's app (they were dropped on its icon). False: it takes none.
     pub fn open_with(&self, pinned: &[Value], id: &str, files: &[String]) -> bool {
         let Some((item, rs)) = self.find_item(pinned, id) else { return false };
@@ -1114,6 +1135,11 @@ mod tests {
         assert_eq!(a.app_ids(&pins, shop), ["Shop!App"]);
         assert_eq!(a.exe_of(&pins, shop), "");
         assert!(a.app_ids(&pins, "nobody").is_empty() && a.exe_of(&pins, "nobody").is_empty());
+        assert_eq!(a.admin_spec(&pins, "browser"), Some(("C:\\p\\chrome.exe".into(), String::new())));
+        assert_eq!(a.start_spec(&pins, shop).unwrap()["type"], "appid");
+        assert_eq!(a.admin_spec(&pins, shop), None, "Windows does not start Store apps that way");
+        let ours = [json!({"id": "launchpad", "launch": {"type": "internal", "value": "launchpad"}})];
+        assert_eq!(a.start_spec(&ours, "launchpad"), None);
         a.running = vec![run("host:7", "javaw.exe", "", true, vec![w(7, "javaw.exe", "", "Game")])];
         assert_eq!(a.exe_of(&pins, "run:host:7"), "", "a game in Java does not open files with java");
         assert!(!a.open_with(&pins, "run:host:7", &["C:\\x.txt".into()]));
