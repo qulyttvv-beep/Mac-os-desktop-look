@@ -4,11 +4,11 @@
 static const float Y0 = -.82, Y1 = .62, R0 = .48, R1 = .655;
 // middle and size of each paper ball
 float4 ball(float i) {
-  if (i < 1.) return float4(-.29, .60, .12, .235);
-  if (i < 2.) return float4(.27, .62, .16, .245);
-  if (i < 3.) return float4(-.05, .78, -.10, .255);
-  if (i < 4.) return float4(-.01, .56, .33, .205);
-  return float4(.30, .66, -.24, .22);
+  if (i < 1.) return float4(-.29, .55, .12, .235);
+  if (i < 2.) return float4(.27, .57, .16, .245);
+  if (i < 3.) return float4(-.05, .66, -.12, .25);
+  if (i < 4.) return float4(-.01, .51, .33, .205);
+  return float4(.32, .60, -.24, .22);
 }
 // a sheet crumpled into a ball: a sphere cut by random planes, creased where they meet
 float crumple(float3 p, float r, float seed) {
@@ -27,7 +27,7 @@ float crumple(float3 p, float r, float seed) {
 float2 map(float3 p) {
   float k = (p.y - Y0) / (Y1 - Y0), rad = lerp(R0, R1, k), l = length(p.xz);
   float th = atan2(p.z, p.x);
-  float rib = .016 * cos(th * 24.) * smoothstep(1., .93, k) * smoothstep(.0, .07, k);
+  float rib = .021 * cos(th * 24.) * smoothstep(1., .93, k) * smoothstep(.0, .07, k);
   float wall = (abs(l - rad - rib) - .014) * .84;
   wall = max(wall, abs(p.y - (Y0 + Y1) * .5) - (Y1 - Y0) * .5);
   float2 r = float2(wall, 1);
@@ -46,5 +46,7 @@ Mat mat(float id, float3 p, float3 n) {
   if (id < 1.5) { Mat m = body(hex(0xf2f5fa), .05, .28); m.glass = .55; return m; }
   if (id < 2.5) return body(hex(0xc9d2de), .05, .25);
   if (id < 3.5) return body(hex(0xdfe3ea), .06, .16);
-  return body(hex(0xbab8b2), .01, .7);
+  // paper: it lies right under the lamp, so white would burn out; one sheet is a yellow one
+  float4 b = ball(1.5);
+  return body(length(p - b.xyz) < b.w * 1.12 ? hex(0xb39a45) : hex(0x94928d), .01, .7);
 }

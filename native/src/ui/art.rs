@@ -142,31 +142,6 @@ fn finish(sum: &[[f32; 4]], samples: f32) -> Vec<u8> {
     out
 }
 
-/// The light maps of sys/relief.rs: averages, not colours for the screen.
-fn finish_light(sum: &[[f32; 4]], samples: f32) -> Vec<u8> {
-    let n = BIG / 256;
-    let mut out = vec![255u8; 256 * 256 * 4];
-    for y in 0..256 {
-        for x in 0..256 {
-            let mut a = [0f32; 4];
-            for j in 0..n {
-                for i in 0..n {
-                    let s = sum[(y * n + j) * BIG + x * n + i];
-                    for c in 0..4 {
-                        a[c] += s[c] / samples / (n * n) as f32;
-                    }
-                }
-            }
-            let o = (y * 256 + x) * 4;
-            let k = a[2].max(1e-4);
-            out[o] = (a[2] * 255.0 + 0.5) as u8;
-            out[o + 1] = ((a[1] / k).sqrt().min(1.0) * 255.0 + 0.5) as u8;
-            out[o + 2] = ((a[0] / k * 0.5).min(1.0) * 255.0 + 0.5) as u8;
-        }
-    }
-    out
-}
-
 fn bake(out: &Path, keys: Option<&str>, samples: u32) -> Result<()> {
     let Some(dir) = tools() else {
         crate::log!("[art] tools/icons not found");
@@ -238,7 +213,7 @@ fn bake(out: &Path, keys: Option<&str>, samples: u32) -> Result<()> {
                 }
             }
         }
-        let px = if key.starts_with("light") { finish_light(&sum, samples as f32) } else { finish(&sum, samples as f32) };
+        let px = finish(&sum, samples as f32);
         let ok = crate::gfx::save_png(&wic, &out.join(format!("{key}.png")), 256, 256, &px, true).is_ok();
         crate::log!("[art] {key}: {} compile {compiled:.1} s, {samples} samples in {:.1} s ({passes} passes, GPU {:.1} s, longest {worst:.1} ms)", if ok { "ok" } else { "not written" }, t0.elapsed().as_secs_f32(), busy / 1000.0);
     }

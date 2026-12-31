@@ -2,6 +2,7 @@
 #define BOUNCES 9
 #define INSIDE 1
 #define STRIP 3.
+#define LAMP -.35
 static const float3 BC = float3(0, 0, .57);
 static const float BR = .67;
 float2 map(float3 p) {
@@ -27,7 +28,7 @@ float3 inside(float3 o, float3 d, float t) {
       float edge = smoothstep(.42, .04, abs(z));
       float den = (h > 0. ? exp(-h * 5.2) : exp(h * 42.)) * 2.1 + exp(-h * h * 3200.) * 9.;
       float m = saturate(p.x * .75 + .5);
-      float3 c = k == 0 ? lerp(float3(1, .55, .03), float3(1, .16, .10), m) : k == 1 ? lerp(float3(1, .05, .20), float3(.62, .03, .95), m) : lerp(float3(.30, .10, 1), float3(.0, .55, 1), m);
+      float3 c = k == 0 ? lerp(float3(1.5, .62, .04), float3(1.5, .22, .10), m) : k == 1 ? lerp(float3(1, .05, .20), float3(.62, .03, .95), m) : lerp(float3(.30, .10, 1), float3(.0, .55, 1), m);
       L += c * den * edge * f * dt;
     }
   }

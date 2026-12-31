@@ -27,6 +27,10 @@ Texture2D<float4> uAcc : register(t0); // the sum so far
 #ifndef TILT
 #define TILT 0.
 #endif
+// how far in the lamp begins to fade, seen in a mirror: a hard window or a soft glow
+#ifndef LAMP
+#define LAMP .82
+#endif
 
 static const float PI = 3.14159265;
 
@@ -124,7 +128,7 @@ float3 studio(float3 o, float3 d, bool key) {
     if (dn < 0.) {
       float3 q = o + d * (dot(KEY_P - o, KEY_N) / dn) - KEY_P;
       float2 e = abs(float2(dot(q, KEY_U) / dot(KEY_U, KEY_U), dot(q, KEY_V) / dot(KEY_V, KEY_V)));
-      c += KEY_L * smoothstep(1., .82, e.x) * smoothstep(1., .82, e.y) * 1.25;
+      c += KEY_L * smoothstep(1., LAMP, e.x) * smoothstep(1., LAMP, e.y) * 1.25;
     }
   }
   return c;
@@ -240,7 +244,6 @@ void eye(float2 uv, out float3 o, out float3 d) {
   d = normalize(float3(q.x, -q.y, 0) - e); o = e + d * ((e.z - 1.6) / -d.z);
   o.yz = rot(o.yz, -TILT); d.yz = rot(d.yz, -TILT); // TILT: seen from above by so much
 }
-#ifndef LIGHT
 float4 psBake(VO i) : SV_Target {
   gPix = uint2(i.pos.xy) + uint2(uTile.xy);
   float4 sum = uAcc.Load(int3(i.pos.xy, 0));
@@ -254,4 +257,3 @@ float4 psBake(VO i) : SV_Target {
   }
   return sum;
 }
-#endif
