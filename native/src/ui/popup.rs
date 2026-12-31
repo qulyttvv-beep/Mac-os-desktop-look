@@ -6,6 +6,8 @@ use crate::app::{Act, State};
 use crate::gfx::{Align, Glass, R};
 use serde_json::json;
 
+mod prefs;
+
 const PAD: f32 = 26.0;
 const ROW: f32 = 22.0;
 
@@ -45,6 +47,7 @@ enum H {
     Act(Act),
     Slider(u32, R),
     Month(i32),
+    Page(usize),
 }
 
 pub struct Popup {
@@ -60,6 +63,7 @@ pub struct Popup {
     month: i32, // months from now (calendar)
     scroll: f32,
     content_h: f32,
+    page: usize, // the section of Desktop Settings
     hover: Option<(f32, f32)>,
     copied: u8,
 }
@@ -68,7 +72,7 @@ pub const KINDS: [&str; 15] = ["Currents", "Galaxies", "Ribbons", "Petals", "Mag
 
 impl Popup {
     pub fn new(gpu: &Gpu) -> Popup {
-        Popup { win: Win::new(gpu, Style::Popup, "Mac Desktop Popup"), kind: None, items: vec![], hi: None, hits: Hits::default(), anchor: (0, 0, false), size: (0.0, 0.0), drag: None, drag_sent: 0.0, month: 0, scroll: 0.0, content_h: 0.0, hover: None, copied: 0 }
+        Popup { win: Win::new(gpu, Style::Popup, "Mac Desktop Popup"), kind: None, items: vec![], hi: None, hits: Hits::default(), anchor: (0, 0, false), size: (0.0, 0.0), drag: None, drag_sent: 0.0, month: 0, scroll: 0.0, content_h: 0.0, page: 0, hover: None, copied: 0 }
     }
     pub fn is_open(&self) -> bool {
         self.kind.is_some() && self.win.shown
@@ -85,6 +89,15 @@ impl Popup {
     }
     pub fn animating(&self) -> bool {
         false
+    }
+    /// The section Desktop Settings opens on, by the start of its name (else the last one).
+    pub fn choose_page(&mut self, st: &State, name: &str) {
+        if let Some(i) = prefs::find(st, name) {
+            self.page = i;
+        }
+    }
+    pub fn page_name(&self, st: &State) -> String {
+        prefs::name(st, self.page)
     }
     pub fn close(&mut self) {
         self.kind = None;
@@ -103,6 +116,7 @@ impl Popup {
         self.month = 0;
         self.scroll = 0.0;
         self.hi = None;
+        self.hover = None;
         self.copied = 0;
         self.kind = Some(kind);
         self.anchor = (x, if above { y - 4 } else { y }, right);
@@ -165,7 +179,7 @@ impl Popup {
             Kind::Settings => {
                 let m = monitor_rect_at(ax, ay);
                 let max = ((m.bottom - ay) as f32 / scale - PAD * 2.0 - 30.0).max(300.0);
-                (400.0, settings_height().min(max))
+                (prefs::SIZE.0, prefs::SIZE.1.min(max))
             }
             Kind::Wallpaper => (436.0, 560.0),
             Kind::Confirm(_) => (300.0, 132.0),
@@ -249,6 +263,11 @@ impl Popup {
                         self.month += d;
                         self.win.dirty = true;
                     }
+                    Some(H::Page(i)) => {
+                        self.page = i;
+                        self.scroll = 0.0;
+                        self.win.dirty = true;
+                    }
                     _ => {}
                 }
             }
@@ -275,6 +294,12 @@ impl Popup {
                 let n = self.items.len();
                 match vk {
                     0x1b => acts.push(Act::ClosePopup),
+                    0x28 | 0x26 if matches!(self.kind, Some(Kind::Settings)) => {
+                        let last = prefs::count(st) - 1;
+                        self.page = if vk == 0x28 { (self.page + 1).min(last) } else { self.page.min(last).saturating_sub(1) };
+                        self.scroll = 0.0;
+                        self.win.dirty = true;
+                    }
                     0x28 | 0x26 if n > 0 => {
                         let mut i = self.hi.unwrap_or(if vk == 0x28 { n - 1 } else { 0 });
                         for _ in 0..n {
@@ -313,6 +338,7 @@ impl Popup {
         let month = self.month;
         let copied = self.copied;
         let scroll = self.scroll;
+        let page = self.page;
         let hover = self.hover;
         let mut content_h = self.content_h;
         let hits = &mut self.hits;
@@ -361,7 +387,7 @@ impl Popup {
                 Kind::Battery => paint_battery(p, hits, st, panel),
                 Kind::About => paint_about(p, hits, st, panel),
                 Kind::Settings => {
-                    content_h = paint_settings(p, hits, st, panel, scroll);
+                    content_h = prefs::paint(p, hits, st, panel, page, scroll, hover);
                 }
                 Kind::Wallpaper => paint_wallpaper(p, hits, st, panel, hover),
                 Kind::Confirm(op) => paint_confirm(p, hits, st, panel, op),
@@ -1051,159 +1077,6 @@ fn paint_eqsetup(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hover:
     let msg = if linked { "Connected. The equalizer now works on YouTube." } else { "Waiting for Chrome…" };
     p.text_in(msg, R::new(x + 18.0, y, w - 18.0 - 96.0, 26.0), 12.5, 500, th.text(), Align::Left);
     button(p, hits, R::new(x + w - 84.0, y, 84.0, 26.0), "Done", Act::ClosePopup, linked, hover, dark);
-}
-
-// ------------------------------------------------------------------ Desktop Settings
-enum Row {
-    Head(&'static str),
-    Toggle(&'static str, &'static str, bool),
-    Seg(&'static str, &'static str, &'static [(&'static str, &'static str)]),
-    Slider(&'static str, u32),
-}
-
-fn settings_rows() -> Vec<Row> {
-    use Row::*;
-    vec![
-        Head("Dock"),
-        Toggle("Automatically hide the Dock", "dock.autohide", true),
-        Toggle("Magnification", "dock.magnify", true),
-        Slider("Size", 2),
-        Slider("Magnification size", 3),
-        Toggle("Recent items in the icons' menus", "dock.recent", true),
-        Toggle("Windows key + number opens its icons", "dock.numbers", true),
-        Head("Menu Bar"),
-        Toggle("Reserve space for the menu bar", "menubar.reserve", true),
-        Toggle("Show on all displays", "menubar.allDisplays", false),
-        Toggle("24-hour clock", "menubar.clock24", false),
-        Toggle("Show seconds", "menubar.seconds", false),
-        Toggle("Show the date", "menubar.showDate", true),
-        Toggle("Show battery", "menubar.showBattery", true),
-        Toggle("Show icons of other programs", "menubar.extras", true),
-        Toggle("Show the keyboard language", "menubar.input", true),
-        Head("Appearance"),
-        Toggle("Liquid Glass", "appearance.liquidGlass", true),
-        Seg("Widgets", "appearance.widgetStyle", &[("Glass", "glass"), ("Classic", "classic")]),
-        Head("Wallpaper"),
-        Toggle("Live wallpaper", "wallpaper.on", true),
-        Seg("Quality", "wallpaper.quality", &[("Low", "low"), ("Balanced", "balanced"), ("High", "high")]),
-        Seg("Frame rate", "wallpaper.fps", &[("30", "30"), ("60", "60"), ("Max", "max")]),
-        Toggle("React to music", "wallpaper.audio", true),
-        Toggle("React to the pointer", "wallpaper.mouse", true),
-        Toggle("Show over everything when idle", "screensaver.on", true),
-        Seg("Idle after", "screensaver.minutes", &[("2 min", "2"), ("5 min", "5"), ("10 min", "10")]),
-        Head("Desktop"),
-        Toggle("Hide the Windows taskbar", "hideTaskbar", true),
-        Toggle("Hide desktop icons", "desktop.hideIcons", false),
-        Toggle("Windows key opens Launchpad", "startMenu.winKey", true),
-        Toggle("Open at login", "openAtLogin", false),
-        Head("Games"),
-        Toggle("Keep borderless games up with Dock", "games.keep", true),
-        Head("Notifications"),
-        Toggle("Mac-style notifications", "notifications.mac", true),
-        Head("Widgets"),
-        Toggle("Clock", "widgets.clock.on", true),
-        Toggle("Weather", "widgets.weather.on", true),
-        Toggle("Calendar", "widgets.calendar.on", true),
-        Toggle("System", "widgets.system.on", true),
-        Toggle("Notes", "widgets.notes.on", true),
-    ]
-}
-
-fn settings_height() -> f32 {
-    let mut h = 50.0;
-    for r in settings_rows() {
-        h += match r {
-            Row::Head(_) => 34.0,
-            _ => 32.0,
-        };
-    }
-    h + 12.0
-}
-
-fn get_path<'a>(v: &'a serde_json::Value, path: &str) -> &'a serde_json::Value {
-    let mut o = v;
-    for k in path.split('.') {
-        o = &o[k];
-    }
-    o
-}
-
-fn paint_settings(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, scroll: f32) -> f32 {
-    let dark = st.dark;
-    let th = Theme { dark };
-    let x = panel.x + 18.0;
-    let w = panel.w - 36.0;
-    p.text("Desktop Settings", x, panel.y + 16.0, 16.0, 700, th.text(), 0.0);
-    let top = panel.y + 50.0;
-    p.fill(R::new(panel.x, top - 1.0, panel.w, 1.0), th.sep());
-    p.push_clip(R::new(panel.x, top, panel.w, panel.h - (top - panel.y) - 6.0));
-    let mut y = top + 4.0 - scroll;
-    let s = &st.settings;
-    let clip_b = panel.b() - 6.0;
-    for row in settings_rows() {
-        match row {
-            Row::Head(t) => {
-                y += 8.0;
-                p.text(t, x, y + 6.0, 11.5, 700, th.text2(), 0.0);
-                y += 26.0;
-            }
-            Row::Toggle(label, path, def) => {
-                let on = get_path(s, path).as_bool().unwrap_or(def);
-                p.text_in(label, R::new(x, y, w - 50.0, 30.0), 13.0, 400, th.text(), Align::Left);
-                let tr = R::new(x + w - 38.0, y + 4.0, 38.0, 22.0);
-                toggle(p, tr, on, dark);
-                if y + 30.0 > top && y < clip_b {
-                    hits.add(R::new(x, y, w, 30.0), H::Act(Act::Set(path.into(), json!(!on))));
-                }
-                y += 32.0;
-            }
-            Row::Seg(label, path, opts) => {
-                let cur = get_path(s, path);
-                let cur = match cur {
-                    serde_json::Value::Number(n) => n.to_string(),
-                    serde_json::Value::String(s) => s.clone(),
-                    _ => String::new(),
-                };
-                let sel = opts.iter().position(|o| o.1 == cur).unwrap_or(if path == "wallpaper.quality" || path == "screensaver.minutes" { 1 } else { 0 });
-                p.text_in(label, R::new(x, y, 120.0, 30.0), 13.0, 400, th.text(), Align::Left);
-                let acts: Vec<(&str, Act)> = opts
-                    .iter()
-                    .map(|(l, v)| {
-                        let val = match v.parse::<u32>() {
-                            Ok(n) => json!(n),
-                            Err(_) => json!(v),
-                        };
-                        (*l, Act::Set(path.into(), val))
-                    })
-                    .collect();
-                let sw = 66.0 * opts.len() as f32;
-                let mut tmp = Hits::default();
-                seg(p, &mut tmp, R::new(x + w - sw, y + 3.0, sw, 24.0), &acts, sel, dark);
-                if y + 30.0 > top && y < clip_b {
-                    hits.list.extend(tmp.list);
-                }
-                y += 32.0;
-            }
-            Row::Slider(label, id) => {
-                let v = match id {
-                    2 => ((s["dock"]["size"].as_f64().unwrap_or(52.0) as f32 - 24.0) / 72.0).clamp(0.0, 1.0),
-                    _ => ((s["dock"]["magnifyScale"].as_f64().unwrap_or(1.75) as f32 - 1.0) / 1.5).clamp(0.0, 1.0),
-                };
-                p.text_in(label, R::new(x, y, 140.0, 30.0), 13.0, 400, th.text(), Align::Left);
-                let sr = R::new(x + w - 200.0, y + 9.0, 200.0, 12.0);
-                p.rrect(sr, 6.0, if dark { C::white(0.14) } else { C::black(0.08) });
-                p.rrect(R::new(sr.x, sr.y, (sr.w * v).max(sr.h), sr.h), 6.0, crate::gfx::ACCENT);
-                p.circle(sr.x + 6.0 + (sr.w - 12.0) * v, sr.cy(), 9.0, C::black(0.15));
-                p.circle(sr.x + 6.0 + (sr.w - 12.0) * v, sr.cy() - 0.5, 8.5, C::white(1.0));
-                if y + 30.0 > top && y < clip_b {
-                    hits.add(R::new(sr.x - 8.0, y, sr.w + 16.0, 30.0), H::Slider(id, sr));
-                }
-                y += 32.0;
-            }
-        }
-    }
-    p.pop_clip();
-    y + scroll - top + 12.0 + 50.0
 }
 
 // ------------------------------------------------------------------ wallpaper picker

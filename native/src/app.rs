@@ -1577,11 +1577,15 @@ impl App {
     fn act(&mut self, a: Act) {
         match a {
             Act::Open(what) => {
-                let keep_popup = matches!(what.as_str(), "about" | "settings" | "wallpaper" | "eqsetup" | "music");
+                let (what, part) = match what.split_once(':') {
+                    Some((w, p)) => (w, Some(p)),
+                    None => (what.as_str(), None),
+                };
+                let keep_popup = matches!(what, "about" | "settings" | "wallpaper" | "eqsetup" | "music");
                 if !keep_popup {
                     self.close_popup();
                 }
-                match what.as_str() {
+                match what {
                     "spotlight" => {
                         if self.spot.win.shown {
                             self.spot.hide();
@@ -1605,9 +1609,16 @@ impl App {
                     "about" | "settings" | "wallpaper" | "eqsetup" | "music" => {
                         self.close_popup();
                         let (x, y) = self.centre_anchor();
-                        let k = match what.as_str() {
+                        let k = match what {
                             "about" => Kind::About,
-                            "settings" => Kind::Settings,
+                            "settings" => {
+                                // ("settings:displays" opens that section)
+                                if let Some(p) = part {
+                                    self.popup.choose_page(&self.st, p);
+                                }
+                                self.bright.refresh();
+                                Kind::Settings
+                            }
                             "eqsetup" => {
                                 self.st.info.eq_linked = crate::eqhost::linked();
                                 self.t_eqlink = 0.0;

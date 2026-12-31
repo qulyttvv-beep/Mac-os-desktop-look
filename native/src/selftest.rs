@@ -206,7 +206,6 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
         ("wifi", Kind::Wifi, right - 60, true),
         ("about", Kind::About, cx, false),
         ("settings", Kind::Settings, cx, false),
-        ("settings-end", Kind::Settings, cx, false),
         ("wallpaper", Kind::Wallpaper, cx, false),
         ("confirm", Kind::Confirm("restart".into()), cx, false),
         ("eqsetup", Kind::EqSetup, cx, false),
@@ -222,12 +221,27 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
             pop.paint(&gpu, &st);
             pop.event(&gpu, &st, &e, &mut acts);
         }
-        if name == "settings-end" {
-            pop.paint(&gpu, &st);
-            pop.event(&gpu, &st, &Ev::Wheel(pop.win.hwnd, -100.0), &mut vec![]);
-        }
         pop.win.capture = Some(save(name));
         pop.paint(&gpu, &st);
+        pop.close();
+    }
+
+    // every section of Desktop Settings
+    let mut name = String::new();
+    for i in 0..30 {
+        pop.open(&gpu, &st, Kind::Settings, cx, by + 60, false, false);
+        pop.paint(&gpu, &st);
+        if i > 0 {
+            pop.event(&gpu, &st, &Ev::Key(pop.win.hwnd, 0x28, true), &mut vec![]);
+        }
+        let now = pop.page_name(&st);
+        if now == name {
+            pop.close();
+            break;
+        }
+        pop.win.capture = Some(save(&format!("settings-{i:02}")));
+        pop.paint(&gpu, &st);
+        name = now;
         pop.close();
     }
 

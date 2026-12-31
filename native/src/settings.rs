@@ -15,6 +15,11 @@ pub fn defaults() -> Value {
       "wallpaper": { "on": true, "scene": "obsidian", "span": false, "quality": "balanced", "fps": 60, "audio": true, "mouse": true },
       "hideTaskbar": true,
       "openAtLogin": true,
+      "boot": { "on": true, "sound": true },
+      "lock": { "mac": true, "picture": true, "afterIdle": false, "windowsAfter": 0 },
+      "airpods": { "card": true, "earPause": true, "lowBattery": true },
+      "brightness": { "keys": true },
+      "bagley": { "on": true, "voice": true, "lang": "auto", "local": true, "timers": [] },
       "widgets": {
         "clock": { "on": true, "x": null, "y": null },
         "weather": { "on": true, "x": null, "y": null, "city": "", "units": "auto" },
