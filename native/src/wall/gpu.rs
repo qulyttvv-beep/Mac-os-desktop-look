@@ -50,23 +50,30 @@ pub struct G {
     rast: ID3D11RasterizerState,
 }
 
-/// Compiled shader bytecode, cached on disk (compiling the big field shader takes a
-/// while; the cache makes every later start instant).
-pub fn compile(src: &str, entry: &str, target: &str) -> Result<Vec<u8>> {
-    let full = format!("{HEADER}
-{src}");
+fn cache_file(full: &str, entry: &str, target: &str) -> std::path::PathBuf {
     let mut hsh: u64 = 0xcbf29ce484222325;
     for b in full.bytes().chain(entry.bytes()).chain(target.bytes()).chain(b"v1".iter().copied()) {
         hsh ^= b as u64;
         hsh = hsh.wrapping_mul(0x100000001b3);
     }
-    let dir = crate::util::data_dir().join("shaders");
-    let path = dir.join(format!("{hsh:016x}.cso"));
-    if let Ok(b) = std::fs::read(&path) {
-        if !b.is_empty() {
-            return Ok(b);
-        }
+    crate::util::data_dir().join("shaders").join(format!("{hsh:016x}.cso"))
+}
+
+/// The bytecode of a shader if it was compiled before.
+pub fn cached(src: &str, entry: &str, target: &str) -> Option<Vec<u8>> {
+    std::fs::read(cache_file(&format!("{HEADER}\n{src}"), entry, target)).ok().filter(|b| !b.is_empty())
+}
+
+/// Compiled shader bytecode, cached on disk (compiling the big field shader takes a
+/// while; the cache makes every later start instant).
+pub fn compile(src: &str, entry: &str, target: &str) -> Result<Vec<u8>> {
+    if let Some(b) = cached(src, entry, target) {
+        return Ok(b);
     }
+    let full = format!("{HEADER}
+{src}");
+    let dir = crate::util::data_dir().join("shaders");
+    let path = cache_file(&full, entry, target);
     let t0 = std::time::Instant::now();
     unsafe {
         let mut code = None;

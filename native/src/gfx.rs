@@ -284,6 +284,58 @@ struct GlassCb {
     c: [f32; 4],
 }
 
+/// Parameters (float4) an effect can take.
+pub const FX_PARAMS: usize = 16;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct FxCb {
+    view: [f32; 4],
+    map: [f32; 4],
+    c: [f32; 4],
+    p: [[f32; 4]; FX_PARAMS],
+}
+
+const FX_HLSL: &str = r#"
+cbuffer Fx : register(b0) {
+  float4 uView; // the rectangle: w h in DIPs, px per DIP, opacity
+  float4 uMap;  // uv of the rectangle -> uv of the wallpaper: xy + uv * zw
+  float4 uC;    // dark, there is a wallpaper, -, -
+  float4 P[16]; // the caller's
+};
+Texture2D uBack : register(t0); // the wallpaper behind the window, small
+Texture2D uTex : register(t1);  // a picture of the caller's
+float3 backdrop(float2 uv) {
+  if (uC.y > .5) return uBack.SampleLevel(lin, uMap.xy + uv * uMap.zw, 0).rgb;
+  return uC.x > .5 ? float3(.13, .13, .15) : float3(.86, .86, .88);
+}
+"#;
+const FX_MAIN: &str = r#"
+float4 ps(VO i) : SV_Target { return fx(i.uv, i.uv * uView.xy) * uView.w; }
+"#;
+
+/// A pixel shader drawn into a rectangle of a surface (see Paint::effect). Its source
+/// defines `float4 fx(float2 uv, float2 p)`, with uv 0..1 and p in DIPs over the rectangle,
+/// and returns premultiplied colour. It can use everything in wall::gpu::HEADER and
+/// FX_HLSL above.
+pub struct Effect {
+    ps: ID3D11PixelShader,
+}
+
+fn fx_source(src: &str) -> String {
+    format!("{FX_HLSL}\n{src}\n{FX_MAIN}")
+}
+/// Compile an effect into the disk cache ahead of time (from a quiet thread: a ray marcher
+/// can take the compiler a second or more).
+pub fn warm_effect(src: &str) {
+    let _ = crate::wall::gpu::compile(&fx_source(src), "ps", "ps_5_0");
+}
+
+struct FxPipe {
+    vs: ID3D11VertexShader,
+    cb: ID3D11Buffer,
+}
+
 struct GlassPipe {
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
@@ -322,6 +374,7 @@ pub struct Gpu {
     pub family: Vec<u16>,
     brush: ID2D1SolidColorBrush,
     glass: GlassPipe,
+    fx: RefCell<Option<FxPipe>>,
     pub backdrop: RefCell<Backdrop>,
     formats: RefCell<HashMap<(u32, u32, bool), IDWriteTextFormat>>,
     layouts: RefCell<HashMap<(String, u32, u32, u32, u8, bool), (IDWriteTextLayout, u64)>>,
@@ -427,6 +480,7 @@ impl Gpu {
                 family: wide("Segoe UI Variable Text"),
                 brush,
                 glass,
+                fx: RefCell::new(None),
                 backdrop: RefCell::new(Backdrop { tex: None, srv: None, w: 0, h: 0, origin: (0.0, 0.0), size: (1.0, 1.0), ver: 0, luma: vec![] }),
                 formats: RefCell::new(HashMap::new()),
                 layouts: RefCell::new(HashMap::new()),
@@ -754,6 +808,52 @@ impl Gpu {
         (self.layouts.borrow().len(), self.svgs.borrow().len())
     }
 
+    // -------------------------------------------------------------- effects
+    /// An effect, compiled now if it was never compiled before (see warm_effect).
+    pub fn effect(&self, src: &str) -> Result<Effect> {
+        let code = crate::wall::gpu::compile(&fx_source(src), "ps", "ps_5_0")?;
+        self.effect_from(&code)
+    }
+    /// An effect only if its bytecode is on disk already: nothing here waits for a compiler.
+    pub fn effect_cached(&self, src: &str) -> Option<Effect> {
+        let code = crate::wall::gpu::cached(&fx_source(src), "ps", "ps_5_0")?;
+        self.effect_from(&code).ok()
+    }
+    fn effect_from(&self, code: &[u8]) -> Result<Effect> {
+        unsafe {
+            if self.fx.borrow().is_none() {
+                let vsb = crate::wall::gpu::compile("", "vsFull", "vs_5_0")?;
+                let (mut vs, mut cb) = (None, None);
+                self.device.CreateVertexShader(&vsb, None, Some(&mut vs))?;
+                self.device.CreateBuffer(
+                    &D3D11_BUFFER_DESC { ByteWidth: std::mem::size_of::<FxCb>() as u32, Usage: D3D11_USAGE_DYNAMIC, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32, ..Default::default() },
+                    None,
+                    Some(&mut cb),
+                )?;
+                *self.fx.borrow_mut() = Some(FxPipe { vs: vs.unwrap(), cb: cb.unwrap() });
+            }
+            let mut ps = None;
+            self.device.CreatePixelShader(code, None, Some(&mut ps))?;
+            Ok(Effect { ps: ps.unwrap() })
+        }
+    }
+
+    /// Premultiplied BGRA pixels as a texture an effect can sample (uTex).
+    pub fn texture(&self, w: u32, h: u32, bgra: &[u8]) -> Option<ID3D11ShaderResourceView> {
+        if bgra.len() < (w * h * 4) as usize || w == 0 || h == 0 {
+            return None;
+        }
+        unsafe {
+            let desc = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_IMMUTABLE, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..Default::default() };
+            let init = D3D11_SUBRESOURCE_DATA { pSysMem: bgra.as_ptr() as _, SysMemPitch: w * 4, SysMemSlicePitch: 0 };
+            let mut tex = None;
+            self.device.CreateTexture2D(&desc, Some(&init), Some(&mut tex)).ok()?;
+            let mut srv = None;
+            self.device.CreateShaderResourceView(&tex?, None, Some(&mut srv)).ok()?;
+            srv
+        }
+    }
+
     // -------------------------------------------------------------- images
     /// Decode an image file into a D2D bitmap, scaled down to fit `max` px.
     pub fn load_image(&self, path: &std::path::Path, max: u32) -> Option<Image> {
@@ -903,6 +1003,13 @@ impl Gpu {
 }
 
 pub fn asset(name: &str) -> std::path::PathBuf {
+    #[cfg(test)]
+    {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(name);
+        if p.exists() {
+            return p;
+        }
+    }
     let d = exe_dir();
     for c in [d.join("assets").join(name), d.join("..").join("..").join("assets").join(name), d.join("..").join("assets").join(name)] {
         if c.exists() {
@@ -1252,6 +1359,14 @@ impl<'a> Paint<'a> {
             self.dc().DrawBitmap(&img.bmp, Some(&r.d2d()), opacity * self.alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
         }
     }
+    /// An image turned in space around its middle: `rx` radians tips its top away, `ry` turns
+    /// its right side away. The eye is `r`'s size times 3.2 in front of it.
+    pub fn image_tilt(&mut self, img: &Image, r: R, rx: f32, ry: f32, opacity: f32) {
+        let m = tilt(r, rx, ry);
+        unsafe {
+            self.dc().DrawBitmap(&img.bmp, Some(&r.d2d()), opacity * self.alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, Some(&m));
+        }
+    }
     /// Draw only the part `src` (bitmap px) of an image into `r`.
     pub fn image_part(&mut self, img: &Image, r: R, src: R, opacity: f32) {
         unsafe {
@@ -1383,6 +1498,59 @@ impl<'a> Paint<'a> {
         unsafe { self.dc().BeginDraw() };
     }
 
+    /// Draw an effect over `r` (DIPs), blended over what is there. Like glass(), not inside a
+    /// layer or a clip. `params` fill P[] in the shader, `tex` is its uTex.
+    pub fn effect(&mut self, r: R, fx: &Effect, params: &[[f32; 4]], tex: Option<&ID3D11ShaderResourceView>) {
+        let gpu = self.gpu;
+        let pipe = gpu.fx.borrow();
+        let Some(pipe) = pipe.as_ref() else { return };
+        let s = self.s;
+        let mut m = Matrix3x2::default();
+        unsafe { self.dc().GetTransform(&mut m) };
+        let q = R::new((r.x * m.M11 + m.M31) * s, (r.y * m.M22 + m.M32) * s, r.w * m.M11 * s, r.h * m.M22 * s);
+        if q.w < 1.0 || q.h < 1.0 {
+            return;
+        }
+        unsafe {
+            let _ = self.dc().EndDraw(None, None);
+        }
+        let bd = gpu.backdrop.borrow();
+        let (bw, bh) = (bd.size.0.max(1.0), bd.size.1.max(1.0));
+        let mut cb = FxCb {
+            view: [r.w, r.h, q.w / r.w.max(0.001), self.alpha],
+            map: [(q.x + self.origin.0 - bd.origin.0) / bw, (q.y + self.origin.1 - bd.origin.1) / bh, q.w / bw, q.h / bh],
+            c: [if self.dark { 1.0 } else { 0.0 }, if bd.srv.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0],
+            ..Default::default()
+        };
+        for (d, v) in cb.p.iter_mut().zip(params) {
+            *d = *v;
+        }
+        unsafe {
+            let ctx = &gpu.ctx;
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            if ctx.Map(&pipe.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut map)).is_ok() {
+                std::ptr::copy_nonoverlapping(&cb as *const FxCb as *const u8, map.pData as *mut u8, std::mem::size_of::<FxCb>());
+                ctx.Unmap(&pipe.cb, 0);
+            }
+            ctx.OMSetRenderTargets(Some(&[Some(self.rt.rtv.clone())]), None);
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: q.x, TopLeftY: q.y, Width: q.w, Height: q.h, MinDepth: 0.0, MaxDepth: 1.0 }]));
+            ctx.RSSetState(&gpu.glass.rast);
+            ctx.OMSetBlendState(&gpu.glass.blend, None, 0xffffffff);
+            ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.IASetInputLayout(None);
+            ctx.VSSetShader(&pipe.vs, None);
+            ctx.PSSetShader(&fx.ps, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(pipe.cb.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[bd.srv.clone(), tex.cloned()]));
+            ctx.PSSetSamplers(0, Some(&[Some(gpu.glass.smp.clone()), Some(gpu.glass.smp.clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&[None, None]));
+            ctx.OMSetRenderTargets(None, None);
+        }
+        drop(bd);
+        unsafe { self.dc().BeginDraw() };
+    }
+
     /// Only the soft shadow of a rounded rect (no glass).
     pub fn shadow(&mut self, r: R, radius: f32, alpha: f32, blur: f32, dy: f32) {
         let g = Glass { radius, shadow: alpha, shadow_blur: blur, shadow_y: dy, ..Glass::new(radius) };
@@ -1434,6 +1602,89 @@ impl<'a> Paint<'a> {
             ctx.OMSetRenderTargets(None, None);
         }
         unsafe { self.dc().BeginDraw() };
+    }
+}
+
+/// The perspective of image_tilt, for row vectors: to the middle, turn, project, back.
+fn tilt(r: R, rx: f32, ry: f32) -> windows_numerics::Matrix4x4 {
+    let (cx, cy) = (r.cx(), r.cy());
+    let d = r.w.max(r.h).max(1.0) * 3.2;
+    let (sx, kx) = rx.sin_cos();
+    let (sy, ky) = ry.sin_cos();
+    // a point (x, y, 0) from the middle -> x' = x ky, y' = y kx + x sx sy, z' = y sx - x sy kx
+    // (away from the eye), then w = 1 + z' / d
+    let (xx, xy, xz) = (ky, sx * sy, sy * kx);
+    let (yy, yz) = (kx, sx);
+    let (wx, wy) = (xz / d, -yz / d);
+    windows_numerics::Matrix4x4 {
+        M11: xx + cx * wx,
+        M12: xy + cy * wx,
+        M13: 0.0,
+        M14: wx,
+        M21: cx * wy,
+        M22: yy + cy * wy,
+        M23: 0.0,
+        M24: wy,
+        M31: 0.0,
+        M32: 0.0,
+        M33: 1.0,
+        M34: 0.0,
+        M41: cx - cx * (xx + cx * wx) - cy * cx * wy,
+        M42: cy - cx * (xy + cy * wx) - cy * (yy + cy * wy),
+        M43: 0.0,
+        M44: 1.0 - cx * wx - cy * wy,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(m: &windows_numerics::Matrix4x4, x: f32, y: f32) -> (f32, f32) {
+        let w = x * m.M14 + y * m.M24 + m.M44;
+        ((x * m.M11 + y * m.M21 + m.M41) / w, (x * m.M12 + y * m.M22 + m.M42) / w)
+    }
+
+    #[test]
+    fn a_tilt_keeps_the_middle_and_shrinks_the_far_side() {
+        let r = R::new(40.0, 20.0, 100.0, 100.0);
+        let m = tilt(r, 0.0, 0.0);
+        for (x, y) in [(40.0, 20.0), (140.0, 120.0), (90.0, 70.0)] {
+            let (a, b) = project(&m, x, y);
+            assert!((a - x).abs() < 0.01 && (b - y).abs() < 0.01, "{a} {b}");
+        }
+        let m = tilt(r, 0.2, 0.3);
+        let (a, b) = project(&m, 90.0, 70.0);
+        assert!((a - 90.0).abs() < 0.01 && (b - 70.0).abs() < 0.01, "{a} {b}");
+        // turned by ry the right edge is further away: shorter than the left one
+        let m = tilt(r, 0.0, 0.3);
+        let len = |x: f32| project(&m, x, 120.0).1 - project(&m, x, 20.0).1;
+        assert!(len(140.0) < 98.0 && len(40.0) > 102.0, "{} {}", len(140.0), len(40.0));
+        // tipped by rx the top edge is further away
+        let m = tilt(r, 0.3, 0.0);
+        let len = |y: f32| project(&m, 140.0, y).0 - project(&m, 40.0, y).0;
+        assert!(len(20.0) < 98.0 && len(120.0) > 102.0, "{} {}", len(20.0), len(120.0));
+    }
+
+    #[test]
+    fn an_effect_draws_into_its_rectangle() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let gpu = Gpu::new().unwrap();
+        // red to the right, half see-through; the parameter is its blue
+        let fx = gpu.effect("float4 fx(float2 uv, float2 p) { return float4(uv.x, 0, P[0].x, 1) * .5; }").unwrap();
+        let off = gpu.offscreen(64, 32).unwrap();
+        gpu.paint(&off.rt, 64, 32, (0.0, 0.0), 1.0, true, &mut |p| {
+            p.fill(R::new(0.0, 0.0, 64.0, 32.0), C::white(1.0));
+            p.effect(R::new(16.0, 8.0, 32.0, 16.0), &fx, &[[1.0, 0.0, 0.0, 0.0]], None);
+        });
+        let px = off.read(&gpu);
+        let at = |x: usize, y: usize| { let i = (y * 64 + x) * 4; [px[i], px[i + 1], px[i + 2], px[i + 3]] };
+        assert_eq!(at(4, 16), [255, 255, 255, 255]);
+        let (l, r) = (at(17, 16), at(46, 16));
+        assert!(l[0] > 250 && (120..=136).contains(&l[1]) && l[2] < 150 && l[3] == 255, "{l:?}");
+        assert!(r[0] > 250 && (120..=136).contains(&r[1]) && r[2] > 235, "{r:?}");
     }
 }
 

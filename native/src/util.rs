@@ -43,7 +43,12 @@ pub unsafe fn from_pwstr(p: PWSTR) -> String {
 }
 
 /// %APPDATA%\Mac Desktop — shared with the Electron build (settings.json, icons2, debug.log).
+/// MACDESKTOP_DATA names another folder: tests and previews keep out of the real one.
 pub fn data_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("MACDESKTOP_DATA").map(PathBuf::from) {
+        let _ = std::fs::create_dir_all(&d);
+        return d;
+    }
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     let d = base.join("Mac Desktop");
     let _ = std::fs::create_dir_all(&d);

@@ -3,3 +3,4 @@ dist/
 release/
 *.lnk
 native/target/
+native/run/

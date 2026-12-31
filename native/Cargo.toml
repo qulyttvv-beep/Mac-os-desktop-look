@@ -75,6 +75,21 @@ features = [
   "Media_Control",
   "Devices_Radios",
   "Storage_Streams",
+  "Devices_Bluetooth",
+  "Devices_Bluetooth_Advertisement",
+  "Devices_Enumeration",
+  "Globalization",
+  "Media_SpeechRecognition",
+  "Media_SpeechSynthesis",
+  "Security_Credentials_UI",
+  "Storage",
+  "System_UserProfile",
+  "Win32_Devices_HumanInterfaceDevice",
+  "Win32_Media_Speech",
+  "Win32_System_Rpc",
+  "Win32_System_TaskScheduler",
+  "Win32_System_Wmi",
+  "Win32_UI_Input",
 ]
 
 [profile.release]

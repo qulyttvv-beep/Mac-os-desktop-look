@@ -1,7 +1,11 @@
 // Everything the shell needs from Windows.
+pub mod airpods;
 pub mod apps;
 pub mod audio;
+pub mod brightness;
 pub mod games;
 pub mod icons;
 pub mod info;
+pub mod relief;
+pub mod session;
 pub mod win;

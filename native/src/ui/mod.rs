@@ -1,9 +1,15 @@
 // Windows of the shell: transparent, composited (DirectComposition) popups drawn with
 // Direct2D. Window messages are turned into events that the app handles after dispatch,
 // so no component is ever borrowed twice.
+pub mod airpods;
+pub mod art;
+pub mod bagley;
 pub mod banner;
+pub mod boot;
 pub mod dock;
+pub mod hud;
 pub mod launchpad;
+pub mod lock;
 pub mod menubar;
 pub mod popup;
 pub mod spotlight;
