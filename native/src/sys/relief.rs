@@ -342,24 +342,31 @@ fn distance(m: &[f32], w: usize, h: usize) -> Vec<f32> {
 /// Three box blurs: near enough to a Gaussian of deviation `s`.
 fn blur(v: &mut [f32], w: usize, h: usize, s: f32) {
     let r = (((4.0 * s * s + 1.0).sqrt() - 1.0) / 2.0).max(0.0);
-    let (ri, edge) = (r.floor() as i32, r.fract());
+    let (ri, edge) = (r.floor() as usize, r.fract());
     let k = 1.0 / (2.0 * r + 1.0);
-    let mut tmp = vec![0f32; w.max(h)];
-    for _ in 0..3 {
-        for vertical in [false, true] {
-            let (lines, len, step) = if vertical { (w, h, w) } else { (h, w, 1) };
-            for l in 0..lines {
-                let from = if vertical { l } else { l * w };
-                let at = |v: &[f32], i: i32| v[from + i.clamp(0, len as i32 - 1) as usize * step];
-                let mut sum: f32 = (-ri..=ri).map(|i| at(v, i)).sum();
-                for (i, t) in tmp.iter_mut().enumerate().take(len) {
-                    let i = i as i32;
-                    *t = (sum + edge * (at(v, i - ri - 1) + at(v, i + ri + 1))) * k;
-                    sum += at(v, i + ri + 1) - at(v, i - ri);
+    // a line with its ends drawn out, so that nothing has to be clamped on the way
+    let pad = ri + 1;
+    let mut line = vec![0f32; w.max(h) + 2 * pad];
+    let mut out = vec![0f32; w.max(h)];
+    for (lines, len, step, next) in [(h, w, 1, w), (w, h, w, 1)] {
+        for l in 0..lines {
+            for (t, q) in line[pad..pad + len].iter_mut().zip(v[l * next..].iter().step_by(step)) {
+                *t = *q;
+            }
+            for _ in 0..3 {
+                let (a, b) = (line[pad], line[pad + len - 1]);
+                line[..pad].fill(a);
+                line[pad + len..2 * pad + len].fill(b);
+                let mut sum: f32 = line[pad - ri..=pad + ri].iter().sum();
+                for i in 0..len {
+                    let (l, r) = (line[i], line[i + 2 * pad]);
+                    out[i] = (sum + edge * (l + r)) * k;
+                    sum += r - line[i + 1];
                 }
-                for (i, t) in tmp.iter().enumerate().take(len) {
-                    v[from + i * step] = *t;
-                }
+                line[pad..pad + len].copy_from_slice(&out[..len]);
+            }
+            for (t, q) in line[pad..pad + len].iter().zip(v[l * next..].iter_mut().step_by(step)) {
+                *q = *t;
             }
         }
     }
@@ -682,13 +689,16 @@ fn take_off(p: &Pic, deep: &[f32], inset: f32, ground: Ground, rms: f32, area: f
     // a hole shows the ground: its edge is sharp all around. Where a smooth shade only passes
     // the colour of the ground, it is part of what stands there.
     let soon = most_near(&r, w, h, 3);
+    let u = (area / 60000.0).sqrt().max(0.2);
+    let mut broad: Vec<f32> = top.px.iter().map(|q| q[3]).collect();
+    blur(&mut broad, w, h, 5.0 * u);
     let mut seen = vec![false; w * h];
     let mut stack = vec![];
     for s0 in 0..w * h {
         if seen[s0] || top.px[s0][3] >= 0.5 || deep[s0] < inset {
             continue;
         }
-        let (mut part, mut rim, mut weak) = (vec![], 0u32, 0u32);
+        let (mut part, mut rim, mut weak, mut line) = (vec![], 0u32, 0u32, 0u32);
         let mut open = false;
         stack.push(s0);
         seen[s0] = true;
@@ -700,15 +710,16 @@ fn take_off(p: &Pic, deep: &[f32], inset: f32, ground: Ground, rms: f32, area: f
                     open = true;
                 } else if top.px[j][3] >= 0.5 {
                     rim += 1;
-                    weak += (soon[j] < 0.2) as u32;
+                    // (beyond a faint line there is ground again, a shade goes on)
+                    weak += (soon[j] < 0.2 && broad[j] > 0.42) as u32;
+                    line += (soon[j] < 0.2 && broad[j] <= 0.42) as u32;
                 } else if !seen[j] {
                     seen[j] = true;
                     stack.push(j);
                 }
             }
         }
-        // (a cell of a faint grid is closed by faint lines all around: that is ground too)
-        if !open && weak * 9 > rim && weak * 5 < rim * 3 {
+        if !open && weak * 9 > rim && line * 9 < rim {
             for i in part {
                 let c = p.col(i);
                 top.px[i] = [c[0], c[1], c[2], 1.0];
@@ -716,7 +727,6 @@ fn take_off(p: &Pic, deep: &[f32], inset: f32, ground: Ground, rms: f32, area: f
         }
     }
     // faint lines and tiny things are printed on the ground, not standing on it
-    let u = (area / 60000.0).sqrt().max(0.2);
     let mut wide: Vec<f32> = top.px.iter().map(|q| q[3]).collect();
     blur(&mut wide, w, h, 2.5 * u);
     let strong: Vec<bool> = (0..w * h).map(|i| top.px[i][3] > 0.5 && (r[i] > 0.34 || (wide[i] > 0.62 && (r[i] > 0.16 || r[i] <= low)))).collect();
@@ -942,52 +952,62 @@ fn shadows(z: &[f32]) -> (Vec<f32>, Vec<f32>) {
     if most <= 0.0 {
         return (vec![1.0; N * N], vec![1.0; N * N]);
     }
-    let (mut key, mut sky) = (vec![1f32; M * M], vec![1f32; M * M]);
+    // Every step of a ray is the same shift for all of the picture: `f` gets each pixel's own
+    // height, the height (dx, dy) away from it, and its place in `to`. What lies outside is low.
+    let shifted = |dx: f32, dy: f32, to: &mut [f32], f: &dyn Fn(&mut [f32], &[f32], [&[f32]; 4], [f32; 4])| {
+        let (ix, iy) = (dx.floor() as i32, dy.floor() as i32);
+        let (tx, ty) = (dx - ix as f32, dy - iy as f32);
+        let k = [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty];
+        let m = M as i32;
+        let (x0, x1) = ((-ix).max(0), (m - 1 - ix).min(m));
+        let (y0, y1) = ((-iy).max(0), (m - 1 - iy).min(m));
+        if x0 >= x1 {
+            return;
+        }
+        let n = (x1 - x0) as usize;
+        for y in y0..y1 {
+            let o = (y * m + x0) as usize;
+            let q = ((y + iy) * m + x0 + ix) as usize;
+            f(&mut to[o..o + n], &s[o..o + n], [&s[q..q + n], &s[q + 1..q + 1 + n], &s[q + M..q + M + n], &s[q + M + 1..q + M + 1 + n]], k);
+        }
+    };
+    let (mut key, mut sky) = (vec![0f32; M * M], vec![0f32; M * M]);
+    let mut part = vec![0f32; M * M];
     let spots = lamp_spots(5);
     let total: f32 = spots.iter().map(|(l, k)| l[2] * k).sum();
-    // steps towards each spot of the lamp: (offset, height of the ray there)
-    let rays: Vec<(Vec<(f32, f32, f32)>, f32)> = spots
-        .iter()
-        .map(|(l, k)| {
-            let (dx, dy) = (l[0] / l[2], -l[1] / l[2]);
-            let n = 9;
-            ((0..n).map(|i| { let h = most * ((i as f32 + 0.6) / n as f32).powf(1.4); (dx * h, dy * h, h) }).collect(), l[2] * k / total)
-        })
-        .collect();
-    let ways: Vec<(f32, f32)> = (0..12).map(|i| { let a = (i as f32 + 0.5) / 12.0 * std::f32::consts::TAU; (a.cos(), a.sin()) }).collect();
-    let at = |x: f32, y: f32| -> f32 {
-        let (x, y) = (x.clamp(0.0, M as f32 - 1.001), y.clamp(0.0, M as f32 - 1.001));
-        let (i, j) = (x as usize, y as usize);
-        let (tx, ty) = (x - i as f32, y - j as f32);
-        let o = j * M + i;
-        mix(mix(s[o], s[o + 1], tx), mix(s[o + M], s[o + M + 1], tx), ty)
-    };
-    for y in 0..M {
-        for x in 0..M {
-            let (fx, fy, own) = (x as f32, y as f32, s[y * M + x]);
-            let mut v = 0.0;
-            for (r, k) in &rays {
-                let mut open = 1f32;
-                for (dx, dy, h) in r {
-                    if *h + own > most {
-                        break;
-                    }
+    for (l, k) in &spots {
+        let (dx, dy, k) = (l[0] / l[2], -l[1] / l[2], l[2] * k / total);
+        part.fill(1.0);
+        for i in 0..8 {
+            // the height of the ray that far out
+            let up = most * ((i as f32 + 0.6) / 8.0).powf(1.4);
+            shifted(dx * up, dy * up, &mut part, &|to, own, [a, b, c, d], w| {
+                for (i, to) in to.iter_mut().enumerate() {
+                    let z = a[i] * w[0] + b[i] * w[1] + c[i] * w[2] + d[i] * w[3];
                     // (soft over a pixel's height, or 25 spots show as 25 edges)
-                    open = open.min(1.0 - ((at(fx + dx, fy + dy) - own - h) / 1.2 + 0.5).clamp(0.0, 1.0));
+                    let v = 1.0 - (z - own[i] - up) * (1.0 / 1.2);
+                    *to = if v < *to { v } else { *to };
                 }
-                v += open * k;
-            }
-            key[y * M + x] = v;
-            let mut o = 0.0;
-            for (cx, cy) in &ways {
-                let mut t = 0f32;
-                for d in [1.5f32, 3.0, 5.0, 8.0, 12.0] {
-                    t = t.max((at(fx + cx * d, fy + cy * d) - own) / d);
+            });
+        }
+        for (s, p) in key.iter_mut().zip(&part) {
+            *s += p.max(0.0) * k;
+        }
+    }
+    for i in 0..12 {
+        let a = (i as f32 + 0.5) / 12.0 * std::f32::consts::TAU;
+        part.fill(0.0);
+        for d in [1.5f32, 3.0, 5.0, 8.0, 12.0] {
+            shifted(a.cos() * d, a.sin() * d, &mut part, &|to, own, [a, b, c, e], w| {
+                for (i, to) in to.iter_mut().enumerate() {
+                    let t = (a[i] * w[0] + b[i] * w[1] + c[i] * w[2] + e[i] * w[3] - own[i]) / d;
+                    *to = if t > *to { t } else { *to };
                 }
-                // the part of the sky above the horizon, weighed by how straight it falls in
-                o += 1.0 / (1.0 + t * t);
-            }
-            sky[y * M + x] = o / ways.len() as f32;
+            });
+        }
+        // the part of the sky above the horizon, weighed by how straight it falls in
+        for (s, t) in sky.iter_mut().zip(&part) {
+            *s += 1.0 / (1.0 + t * t) / 12.0;
         }
     }
     blur(&mut key, M, M, 0.8);
