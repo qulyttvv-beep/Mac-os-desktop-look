@@ -177,11 +177,15 @@ impl Hud {
         true
     }
 
-    pub fn paint(&mut self, gpu: &Gpu, st: &State) {
+    /// True when it drew something.
+    pub fn paint(&mut self, gpu: &Gpu, st: &State) -> bool {
+        self.draw(gpu, st.dark, st.liquid_glass)
+    }
+    fn draw(&mut self, gpu: &Gpu, dark: bool, liquid: bool) -> bool {
         let l = self.l;
-        if let Some(w) = self.win.as_mut().filter(|w| w.shown && w.dirty) {
-            w.draw(gpu, st.dark, &mut |p| pill(p, PAD, PAD, &l, st.liquid_glass));
-        }
+        let Some(w) = self.win.as_mut().filter(|w| w.shown && w.dirty) else { return false };
+        w.draw(gpu, dark, &mut |p| pill(p, PAD, PAD, &l, liquid));
+        true
     }
 }
 
@@ -421,6 +425,62 @@ mod tests {
         assert!(h.gone.is_none() && (h.l.up - up).abs() < 0.12, "{} after {up}", h.l.up);
         run(&mut h, 12.6, 14.3);
         assert_eq!(h.l.up, 0.0);
+    }
+
+    /// The real window, on a desktop nobody sees: it takes neither the focus nor a click.
+    #[test]
+    fn the_window() {
+        use windows::Win32::System::StationsAndDesktops::*;
+        unsafe {
+            let desk = CreateDesktopW(w!("MacDesktopHudTest"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1ff, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+            register_class();
+            let gpu = Gpu::new().unwrap();
+            // somebody else's window under it, with the focus
+            let plain = CreateWindowExW(WINDOW_EX_STYLE(0), w!("MacDesktopUI"), w!("under"), WS_POPUP, 0, 0, 2560, 1440, None, None, None, None).unwrap();
+            let _ = ShowWindow(plain, SW_SHOW);
+            let _ = SetActiveWindow(plain);
+            let _ = SetFocus(Some(plain));
+            assert_eq!(GetFocus(), plain);
+            let rc = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+            let m = Mon { rc, work: rc, primary: true, scale: 1.25 };
+            let mut h = Hud::new();
+            assert!(!h.animating() && !h.draw(&gpu, true, true));
+            h.show(&gpu, Kind::Brightness, 0.5, &m, 10.0);
+            let hwnd = h.win.as_ref().unwrap().hwnd;
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            for bit in [WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_EX_LAYERED] {
+                assert!(ex & bit.0 != 0, "{ex:x}");
+            }
+            let mut r = RECT::default();
+            GetWindowRect(hwnd, &mut r).unwrap();
+            // the pill: 10 from the right edge, 10 under the menu bar
+            let (right, top) = (r.right as f32 / 1.25 - PAD, r.top as f32 / 1.25 + PAD);
+            assert!((right - (2048.0 - EDGE)).abs() < 1.0 && (top - menubar::H - EDGE).abs() < 1.0, "{right} {top}");
+            assert_eq!(WindowFromPoint(POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }), plain);
+            // a key held down for half a second, then it stands there, then it goes
+            let (mut t, mut drawn, mut longest) = (10.0, 0, 0.0f64);
+            while t < 12.5 {
+                t += 1.0 / 60.0;
+                if t < 10.5 && drawn % 3 == 0 {
+                    h.show(&gpu, Kind::Brightness, 0.5 + (t as f32 - 10.0), &m, t);
+                }
+                h.tick(t);
+                let t0 = std::time::Instant::now();
+                if h.draw(&gpu, true, true) {
+                    drawn += 1;
+                    if drawn > 1 {
+                        longest = longest.max(t0.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
+            }
+            assert!(!IsWindowVisible(hwnd).as_bool() && !h.animating() && GetFocus() == plain);
+            assert!((30..90).contains(&drawn), "{drawn} pictures");
+            println!("{drawn} pictures in 2.5 s, the longest {longest:.1} ms");
+            let _ = DestroyWindow(hwnd);
+            let _ = DestroyWindow(plain);
+        }
     }
 
     #[test]
