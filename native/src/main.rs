@@ -174,7 +174,8 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
     }
-    if !app::single_instance(args.iter().any(|a| a == "--quit")) {
+    let has = |s: &str| args.iter().any(|a| a == s);
+    if !app::single_instance(has("--quit"), has("--login")) {
         return;
     }
     // panic = abort: put the taskbar and the work area back before the process goes

@@ -21,7 +21,7 @@ use crate::gfx::Gpu;
 use crate::settings::Settings;
 use crate::sys::apps::{self, Apps, DockItem, IndexApp};
 use crate::sys::icons::Icons;
-use crate::sys::{audio, brightness, games, ident, info, input, jump, tray, win};
+use crate::sys::{audio, brightness, games, ident, info, input, jump, session, tray, win};
 use crate::ui::dock::{Dock, Mode as DockMode};
 use crate::ui::launchpad::Launchpad;
 use crate::ui::menubar::{self, MenuBar};
@@ -685,6 +685,7 @@ impl App {
         app.update_fg(unsafe { GetForegroundWindow() });
         app.refresh_net();
         app.t_trash = now() + 1.5;
+        session::guard::start();
         Ok(app)
     }
 
@@ -768,6 +769,7 @@ impl App {
         }
         // login item
         set_login_item(login);
+        session::start_at_login(login); // (Windows holds the entry above back for a minute)
         self.st.clock = ui::clock_text(self.st.clock24, self.settings.bool("menubar.seconds"), self.settings.get("menubar.showDate").as_bool().unwrap_or(true));
         self.widgets.configure(&self.gpu, &self.st, &self.mons);
         for b in &mut self.bars {
@@ -966,6 +968,7 @@ impl App {
     }
 
     fn shutdown(&mut self) {
+        session::guard::goodbye();
         self.tray = None;
         self.settings.save_now();
         if let Some(w) = self.wall.take() {
@@ -997,17 +1000,14 @@ impl App {
         self.tray = None;
         win::appbar_remove_all();
         self.remove_tray();
-        let exe = std::env::current_exe().unwrap_or_default();
-        match std::process::Command::new(exe).args(["--after", &std::process::id().to_string(), &n.to_string()]).spawn() {
+        if session::guard::restart(&n.to_string()) {
             // (not by way of the wallpaper's thread: it may be stuck in the driver)
-            Ok(_) => unsafe {
+            unsafe {
                 let _ = TerminateProcess(GetCurrentProcess(), 0);
-            },
-            Err(e) => {
-                log_line(&format!("could not start again: {e}"));
-                self.quit = true;
             }
         }
+        // too often, or it cannot be started: end properly, with the taskbar back
+        self.quit = true;
     }
 
     /// The wallpaper's thread ended by itself: start it again, less and less often when that
@@ -2154,6 +2154,7 @@ impl App {
         self.settings.tick();
         if t >= self.t_health {
             self.t_health = t + 1.0;
+            session::guard::watch();
             if self.gpu.is_lost() {
                 self.take_over("the graphics driver was reset");
                 return;
@@ -2802,7 +2803,7 @@ fn set_login_item(on: bool) {
         let name = w!("Mac Desktop (native)");
         if on {
             let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-            let val = crate::util::wide(&format!("\"{exe}\""));
+            let val = crate::util::wide(&format!("\"{exe}\" --login"));
             let bytes = std::slice::from_raw_parts(val.as_ptr() as *const u8, val.len() * 2);
             let _ = RegSetValueExW(key, name, Some(0), REG_SZ, Some(bytes));
         } else {
@@ -2835,12 +2836,15 @@ pub fn tell(msg: u32) -> bool {
     }
 }
 
-/// One copy at a time: a second start just opens Launchpad in the first.
-pub fn single_instance(quit: bool) -> bool {
+/// One copy at a time: a second start just opens Launchpad in the first. (At the sign-in
+/// Windows starts us in two ways, and the later one has nothing to do.)
+pub fn single_instance(quit: bool, login: bool) -> bool {
     unsafe {
         let _ = CreateMutexW(None, true, w!("Local\\MacDesktopNative"));
         if GetLastError() == ERROR_ALREADY_EXISTS || quit {
-            tell(if quit { M_QUIT } else { M_WINKEY });
+            if quit || !login {
+                tell(if quit { M_QUIT } else { M_WINKEY });
+            }
             return false;
         }
     }
