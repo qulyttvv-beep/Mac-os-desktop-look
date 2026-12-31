@@ -423,7 +423,8 @@ struct Real {
     com: bool,
 }
 struct Handle {
-    h: HANDLE,
+    /// Windows counts these from 0: a 0 is not a missing one
+    h: Option<HANDLE>,
     /// WMI's name for a laptop's panel
     panel: Option<String>,
     /// how it answered: the command itself, or Windows' wrapper around it
@@ -493,11 +494,9 @@ fn same_panel(instance: &str, path: &str) -> bool {
 
 impl Real {
     fn close(&mut self) {
-        for h in self.at.drain(..) {
-            if !h.h.is_invalid() {
-                unsafe {
-                    let _ = DestroyPhysicalMonitor(h.h);
-                }
+        for h in self.at.drain(..).filter_map(|h| h.h) {
+            unsafe {
+                let _ = DestroyPhysicalMonitor(h);
             }
         }
     }
@@ -546,7 +545,8 @@ impl Layer for Real {
                     }
                 }
             }
-            for (i, h) in v.iter().map(|p| { p.hPhysicalMonitor }).chain(std::iter::repeat(HANDLE::default())).take(v.len().max(1)).enumerate() {
+            for i in 0..v.len().max(1) {
+                let h = v.get(i).map(|p| p.hPhysicalMonitor);
                 let t = mine.next();
                 let panel = t.filter(|t| t.inside).and_then(|t| panels.iter().find(|(p, _)| same_panel(p, &t.path)).or(panels.first())).map(|p| p.0.clone());
                 let name = match t {
@@ -578,17 +578,15 @@ impl Layer for Real {
             let all = self.wmi.as_ref()?.panels().ok()?;
             return all.iter().find(|(n, _)| n == p).map(|(_, v)| (0, *v as u32, 100));
         }
-        if h.h.is_invalid() {
-            return None;
-        }
+        let on = h.h?;
         let (mut min, mut v, mut max) = (0u32, 0u32, 0u32);
         // 0x10 is the brightness. Some displays do not tell what they can, then only this
         // works; others do not know it, then Windows may know another way
-        if h.plain != Some(false) && unsafe { GetVCPFeatureAndVCPFeatureReply(h.h, 0x10, None, &mut v, Some(&mut max)) } != 0 && max > 0 && v <= max {
+        if h.plain != Some(false) && unsafe { GetVCPFeatureAndVCPFeatureReply(on, 0x10, None, &mut v, Some(&mut max)) } != 0 && max > 0 && v <= max {
             h.plain = Some(true);
             return Some((0, v, max));
         }
-        if h.plain != Some(true) && unsafe { GetMonitorBrightness(h.h, &mut min, &mut v, &mut max) } != 0 && max > min {
+        if h.plain != Some(true) && unsafe { GetMonitorBrightness(on, &mut min, &mut v, &mut max) } != 0 && max > min {
             h.plain = Some(false);
             return Some((min, v, max));
         }
@@ -600,7 +598,7 @@ impl Layer for Real {
         if let Some(p) = &h.panel {
             return self.wmi.as_ref().is_some_and(|w| w.set(p, v.min(100) as u8).is_ok());
         }
-        !h.h.is_invalid() && unsafe { if h.plain == Some(false) { SetMonitorBrightness(h.h, v) } else { SetVCPFeature(h.h, 0x10, v) } } != 0
+        h.h.is_some_and(|on| unsafe { if h.plain == Some(false) { SetMonitorBrightness(on, v) } else { SetVCPFeature(on, 0x10, v) } } != 0)
     }
 }
 
