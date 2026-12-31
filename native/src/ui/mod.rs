@@ -13,6 +13,7 @@ pub mod lock;
 pub mod menubar;
 pub mod popup;
 pub mod spotlight;
+pub mod tip;
 pub mod widgets;
 
 use std::cell::RefCell;
@@ -45,6 +46,8 @@ pub enum Ev {
     Setting,
     Session(u32),
     TaskbarCreated,
+    /// What the taskbar hears about other windows (RegisterShellHookWindow): what, which.
+    Shell(u32, isize),
     Tray(u32),
     Power,
     /// Text another process of ours sent (WM_COPYDATA): the Chrome equalizer's host.
@@ -63,6 +66,7 @@ thread_local! {
     static SCALES: RefCell<HashMap<isize, f32>> = RefCell::new(HashMap::new());
 }
 static mut TASKBAR_CREATED: u32 = 0;
+static mut SHELL_HOOK: u32 = 0;
 /// Self-test: windows never appear; `draw` renders into a PNG instead.
 static CAPTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn set_capture(on: bool) {
@@ -230,6 +234,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             push(Ev::TaskbarCreated);
             LRESULT(0)
         }
+        x if x != 0 && x == SHELL_HOOK => {
+            push(Ev::Shell(w.0 as u32, l.0));
+            LRESULT(0)
+        }
         _ => DefWindowProcW(h, m, w, l),
     }
 }
@@ -241,6 +249,7 @@ pub fn register_class() {
         let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, style: CS_DBLCLKS, lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: cls.pcwstr(), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
         RegisterClassExW(&wc);
         TASKBAR_CREATED = RegisterWindowMessageW(w!("TaskbarCreated"));
+        SHELL_HOOK = RegisterWindowMessageW(w!("SHELLHOOK"));
     }
 }
 

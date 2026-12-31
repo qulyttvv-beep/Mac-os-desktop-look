@@ -9,6 +9,8 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
 
+use super::ident;
+use super::tray::Task;
 use super::win::{self, AppWin};
 use crate::util::{from_pwstr, WStr};
 
@@ -31,10 +33,15 @@ pub struct Running {
     pub aumid: String,
     pub name: String,
     pub icon_src: String,
+    /// an app of its own inside another program (a web app in Chrome, a game in Java):
+    /// never counted as the program it runs in
+    pub own: bool,
+    /// what it counts in its title ("(3) WhatsApp"), 0 = nothing
+    pub count: u32,
     pub windows: Vec<AppWin>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DockItem {
     pub id: String,
     pub name: String,
@@ -42,6 +49,16 @@ pub struct DockItem {
     pub icon_src: Option<String>,
     pub running: bool,
     pub pinned: bool,
+    /// new messages and the like
+    pub badge: String,
+    /// the small picture a program puts over its taskbar button: w, h, straight-alpha BGRA
+    pub mark: Option<std::sync::Arc<(u32, u32, Vec<u8>)>>,
+    /// how far something is (0..1, below 0 = busy), and 4 = it failed, 8 = it is paused
+    pub progress: Option<(f32, u32)>,
+    /// it wants to be looked at
+    pub calls: bool,
+    /// the program behind a pin is gone
+    pub missing: bool,
 }
 
 fn lower(s: &str) -> String {
@@ -247,6 +264,149 @@ pub fn file_description(path: &str) -> Option<String> {
     }
 }
 
+/// A path that is there. (The Store's aliases, like wt.exe, cannot be opened as files.)
+fn there(p: &str) -> bool {
+    std::fs::symlink_metadata(p).is_ok()
+}
+
+/// "app-1.0.9157", "124.0.6367.91": a folder named after a version, as its numbers.
+fn version_dir(d: &str) -> Option<(&str, Vec<u64>)> {
+    let at = d.find(|c: char| c.is_ascii_digit())?;
+    let (pre, v) = d.split_at(at);
+    if !matches!(pre, "" | "app-" | "v" | "version-") || !v.contains('.') {
+        return None;
+    }
+    let n: Option<Vec<u64>> = v.split('.').map(|x| x.split('-').next().unwrap_or("").parse().ok()).collect();
+    n.map(|n| (pre, n))
+}
+
+/// The same program in the newest of its version folders: updates of many programs leave the
+/// old folder behind, or take it away.
+fn newest_version(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.split('\\').collect();
+    for (i, part) in parts.iter().enumerate().rev().skip(1) {
+        let Some((pre, _)) = version_dir(part) else { continue };
+        let root = parts[..i].join("\\");
+        let rest = parts[i + 1..].join("\\");
+        return std::fs::read_dir(&root)
+            .ok()?
+            .flatten()
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                let v = version_dir(&n).filter(|v| v.0 == pre)?.1;
+                let p = format!("{root}\\{n}\\{rest}");
+                there(&p).then_some((v, p))
+            })
+            .max()
+            .map(|x| x.1);
+    }
+    None
+}
+
+/// What became of the program behind a pin.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Mend {
+    Fine,
+    Fixed(Value),
+    Missing,
+}
+
+fn index_launch(a: &IndexApp) -> Value {
+    match &a.lnk {
+        Some(l) => json!({"type": "path", "value": l}),
+        None => json!({"type": "appid", "value": a.id}),
+    }
+}
+
+/// Programs move with an update, are installed again somewhere else, or go. Looks at the
+/// disk, so not for the UI thread. `known_id`: whether Windows knows an app by this id.
+pub fn mend(p: &Value, index: &[IndexApp], known_id: &dyn Fn(&str) -> bool) -> Mend {
+    let l = &p["launch"];
+    let v = l["value"].as_str().unwrap_or("");
+    let with = |launch: Value, icon: Option<&str>| {
+        let mut n = p.clone();
+        n["launch"] = launch;
+        if let (Some(i), true) = (icon, p["iconSrc"].is_string()) {
+            n["iconSrc"] = json!(i);
+        }
+        Mend::Fixed(n)
+    };
+    let full = v.as_bytes().get(1) == Some(&b':') && v.as_bytes().get(2) == Some(&b'\\');
+    match l["type"].as_str().unwrap_or("") {
+        "path" | "cmd" => {
+            if !full || there(v) {
+                return Mend::Fine;
+            }
+            // a drive that is not there now says nothing about the program
+            if !there(&v[..3]) {
+                return Mend::Fine;
+            }
+            if let Some(new) = newest_version(v) {
+                let mut n = l.clone();
+                n["value"] = json!(new);
+                return with(n, Some(&new));
+            }
+        }
+        "appid" => {
+            if known_id(v) {
+                return Mend::Fine;
+            }
+        }
+        _ => return Mend::Fine,
+    }
+    if index.is_empty() {
+        return Mend::Fine; // not read yet
+    }
+    // the Start menu: the same app, the same program, or the same name
+    let id = lower(p["id"].as_str().and_then(|i| i.strip_prefix("app:")).unwrap_or(v));
+    let base = base_of(v);
+    let name = lower(p["name"].as_str().unwrap_or(""));
+    let found = index
+        .iter()
+        .find(|a| lower(&a.id) == id)
+        .or_else(|| index.iter().find(|a| base.ends_with(".exe") && base != "update.exe" && a.base == base))
+        .or_else(|| index.iter().find(|a| !name.is_empty() && lower(&a.name) == name))
+        .filter(|a| a.lnk.as_deref().map(there).unwrap_or(true) && a.exe.as_deref().map(there).unwrap_or(true));
+    match found {
+        Some(a) => with(index_launch(a), Some(&a.icon_src)),
+        None => Mend::Missing,
+    }
+}
+
+/// Whether Windows can start an app by this id.
+pub fn known_id(id: &str) -> bool {
+    let p = WStr::new(&format!("shell:AppsFolder\\{id}"));
+    unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(p.pcwstr(), None).is_ok() }
+}
+
+/// "(3) WhatsApp", "Telegram (53)": what a program counts in its title.
+fn count_in(title: &str, name: &str) -> u32 {
+    let num = |s: &str| -> u32 {
+        let s = s.trim_end_matches('+');
+        if s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit()) { s.parse().unwrap_or(0) } else { 0 }
+    };
+    let t = title.trim();
+    if let Some((n, rest)) = t.strip_prefix('(').and_then(|r| r.split_once(')')) {
+        return if rest.starts_with(' ') { num(n) } else { 0 };
+    }
+    match t.strip_suffix(')').and_then(|r| r.rsplit_once('(')) {
+        Some((a, n)) if !name.is_empty() && a.trim().eq_ignore_ascii_case(name) => num(n),
+        _ => 0,
+    }
+}
+
+/// A title as the name of an app that has no other: without the count, up to the first dash.
+fn name_from(title: &str) -> String {
+    let t = title.trim();
+    let t = match t.strip_prefix('(').and_then(|r| r.split_once(") ")) {
+        Some((n, rest)) if !n.is_empty() && n.trim_end_matches('+').bytes().all(|b| b.is_ascii_digit()) => rest.trim(),
+        _ => t,
+    };
+    let first = t.split(" - ").next().unwrap_or(t).split(" | ").next().unwrap_or(t).trim();
+    let s = if first.is_empty() { t } else { first };
+    s.chars().take(40).collect()
+}
+
 pub struct Apps {
     pub index: Vec<IndexApp>,
     by_appid: HashMap<String, usize>,
@@ -257,12 +417,21 @@ pub struct Apps {
     names_dirty: bool,
     alias: HashMap<String, Option<String>>,
     pub trash_full: bool,
+    /// progress and pictures on taskbar buttons, by window (from the tray)
+    pub tasks: HashMap<isize, Task>,
+    /// windows that flash for attention
+    pub calls: HashSet<isize>,
+    /// pins whose program is gone
+    pub missing: HashSet<String>,
+    /// apps without an icon file: (icon source, a window to take it from), for the app to fetch
+    pub want_icons: Vec<(String, isize)>,
+    had_icons: HashSet<String>,
 }
 
 impl Apps {
     pub fn new() -> Apps {
         let names: HashMap<String, String> = std::fs::read_to_string(crate::util::data_dir().join("names.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        Apps { index: vec![], by_appid: HashMap::new(), by_exe: HashMap::new(), running: vec![], running_sig: String::new(), names, names_dirty: false, alias: HashMap::new(), trash_full: false }
+        Apps { index: vec![], by_appid: HashMap::new(), by_exe: HashMap::new(), running: vec![], running_sig: String::new(), names, names_dirty: false, alias: HashMap::new(), trash_full: false, tasks: HashMap::new(), calls: HashSet::new(), missing: HashSet::new(), want_icons: vec![], had_icons: HashSet::new() }
     }
 
     pub fn set_index(&mut self, idx: Vec<IndexApp>) {
@@ -343,7 +512,46 @@ impl Apps {
         }
     }
 
+    /// The Start menu's entry for a window: by the package, by the window's own id, by the exe.
+    fn index_of(&self, w: &AppWin, own: bool) -> Option<usize> {
+        let id = |s: &str| if s.is_empty() { None } else { self.by_appid.get(&lower(s)).copied() };
+        if own {
+            return id(&w.wid);
+        }
+        id(&w.aumid).or_else(|| id(&w.wid)).or_else(|| self.by_exe.get(&lower(&w.exe)).copied())
+    }
+
+    /// The app a window belongs to, as the menu bar names it.
+    pub fn name_of(&mut self, w: &AppWin) -> String {
+        let g = self.running.iter().find(|r| r.windows.iter().any(|x| x.hwnd == w.hwnd));
+        match g {
+            Some(r) => r.name.clone(),
+            None => self.app_name(w),
+        }
+    }
+
+    fn own(w: &AppWin) -> bool {
+        ident::is_web_app(&w.base, &w.wid) || ident::is_host(&w.base)
+    }
+
     pub fn app_name(&mut self, w: &AppWin) -> String {
+        if Apps::own(w) {
+            if let Some(i) = self.index_of(w, true) {
+                return self.index[i].name.clone();
+            }
+            let n = ident::relaunch(w.hwnd).name;
+            if !n.is_empty() && !n.starts_with('@') {
+                return n;
+            }
+            let t = if w.title.is_empty() { win::title(w.hwnd) } else { w.title.clone() };
+            let t = name_from(&t);
+            return if t.is_empty() { self.name_for_exe(&w.exe) } else { t };
+        }
+        if !w.wid.is_empty() && w.base != "explorer.exe" {
+            if let Some(&i) = self.by_appid.get(&lower(&w.wid)) {
+                return self.index[i].name.clone();
+            }
+        }
         if !w.aumid.is_empty() {
             if let Some(&i) = self.by_appid.get(&lower(&w.aumid)) {
                 return self.index[i].name.clone();
@@ -360,34 +568,79 @@ impl Apps {
         let wins = win::list_app_windows();
         let mut groups: Vec<Running> = vec![];
         for mut w in wins {
-            if w.aumid.is_empty() {
-                if let Some(a) = self.alias_exe(&w.exe.clone(), &w.base.clone()) {
+            let own = Apps::own(&w);
+            if !own && w.aumid.is_empty() {
+                if let Some(a) = self.alias_exe(&w.exe.clone(), &w.base.clone()).or_else(|| self.alias_id(&w)) {
                     w.base = base_of(&a);
                     w.exe = a;
                 }
             }
-            let key = if !w.aumid.is_empty() { format!("aumid:{}", lower(&w.aumid)) } else { format!("exe:{}", lower(&w.exe)) };
+            let key = if own {
+                if w.wid.is_empty() { format!("host:{}", w.pid) } else { format!("aumid:{}", lower(&w.wid)) }
+            } else if !w.aumid.is_empty() {
+                format!("aumid:{}", lower(&w.aumid))
+            } else {
+                format!("exe:{}", lower(&w.exe))
+            };
             if let Some(g) = groups.iter_mut().find(|g| g.key == key) {
                 g.windows.push(w);
                 continue;
             }
-            let idx = (if w.aumid.is_empty() { None } else { self.by_appid.get(&lower(&w.aumid)) }).or_else(|| self.by_exe.get(&lower(&w.exe))).copied();
             let name = self.app_name(&w);
-            let icon_src = match idx {
+            let icon_src = match self.index_of(&w, own) {
                 Some(i) => self.index[i].icon_src.clone(),
+                None if own => self.own_icon(&w, &key),
                 None if !w.aumid.is_empty() => format!("shell:AppsFolder\\{}", w.aumid),
                 None => w.exe.clone(),
             };
-            groups.push(Running { key, exe: w.exe.clone(), base: w.base.clone(), aumid: w.aumid.clone(), name, icon_src, windows: vec![w] });
+            let aumid = if own { w.wid.clone() } else { w.aumid.clone() };
+            groups.push(Running { key, exe: w.exe.clone(), base: w.base.clone(), aumid, name, icon_src, own, count: 0, windows: vec![w] });
+        }
+        for g in &mut groups {
+            // (a browser's own titles are its pages')
+            if g.own || !ident::is_browser(&g.base) {
+                g.count = g.windows.iter().map(|w| count_in(&w.title, &g.name)).max().unwrap_or(0);
+            }
         }
         self.save_names();
-        let sig: String = groups.iter().map(|g| format!("{}|{}|{};", g.key, g.name, g.windows.len())).collect();
+        self.calls.retain(|&h| groups.iter().any(|g| g.windows.iter().any(|w| w.hwnd.0 as isize == h)));
+        let sig: String = groups.iter().map(|g| format!("{}|{}|{}|{};", g.key, g.name, g.windows.len(), g.count)).collect();
         self.running = groups;
         if sig != self.running_sig {
             self.running_sig = sig;
             return true;
         }
         false
+    }
+
+    /// Some programs show their windows from a helper with another name; the window's id says
+    /// whose it is.
+    fn alias_id(&self, w: &AppWin) -> Option<String> {
+        if w.wid.is_empty() {
+            return None;
+        }
+        let a = &self.index[*self.by_appid.get(&lower(&w.wid))?];
+        let exe = a.exe.as_ref()?;
+        // (a launcher that updates or picks a profile is not the program)
+        (a.base != w.base && !matches!(a.base.as_str(), "update.exe" | "chrome_proxy.exe" | "msedge_proxy.exe") && w.base != "explorer.exe").then(|| exe.clone())
+    }
+
+    /// The icon of a web app or a program inside another one: from its shortcut, or the
+    /// picture on its window.
+    fn own_icon(&mut self, w: &AppWin, key: &str) -> String {
+        if w.wid.contains('!') {
+            return format!("shell:AppsFolder\\{}", w.wid);
+        }
+        let i = ident::relaunch(w.hwnd).icon;
+        let p = i.rsplit_once(',').map(|x| x.0).unwrap_or(&i).trim_matches('"');
+        if p.to_lowercase().ends_with(".ico") && there(p) {
+            return p.to_string();
+        }
+        let src = format!("win:{}", if w.wid.is_empty() { format!("{}|{}", w.base, name_from(&w.title)) } else { key.to_string() });
+        if self.had_icons.insert(src.clone()) {
+            self.want_icons.push((src.clone(), w.hwnd.0 as isize));
+        }
+        src
     }
 
     fn match_names(&self, item: &Value) -> (HashSet<String>, Vec<String>) {
@@ -419,6 +672,13 @@ impl Apps {
 
     pub fn matches(&self, item: &Value, r: &Running) -> bool {
         let (names, dirs) = self.match_names(item);
+        if r.own {
+            return !r.aumid.is_empty() && names.contains(&lower(&r.aumid));
+        }
+        // a pinned web app is not the browser it runs in
+        if names.iter().any(|n| n.contains("_crx_")) {
+            return false;
+        }
         let exe = lower(&r.exe);
         names.contains(&r.base) || (!r.aumid.is_empty() && names.contains(&lower(&r.aumid))) || names.contains(&exe) || (!exe.is_empty() && dirs.iter().any(|d| exe.starts_with(d)))
     }
@@ -432,22 +692,58 @@ impl Apps {
                 used.insert(r.key.clone());
             }
             let svg = p["svg"].as_str().map(|s| s.to_string());
-            items.push(DockItem {
-                id: p["id"].as_str().unwrap_or("").into(),
+            let id = p["id"].as_str().unwrap_or("");
+            let mut it = DockItem {
+                id: id.into(),
                 name: clean_name(p["name"].as_str().unwrap_or("")),
                 icon_src: if svg.is_some() { None } else { p["iconSrc"].as_str().map(|s| s.to_string()) },
                 svg,
                 running: !rs.is_empty(),
                 pinned: true,
-            });
+                missing: rs.is_empty() && self.missing.contains(id),
+                ..Default::default()
+            };
+            self.show_state(&mut it, &rs);
+            items.push(it);
         }
         for r in &self.running {
             if used.contains(&r.key) {
                 continue;
             }
-            items.push(DockItem { id: format!("run:{}", r.key), name: r.name.clone(), svg: None, icon_src: Some(r.icon_src.clone()), running: true, pinned: false });
+            let mut it = DockItem { id: format!("run:{}", r.key), name: r.name.clone(), icon_src: Some(r.icon_src.clone()), running: true, ..Default::default() };
+            self.show_state(&mut it, &[r]);
+            items.push(it);
         }
         items
+    }
+
+    /// What the taskbar would show on an app's button: counts, progress, a call for attention.
+    fn show_state(&self, it: &mut DockItem, rs: &[&Running]) {
+        let n = rs.iter().map(|r| r.count).max().unwrap_or(0);
+        if n > 0 {
+            it.badge = if n > 999 { "999+".into() } else { n.to_string() };
+        }
+        for r in rs {
+            for w in &r.windows {
+                let h = w.hwnd.0 as isize;
+                it.calls |= self.calls.contains(&h);
+                let Some(t) = self.tasks.get(&h) else { continue };
+                // (browsers put the profile's face there)
+                if it.mark.is_none() && (r.own || !ident::is_browser(&r.base)) {
+                    it.mark = t.badge.clone();
+                }
+                if it.progress.is_none() && t.state != 0 {
+                    it.progress = match t.value {
+                        Some(v) => Some((v, t.state)),
+                        None if t.state == 1 => Some((-1.0, 1)),
+                        None => None,
+                    };
+                }
+            }
+        }
+        if it.mark.is_some() {
+            it.badge.clear();
+        }
     }
 
     pub fn refresh_trash(&mut self) -> bool {
@@ -475,7 +771,13 @@ impl Apps {
     /// Returns (launched, internal action).
     pub fn activate(&mut self, pinned: &[Value], id: &str) -> (bool, Option<String>) {
         let Some((item, rs)) = self.find_item(pinned, id) else { return (false, None) };
-        let wins: Vec<HWND> = rs.iter().flat_map(|r| r.windows.iter().map(|w| w.hwnd)).filter(|&h| win::alive(h)).collect();
+        let all: Vec<&AppWin> = rs.iter().flat_map(|r| r.windows.iter()).filter(|w| win::alive(w.hwnd)).collect();
+        let wins: Vec<HWND> = all.iter().filter(|w| !w.elsewhere).map(|w| w.hwnd).collect();
+        if let (true, Some(w)) = (wins.is_empty(), all.first()) {
+            // only on another virtual desktop: that takes you there
+            win::focus(w.hwnd);
+            return (false, None);
+        }
         if !wins.is_empty() {
             // The foreground notification may still be queued after Alt+Tab.
             // A stale foreground handle must not minimize the window we are trying to enter.
@@ -517,6 +819,9 @@ impl Apps {
 
     pub fn pin_running(&self, key: &str) -> Option<Value> {
         let r = self.running.iter().find(|r| r.key == key)?;
+        if r.own {
+            return self.pin_own(r);
+        }
         let idx = (if r.aumid.is_empty() { None } else { self.by_appid.get(&lower(&r.aumid)) }).or_else(|| self.by_exe.get(&lower(&r.exe))).map(|&i| &self.index[i]);
         let launch = match idx {
             Some(a) => match &a.lnk {
@@ -531,6 +836,52 @@ impl Apps {
             m.push(json!(lower(&r.aumid)));
         }
         Some(json!({ "id": format!("pin:{}", r.key), "name": r.name, "iconSrc": r.icon_src, "launch": launch, "match": m }))
+    }
+
+    /// A web app is kept by its shortcut, its id or the command it names for that. What runs
+    /// inside Java or Python without one cannot be kept: its command line is not ours to
+    /// store (games keep the owner's sign-in there).
+    fn pin_own(&self, r: &Running) -> Option<Value> {
+        if r.aumid.is_empty() {
+            return None;
+        }
+        let launch = match self.find_index(&r.aumid) {
+            Some(a) => index_launch(a),
+            None if r.aumid.contains('!') => json!({"type": "appid", "value": r.aumid}),
+            None => {
+                let (exe, args) = ident::split_command(&ident::relaunch(r.windows.first()?.hwnd).cmd)?;
+                json!({"type": "cmd", "value": exe, "args": args})
+            }
+        };
+        Some(json!({ "id": format!("pin:{}", r.key), "name": r.name, "iconSrc": r.icon_src, "launch": launch, "match": [lower(&r.aumid)] }))
+    }
+
+    /// The programs an item's windows belong to (to end them).
+    pub fn pids(&self, pinned: &[Value], id: &str) -> Vec<u32> {
+        let mut v: Vec<u32> = self.find_item(pinned, id).map(|(_, rs)| rs.iter().flat_map(|r| r.windows.iter().map(|w| w.pid)).collect()).unwrap_or_default();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// The windows of the app that has window `h`.
+    pub fn windows_with(&self, h: HWND) -> Vec<AppWin> {
+        self.running.iter().find(|r| r.windows.iter().any(|w| w.hwnd == h)).map(|r| r.windows.clone()).unwrap_or_default()
+    }
+
+    /// The running app with this AppUserModelID (what a notification says it is from).
+    pub fn window_for_id(&self, id: &str) -> Option<HWND> {
+        let id = lower(id);
+        if id.is_empty() {
+            return None;
+        }
+        let r = self.running.iter().find(|r| lower(&r.aumid) == id || r.windows.iter().any(|w| lower(&w.wid) == id))
+            .or_else(|| {
+                // a desktop program's notifications carry its Start menu id
+                let base = self.find_index(&id).map(|a| a.base.clone()).filter(|b| !b.is_empty())?;
+                self.running.iter().find(|r| !r.own && r.base == base)
+            })?;
+        r.windows.first().map(|w| w.hwnd)
     }
 
     pub fn pin_index(&self, id: &str) -> Option<Value> {
@@ -552,6 +903,7 @@ pub fn launch(spec: &Value) {
     let v = spec["value"].as_str().unwrap_or("");
     match spec["type"].as_str().unwrap_or("") {
         "uri" | "path" => win::open_path(v, ""),
+        "cmd" => win::open_path(v, spec["args"].as_str().unwrap_or("")),
         "appid" => win::launch_appid(v),
         "explorer" => {
             let args: Vec<String> = spec["args"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
@@ -562,7 +914,7 @@ pub fn launch(spec: &Value) {
 }
 
 fn first_existing(c: &[String]) -> Option<String> {
-    c.iter().find(|p| std::path::Path::new(p).exists()).cloned()
+    c.iter().find(|p| there(p)).cloned()
 }
 
 pub fn default_pinned() -> Value {
@@ -599,4 +951,104 @@ pub fn default_pinned() -> Value {
     items.push(json!({"id": "store", "name": "App Store", "svg": "store", "launch": {"type": "uri", "value": "ms-windows-store:"}, "match": ["winstore.app.exe"]}));
     items.push(json!({"id": "settings", "name": "System Settings", "svg": "settings", "launch": {"type": "uri", "value": "ms-settings:"}, "match": ["systemsettings.exe"]}));
     Value::Array(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ix(id: &str, name: &str, exe: Option<&str>) -> IndexApp {
+        IndexApp { id: id.into(), name: name.into(), lnk: None, exe: exe.map(|e| e.into()), base: exe.map(base_of).unwrap_or_default(), icon_src: format!("icon of {name}"), admin: false }
+    }
+    fn w(h: isize, base: &str, wid: &str, title: &str) -> AppWin {
+        AppWin { hwnd: HWND(h as *mut _), pid: h as u32, cls: String::new(), exe: format!("C:\\p\\{base}"), base: base.into(), aumid: String::new(), wid: wid.into(), title: title.into(), minimized: false, elsewhere: false }
+    }
+    fn run(key: &str, base: &str, aumid: &str, own: bool, wins: Vec<AppWin>) -> Running {
+        Running { key: key.into(), exe: format!("C:\\p\\{base}"), base: base.into(), aumid: aumid.into(), name: key.into(), icon_src: String::new(), own, count: 0, windows: wins }
+    }
+
+    #[test]
+    fn titles() {
+        assert_eq!(count_in("(3) WhatsApp", "WhatsApp"), 3);
+        assert_eq!(count_in("(99+) Slack", ""), 99);
+        assert_eq!(count_in("Telegram (53)", "Telegram"), 53);
+        for t in ["report (2)", "WhatsApp", "(draft) x", "(3)", "(12345) x", "() x", ""] {
+            assert_eq!(count_in(t, "Telegram"), 0, "{t}");
+        }
+        assert_eq!(name_from("Minecraft 1.21.1 - Singleplayer"), "Minecraft 1.21.1");
+        assert_eq!(name_from("(4) Čet | Posao"), "Čet");
+        assert_eq!(name_from(" - "), "-");
+        assert_eq!(name_from("(beta) Igra"), "(beta) Igra");
+    }
+
+    #[test]
+    fn a_web_app_is_not_its_browser() {
+        let mut a = Apps::new();
+        a.set_index(vec![ix("Chrome", "Google Chrome", Some("C:\\p\\chrome.exe")), ix("Chrome._crx_wa", "WhatsApp", Some("C:\\p\\chrome_proxy.exe")), ix("Valve.Steam.Client", "Steam", Some("C:\\p\\steam.exe"))]);
+        let chrome = json!({"id": "browser", "name": "Google Chrome", "match": ["chrome.exe"]});
+        let wa = a.pin_index("Chrome._crx_wa").unwrap();
+        let steam = json!({"id": "s", "name": "Steam", "match": ["steam.exe"]});
+        let r1 = run("exe:chrome", "chrome.exe", "", false, vec![w(1, "chrome.exe", "Chrome", "(2) video")]);
+        let r2 = run("aumid:chrome._crx_wa", "chrome.exe", "Chrome._crx_wa", true, vec![w(2, "chrome.exe", "Chrome._crx_wa", "WhatsApp")]);
+        assert!(a.matches(&chrome, &r1) && !a.matches(&chrome, &r2) && a.matches(&wa, &r2) && !a.matches(&wa, &r1));
+        // a game in Java is not "Java", and one without an id matches nothing
+        assert!(!a.matches(&json!({"id": "j", "match": ["javaw.exe"]}), &run("host:3", "javaw.exe", "", true, vec![])));
+        // Steam's windows come from a helper; their id says whose they are
+        assert_eq!(a.alias_id(&w(4, "steamwebhelper.exe", "Valve.Steam.Client", "Steam")).as_deref(), Some("C:\\p\\steam.exe"));
+        assert_eq!(a.alias_id(&w(4, "chrome.exe", "Chrome", "x")), None);
+        assert_eq!(a.app_name(&w(2, "chrome.exe", "Chrome._crx_wa", "x")), "WhatsApp");
+        assert_eq!(a.app_name(&w(5, "javaw.exe", "", "Minecraft 1.21 - Singleplayer")), "Minecraft 1.21");
+        assert_eq!(a.app_name(&w(6, "explorer.exe", "Microsoft.Windows.Explorer", "Downloads")), "Finder");
+        // the Dock: counts, progress, a call for attention
+        a.running = vec![r1, r2];
+        a.running[1].count = 1200;
+        a.tasks.insert(1, Task { value: Some(0.5), state: 2, badge: Some(std::sync::Arc::new((1, 1, vec![0; 4]))) });
+        a.calls.insert(2);
+        a.missing.insert("s".into());
+        let d = a.dock_model(&[chrome, wa, steam]);
+        assert_eq!(d.len(), 3);
+        assert!(d[0].running && d[0].progress == Some((0.5, 2)) && d[0].mark.is_none() && !d[0].calls);
+        assert!(d[1].running && d[1].badge == "999+" && d[1].calls);
+        assert!(!d[2].running && d[2].missing);
+        assert_eq!(a.window_for_id("chrome").map(|h| h.0 as isize), Some(1));
+        assert_eq!(a.window_for_id("Chrome._crx_wa").map(|h| h.0 as isize), Some(2));
+        assert!(a.window_for_id("").is_none() && a.window_for_id("nobody").is_none());
+        assert_eq!(a.pin_running("aumid:chrome._crx_wa").unwrap()["launch"]["value"], "Chrome._crx_wa");
+    }
+
+    #[test]
+    fn pins_follow_their_program() {
+        let root = std::env::temp_dir().join(format!("macdesktop-pins-{}", std::process::id()));
+        let r = root.to_string_lossy().to_string();
+        for d in ["app-1.0.9", "app-1.0.10", "app-1.0.2"] {
+            std::fs::create_dir_all(root.join("Chat").join(d)).unwrap();
+        }
+        std::fs::write(root.join("Chat\\app-1.0.9\\Chat.exe"), b"x").unwrap();
+        std::fs::write(root.join("Chat\\app-1.0.10\\Chat.exe"), b"x").unwrap();
+        std::fs::write(root.join("Tool.exe"), b"x").unwrap();
+        let pin = |v: String| json!({"id": "pin:x", "name": "Chat", "iconSrc": "old", "launch": {"type": "path", "value": v}, "match": ["chat.exe"]});
+        let none = |_: &str| false;
+        assert_eq!(mend(&pin(format!("{r}\\Tool.exe")), &[], &none), Mend::Fine);
+        // the update took the old folder away: the newest one that has the program
+        let Mend::Fixed(v) = mend(&pin(format!("{r}\\Chat\\app-1.0.1\\Chat.exe")), &[], &none) else { panic!() };
+        assert_eq!(v["launch"]["value"], format!("{r}\\Chat\\app-1.0.10\\Chat.exe"));
+        assert_eq!(v["iconSrc"], v["launch"]["value"]);
+        // installed again elsewhere: the Start menu has it
+        let ix2 = [ix("Other", "Else", Some("C:\\none\\else.exe")), ix("New.Chat", "chat", Some(&format!("{r}\\Tool.exe")))];
+        let Mend::Fixed(v) = mend(&pin(format!("{r}\\gone\\Chat.exe")), &ix2, &none) else { panic!() };
+        assert_eq!(v["launch"], json!({"type": "appid", "value": "New.Chat"}));
+        // gone; and before the Start menu is read nothing is called gone
+        assert_eq!(mend(&pin(format!("{r}\\gone\\Chat.exe")), &ix2[..1], &none), Mend::Missing);
+        assert_eq!(mend(&pin(format!("{r}\\gone\\Chat.exe")), &[], &none), Mend::Fine);
+        // what is not a file of its own is Windows' business; an unplugged drive too
+        for l in [json!({"type": "uri", "value": "mailto:"}), json!({"type": "path", "value": "chrome"}), json!({"type": "internal", "value": "launchpad"}), json!({"type": "path", "value": "Q:\\x\\y.exe"})] {
+            assert_eq!(mend(&json!({"id": "a", "name": "A", "launch": l}), &ix2, &none), Mend::Fine);
+        }
+        let store = json!({"id": "b", "name": "B", "launch": {"type": "appid", "value": "B!App"}});
+        assert_eq!(mend(&store, &ix2, &|_| true), Mend::Fine);
+        assert_eq!(mend(&store, &ix2, &none), Mend::Missing);
+        assert_eq!(version_dir("app-1.0.9157").map(|v| v.1), Some(vec![1, 0, 9157]));
+        assert!(version_dir("bin").is_none() && version_dir("Program Files (x86)").is_none() && version_dir("v2").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

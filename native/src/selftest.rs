@@ -82,6 +82,9 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
         wall_kind: None,
         music: Default::default(),
         fg_fills: false,
+        extras: vec![],
+        input: "HR".into(),
+        layouts: vec![],
     };
     st.info.vol = audio::volume(false);
     st.info.mic = audio::volume(true);
@@ -130,6 +133,21 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
     mb.place(&gpu, &m0);
     mb.win.capture = Some(save("menubar"));
     mb.paint(&gpu, &st);
+    // the same with other programs' icons (made-up ones), put away and all out
+    st.extras = sample_extras();
+    st.layouts = crate::sys::input::layouts();
+    for (name, more) in [("menubar-extras", false), ("menubar-more", true)] {
+        mb.show_more(more);
+        mb.win.capture = Some(save(name));
+        mb.paint(&gpu, &st);
+    }
+    let mut tip = crate::ui::tip::Tip::new(&gpu);
+    tip.want("Discord  \r\n3 new messages", m0.rc.left + 300, m0.rc.top + 30);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    tip.tick(&gpu, Some(m0));
+    tip.win.capture = Some(save("tip"));
+    tip.paint(&gpu, st.dark);
+    tip.hide();
 
     // Dock: at rest, then magnified under the pointer
     let mut dock = Dock::new(&gpu);
@@ -150,6 +168,28 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
     dock.win.capture = Some(save("dock-magnified"));
     dock.paint(&gpu, &st, &mut imgs, &mut icons);
 
+    // what programs say about themselves on their icons
+    let plain = st.dock.clone();
+    for (i, d) in st.dock.iter_mut().enumerate() {
+        match i {
+            2 => d.badge = "3".into(),
+            3 => d.badge = "128".into(),
+            4 => d.progress = Some((0.62, 2)),
+            5 => d.progress = Some((0.3, 4)),
+            6 => d.missing = true,
+            7 => d.calls = true,
+            8 => d.progress = Some((-1.0, 1)),
+            9 => d.mark = Some(st.extras[1].px.clone()),
+            _ => {}
+        }
+    }
+    dock.force_hover(-1000.0, -1000.0);
+    dock.configure(&st);
+    dock.win.capture = Some(save("dock-states"));
+    dock.paint(&gpu, &st, &mut imgs, &mut icons);
+    st.dock = plain;
+    dock.configure(&st);
+
     // popups
     let mut pop = Popup::new(&gpu);
     let bx = m0.rc.left + 10;
@@ -160,6 +200,7 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
         ("menu-logo", Kind::Menu("logo".into()), bx, false),
         ("menu-file", Kind::Menu("menu:File".into()), bx + 120, false),
         ("menu-window", Kind::Menu("menu:Window".into()), bx + 120, false),
+        ("menu-input", Kind::Menu("input".into()), right - 200, true),
         ("control", Kind::Control, right, true),
         ("clock", Kind::Clock, right, true),
         ("wifi", Kind::Wifi, right - 60, true),
@@ -214,12 +255,13 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
     // notification banners (made-up sample texts, nothing read from the machine)
     let mut bn = crate::ui::banner::Banners::new(&gpu);
     let t0 = crate::util::now() - 5.0;
-    bn.push("Discord", "Ana", "Are you coming tonight?", t0);
-    bn.push("Bluetooth", "Redmi Buds battery low", "12% left. Charge it soon.", t0 + 0.5);
+    let icon = apps.index.first().map(|a| a.icon_src.clone());
+    bn.push("Discord", "", icon, "Ana", "Are you coming tonight?", t0);
+    bn.push("Bluetooth", "", None, "Redmi Buds battery low", "12% left. Charge it soon.", t0 + 0.5);
     bn.place(&gpu, &m0, crate::ui::menubar::H);
     bn.tick(t0 + 1.5);
     bn.win.capture = Some(save("banners"));
-    bn.paint(&gpu, &st, t0 + 1.5);
+    bn.paint(&gpu, &st, &mut imgs, &mut icons, t0 + 1.5);
     let texts = crate::notify::toast_texts("<toast><visual><binding template=\"ToastGeneric\"><text>Title &amp; more</text><text>Line &lt;2&gt;</text><text placement=\"attribution\">via x</text></binding></visual></toast>");
     crate::log!("ui selftest: toast texts {:?}, names {} / {} / {}", texts, crate::notify::app_name("com.squirrel.Discord.Discord", ""), crate::notify::app_name("Microsoft.WindowsStore_8wekyb3d8bbwe!App", ""), crate::notify::app_name(r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe", ""));
 
@@ -233,6 +275,25 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
     // memory after building everything
     let pm = crate::selftest::mem_mb();
     crate::log!("ui selftest memory: {:.1} MB private, {:.1} MB working set", pm.0, pm.1);
+}
+
+/// Icons of programs that are not there: a coloured disc, a glyph, and so on.
+fn sample_extras() -> Vec<crate::sys::tray::Extra> {
+    let pic = |rgb: [u8; 3], ring: bool| {
+        let mut px = vec![0u8; 32 * 32 * 4];
+        for (i, p) in px.chunks_exact_mut(4).enumerate() {
+            let (x, y) = ((i % 32) as f32 - 15.5, (i / 32) as f32 - 15.5);
+            let d = (x * x + y * y).sqrt();
+            let a = (15.0 - d).clamp(0.0, 1.0) * if ring { (d - 9.0).clamp(0.0, 1.0) } else { 1.0 };
+            p.copy_from_slice(&[rgb[2], rgb[1], rgb[0], (a * 255.0) as u8]);
+        }
+        std::sync::Arc::new((32, 32, px))
+    };
+    [([88, 101, 242], false), ([235, 69, 58], false), ([255, 255, 255], true), ([48, 209, 88], false), ([255, 159, 10], true), ([255, 255, 255], false)]
+        .iter()
+        .enumerate()
+        .map(|(i, (c, ring))| crate::sys::tray::Extra { key: i as u64 + 1, tip: format!("Sample {i}"), base: "sample.exe".into(), px: pic(*c, *ring), seq: 1, mono: *c == [255, 255, 255], pinned: i < 2 })
+        .collect()
 }
 
 /// `--leak-test`: runs each periodic job of the shell many times offscreen and logs how much
@@ -370,6 +431,9 @@ pub fn leak_test() {
         wall_kind: None,
         music: Default::default(),
         fg_fills: false,
+        extras: vec![],
+        input: "HR".into(),
+        layouts: vec![],
     };
     let mut icons = Icons::new(msg);
     let mut imgs = IconImages::new();

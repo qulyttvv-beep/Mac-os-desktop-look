@@ -20,7 +20,7 @@ use crate::gfx::Gpu;
 use crate::settings::Settings;
 use crate::sys::apps::{self, Apps, DockItem, IndexApp};
 use crate::sys::icons::Icons;
-use crate::sys::{audio, games, info, win};
+use crate::sys::{audio, games, ident, info, input, tray, win};
 use crate::ui::dock::{Dock, Mode as DockMode};
 use crate::ui::launchpad::Launchpad;
 use crate::ui::menubar::{self, MenuBar};
@@ -38,6 +38,9 @@ pub const M_BG: u32 = 3;
 pub const M_WINKEY: u32 = 4;
 pub const M_FOREGROUND: u32 = 5;
 pub const M_QUIT: u32 = 6;
+pub const M_TRAY: u32 = 7; // other programs' icons changed (sys::tray)
+pub const M_ELSEWHERE: u32 = 8; // a window is on another virtual desktop now (sys::ident)
+pub const M_FAILED: u32 = 9; // something could not be opened (sys::win)
 
 /// Live system values the Control Center and widgets show.
 #[derive(Default, Clone)]
@@ -85,6 +88,11 @@ pub struct State {
     pub music: crate::wall::audio::Snap,
     /// the front app's window is made to fill the screen (Window menu)
     pub fg_fills: bool,
+    /// other programs' icons for the menu bar
+    pub extras: Vec<tray::Extra>,
+    /// the keyboard language that is on ("HR"; "" = not shown), and the ones there are
+    pub input: String,
+    pub layouts: Vec<input::Layout>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +138,10 @@ pub enum Act {
     NotesText(String),
     WeatherCity(String),
     Refresh,
+    /// The pointer on another program's icon in the menu bar (key 0: it left them).
+    Extra { key: u64, button: Option<u8>, down: bool, mon: usize },
+    Layout(isize),
+    ForceQuit(String),
 }
 
 /// Results of slow work done on a worker thread.
@@ -143,6 +155,7 @@ pub enum Bg {
     Weather(info::Weather),
     IdleMedia(Option<info::Media>),
     Batteries(Vec<(String, u8)>),
+    Pins(Vec<(Value, apps::Mend)>),
     Done,
 }
 
@@ -416,6 +429,10 @@ pub struct App {
     game_dock: Option<games::GameDock>,
     gaming: bool,
     t_music: f64,
+    tray: Option<tray::Tray>,
+    tip: ui::tip::Tip,
+    explorer: isize, // its taskbar window
+    t_input: f64,
 }
 
 /// Wallpaper > Music: band gains, strength and punch (anything missing or odd is the default).
@@ -481,6 +498,9 @@ impl App {
             wall_kind: None,
             music: Default::default(),
             fg_fills: false,
+            extras: vec![],
+            input: String::new(),
+            layouts: vec![],
         };
         let mut s2 = settings;
         if s2.get("dock.pinned").is_null() {
@@ -493,6 +513,7 @@ impl App {
         let pad = Launchpad::new(&gpu);
         let widgets = Widgets::new();
         let banners = ui::banner::Banners::new(&gpu);
+        let tip = ui::tip::Tip::new(&gpu);
         let mut app = App {
             gpu,
             st,
@@ -551,6 +572,10 @@ impl App {
             game_dock: None,
             gaming: false,
             t_music: 0.0,
+            tray: None,
+            tip,
+            explorer: tray::explorer().map(|h| h.0 as isize).unwrap_or(0),
+            t_input: 0.0,
         };
         app.apply_settings(true);
         app.layout();
@@ -559,6 +584,11 @@ impl App {
             SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(fg_hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
         start_hook(msg);
+        ident::start(msg, M_ELSEWHERE);
+        win::on_failure(msg, M_FAILED);
+        unsafe {
+            let _ = RegisterShellHookWindow(msg);
+        }
         std::thread::spawn(crate::eqhost::register);
         crate::notify::spawn();
         std::thread::spawn(|| {
@@ -566,6 +596,7 @@ impl App {
             crate::wall::scenes::warm_cache();
         });
         app.add_tray();
+        app.sync_tray();
         app.load_index();
         app.update_fg(unsafe { GetForegroundWindow() });
         app.refresh_net();
@@ -839,12 +870,15 @@ impl App {
             16
         } else if self.popup.is_open() && matches!(self.popup.kind, Some(Kind::Music)) {
             33 // the Music panel's live spectrum
+        } else if self.tip.waiting() {
+            50
         } else {
             100
         }
     }
 
     fn shutdown(&mut self) {
+        self.tray = None;
         self.settings.save_now();
         if let Some(w) = self.wall.take() {
             w.stop();
@@ -910,6 +944,37 @@ impl App {
                 }
                 acts.push(Act::Open("launchpad".into()));
             }
+            Ev::App(M_TRAY, ..) => {
+                self.refresh_extras();
+                return;
+            }
+            Ev::App(M_ELSEWHERE, ..) => {
+                self.t_apps = 0.0;
+                return;
+            }
+            Ev::App(M_FAILED, ..) => {
+                for (what, code) in win::take_failures() {
+                    let name = what.rsplit('\\').next().unwrap_or(&what).to_string();
+                    log_line(&format!("could not open {name}: error {code}"));
+                    let why = if code == 5 { "Windows does not allow it." } else { "It may have been moved or removed." };
+                    self.banner("Mac Desktop", "", &format!("\u{201c}{name}\u{201d} can't be opened"), why);
+                }
+                return;
+            }
+            Ev::Shell(what, h) => {
+                match *what {
+                    // a window came, went or was replaced
+                    1 | 2 | 13 => self.t_apps = self.t_apps.min(now() + 0.15),
+                    // it flashes in the taskbar
+                    0x8006 if !win::is_foreground(HWND(*h as *mut _)) => {
+                        if self.apps.calls.insert(*h) {
+                            self.update_dock_model();
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
             Ev::App(M_FOREGROUND, h, _) => {
                 self.update_fg(HWND(*h as *mut _));
                 self.t_apps = self.t_apps.min(now() + 0.3);
@@ -955,6 +1020,15 @@ impl App {
                 return;
             }
             Ev::TaskbarCreated => {
+                // (our own call to the programs with icons, see sys::tray)
+                let e = tray::explorer().map(|h| h.0 as isize).unwrap_or(0);
+                if tray::calling() || (e != 0 && e == self.explorer) {
+                    return;
+                }
+                self.explorer = e;
+                if let Some(t) = &self.tray {
+                    t.explorer_restarted();
+                }
                 // Explorer restarted: our app bars, the tray icon and the hidden taskbar are gone
                 win::appbar_remove_all();
                 self.tray_added = false;
@@ -990,7 +1064,7 @@ impl App {
                     if v["notify"].is_object() {
                         let n = &v["notify"];
                         let s = |k: &str| n[k].as_str().unwrap_or("").to_string();
-                        self.banner(&s("app"), &s("title"), &s("body"));
+                        self.banner(&s("app"), &s("id"), &s("title"), &s("body"));
                         return;
                     }
                     if v["eq"].is_object() {
@@ -1032,7 +1106,9 @@ impl App {
             } else if h == self.pad.win.hwnd {
                 self.pad.event(&e, &self.apps, &mut acts);
             } else if h == self.banners.win.hwnd {
-                self.banners.event(&e, now());
+                if let Some(id) = self.banners.event(&e, now()) {
+                    self.open_from(&id);
+                }
             } else if self.widgets.owns(h) {
                 self.widgets.event(&self.gpu, &e, &self.mons, &mut acts);
             }
@@ -1046,6 +1122,11 @@ impl App {
         match r {
             Bg::Index(idx) => {
                 log_line(&format!("app index: {} apps", idx.len()));
+                // pins whose program moved with an update, or is gone
+                let (pins, index) = (self.pinned(), idx.clone());
+                self.worker.run(move || {
+                    Bg::Pins(pins.into_iter().map(|p| { let m = apps::mend(&p, &index, &apps::known_id); (p, m) }).collect())
+                });
                 self.apps.set_index(idx);
                 self.apps.poll_running();
                 self.update_dock_model();
@@ -1073,7 +1154,7 @@ impl App {
                     let warned = self.low_warned.contains(name);
                     if *pct <= 15 && !warned {
                         self.low_warned.push(name.clone());
-                        self.banner("Bluetooth", &format!("{name} battery low"), &format!("{pct}% left. Charge it soon."));
+                        self.banner("Bluetooth", "", &format!("{name} battery low"), &format!("{pct}% left. Charge it soon."));
                     } else if *pct >= 30 && warned {
                         self.low_warned.retain(|n| n != name);
                     }
@@ -1107,6 +1188,30 @@ impl App {
                 self.st.info.weather = Some(w);
                 self.widgets.dirty("weather");
             }
+            Bg::Pins(found) => {
+                let mut pins = self.pinned();
+                let (mut missing, mut fixed) = (std::collections::HashSet::new(), false);
+                for (old, m) in found {
+                    let Some(p) = pins.iter_mut().find(|p| **p == old) else { continue };
+                    let id = old["id"].as_str().unwrap_or("").to_string();
+                    match m {
+                        apps::Mend::Fine => {}
+                        apps::Mend::Fixed(new) => {
+                            log_line(&format!("Dock: {id} moved, its shortcut follows"));
+                            *p = new;
+                            fixed = true;
+                        }
+                        apps::Mend::Missing => {
+                            missing.insert(id);
+                        }
+                    }
+                }
+                self.apps.missing = missing;
+                if fixed {
+                    self.set("dock.pinned", Value::Array(pins));
+                }
+                self.update_dock_model();
+            }
             Bg::Done => {}
         }
     }
@@ -1115,11 +1220,72 @@ impl App {
         let pinned = self.pinned();
         let items = self.apps.dock_model(&pinned);
         self.st.trash_full = self.apps.trash_full;
+        let calls: Vec<String> = items.iter().filter(|i| i.calls && !self.st.dock.iter().any(|o| o.id == i.id && o.calls)).map(|i| i.id.clone()).collect();
         if items != self.st.dock {
             self.st.dock = items;
         }
         for d in &mut self.docks {
             d.configure(&self.st);
+        }
+        if let Some(d) = self.docks.first_mut() {
+            for id in calls {
+                d.call(&id);
+            }
+        }
+    }
+
+    /// Stand in for the taskbar's corner: other programs' icons come to the menu bar, what
+    /// they show on their taskbar buttons to the Dock (menubar.extras).
+    fn sync_tray(&mut self) {
+        let on = self.settings.get("menubar.extras").as_bool().unwrap_or(true);
+        if on && self.tray.is_none() {
+            self.tray = Some(tray::Tray::start(self.msg, M_TRAY));
+        } else if !on && self.tray.take().is_some() {
+            self.st.extras.clear();
+            self.apps.tasks.clear();
+            self.tip.hide();
+            self.update_dock_model();
+            self.dirty_bars();
+        }
+    }
+
+    fn refresh_extras(&mut self) {
+        let Some(t) = &self.tray else { return };
+        self.st.extras = t.extras();
+        self.apps.tasks = t.tasks();
+        self.update_dock_model();
+        self.dirty_bars();
+    }
+
+    /// The keyboard language of the app in front.
+    fn check_input(&mut self) {
+        let fg = unsafe { GetForegroundWindow() };
+        let on = self.settings.get("menubar.input").as_bool().unwrap_or(true) && self.st.layouts.len() > 1;
+        let short = if on {
+            if self.ours(fg) {
+                return;
+            }
+            let id = input::current(fg);
+            let l = &self.st.layouts;
+            match l.iter().find(|x| x.id == id).or_else(|| l.iter().find(|x| x.id as u16 == id as u16)) {
+                Some(x) => x.short.clone(),
+                None => return,
+            }
+        } else {
+            String::new()
+        };
+        if short != self.st.input {
+            self.st.input = short;
+            self.dirty_bars();
+        }
+    }
+
+    /// The app a notification is from: its window, or the app itself.
+    fn open_from(&mut self, id: &str) {
+        if let Some(h) = self.apps.window_for_id(id) {
+            win::focus(h);
+        } else if self.apps.find_index(id).is_some() {
+            win::launch_appid(id);
         }
     }
 
@@ -1135,6 +1301,14 @@ impl App {
         if self.ours(h) {
             return;
         }
+        // whoever called for attention has it now
+        let mut seen: Vec<isize> = self.apps.windows_with(h).iter().map(|w| w.hwnd.0 as isize).collect();
+        seen.push(h.0 as isize);
+        let n = self.apps.calls.len();
+        self.apps.calls.retain(|c| !seen.contains(c));
+        if self.apps.calls.len() != n {
+            self.update_dock_model();
+        }
         let cls = win::class_name(h);
         let (name, finder) = if matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "" | "MacDesktopWallpaper") {
             ("Finder".to_string(), true)
@@ -1147,7 +1321,7 @@ impl App {
                 return;
             } else {
                 self.last_app = h;
-                (self.apps.app_name(&w), false)
+                (self.apps.name_of(&w), false)
             }
         };
         if name != self.st.fg_name || finder != self.st.fg_finder {
@@ -1160,12 +1334,14 @@ impl App {
 
     /// A Mac-style banner, unless they are off, the session is locked or a full-screen app
     /// (a game) is on the main display: nothing pops up over a game.
-    fn banner(&mut self, app: &str, title: &str, body: &str) {
+    /// `id` is the AppUserModelID of the app it is from ("" = nobody to open).
+    fn banner(&mut self, app: &str, id: &str, title: &str, body: &str) {
         if !self.settings.get("notifications.mac").as_bool().unwrap_or(true) || self.locked || self.fullscreen_mon.first().copied().unwrap_or(false) {
             return;
         }
         let t = now();
-        self.banners.push(app, title, body, t);
+        let icon = self.apps.find_index(id).map(|a| a.icon_src.clone());
+        self.banners.push(app, id, icon, title, body, t);
         if let Some(m) = self.mons.first().copied() {
             self.banners.place(&self.gpu, &m, ui::menubar::H);
         }
@@ -1382,7 +1558,10 @@ impl App {
                     if item.is_some() {
                         defs.push(("Remove from Dock".into(), String::new(), Some(Act::Unpin(id.clone()))));
                     } else if let Some(k) = id.strip_prefix("run:") {
-                        defs.push(("Keep in Dock".into(), String::new(), Some(Act::Pin(k.to_string()))));
+                        // (what runs inside Java or Python cannot always be started again by itself)
+                        if self.apps.pin_running(k).is_some() {
+                            defs.push(("Keep in Dock".into(), String::new(), Some(Act::Pin(k.to_string()))));
+                        }
                     }
                     if let Some(r) = rs.first() {
                         if !r.exe.is_empty() {
@@ -1391,7 +1570,14 @@ impl App {
                     }
                     if n > 0 {
                         defs.push(("-".into(), String::new(), None));
+                        let stuck = rs.iter().any(|r| r.windows.iter().any(|w| win::hung(w.hwnd)));
+                        if stuck {
+                            defs.push(("Application Not Responding".into(), String::new(), None));
+                        }
                         defs.push(("Quit".into(), String::new(), Some(Act::QuitApp(id.clone()))));
+                        if stuck {
+                            defs.push(("Force Quit".into(), String::new(), Some(Act::ForceQuit(id.clone()))));
+                        }
                     } else if item.is_some() {
                         defs.push(("-".into(), String::new(), None));
                         defs.push(("Open".into(), String::new(), Some(Act::DockClick(id.clone()))));
@@ -1471,14 +1657,20 @@ impl App {
                 self.close_popup();
                 let target = self.last_app;
                 let tpid = if target.is_invalid() { 0 } else { win::pid_of(target) };
+                // the front app's windows: a Store app's belong to its frame's process, a web
+                // app's to the browser's, so not simply those of one process
+                let mut mine = self.apps.windows_with(target);
+                if mine.is_empty() {
+                    mine = win::list_app_windows().into_iter().filter(|w| w.pid == tpid).collect();
+                }
                 match op.as_str() {
                     "hide" => {
-                        for w in win::list_app_windows().iter().filter(|w| w.pid == tpid) {
+                        for w in &mine {
                             win::window_op(w.hwnd, "minimize");
                         }
                     }
                     "hideOthers" => {
-                        for w in win::list_app_windows().iter().filter(|w| w.pid != tpid || self.st.fg_finder) {
+                        for w in win::list_app_windows().iter().filter(|w| self.st.fg_finder || !mine.iter().any(|m| m.hwnd == w.hwnd)) {
                             if !self.st.fg_finder || w.hwnd != target {
                                 win::window_op(w.hwnd, "minimize");
                             }
@@ -1490,7 +1682,7 @@ impl App {
                         }
                     }
                     "quit" => {
-                        for w in win::list_app_windows().iter().filter(|w| w.pid == tpid) {
+                        for w in &mine {
                             win::window_op(w.hwnd, "close");
                         }
                     }
@@ -1559,6 +1751,40 @@ impl App {
                 self.close_popup();
                 let p: Vec<Value> = self.pinned().into_iter().filter(|v| v["id"].as_str() != Some(id.as_str())).collect();
                 self.set("dock.pinned", Value::Array(p));
+            }
+            Act::ForceQuit(id) => {
+                self.close_popup();
+                let pinned = self.pinned();
+                for pid in self.apps.pids(&pinned, &id) {
+                    win::kill(pid);
+                }
+                self.t_apps = now() + 0.5;
+            }
+            Act::Layout(id) => {
+                self.close_popup();
+                input::switch(self.last_app, id);
+                self.t_input = now() + 0.15;
+            }
+            Act::Extra { key, button, down, mon } => {
+                if button.is_some() || key == 0 {
+                    self.tip.hide();
+                }
+                if button.is_some() && down {
+                    self.close_popup();
+                }
+                let Some(t) = &mut self.tray else { return };
+                if key == 0 {
+                    t.leave();
+                    return;
+                }
+                let (x, y) = win::cursor();
+                t.pointer(key, button, down, x, y);
+                if button.is_none() {
+                    let at = self.bars.iter().find(|b| b.mon == mon).and_then(|b| b.places(&self.st.extras).into_iter().find(|p| p.0 == key));
+                    if let Some((_, r)) = at {
+                        self.tip.want(&t.tip(key), (r.left + r.right) / 2, r.bottom + 3);
+                    }
+                }
             }
             Act::QuitApp(id) => {
                 self.close_popup();
@@ -1745,6 +1971,14 @@ impl App {
             }
         }
         self.popup.tick(&self.st);
+        for b in &mut self.bars {
+            b.tick();
+        }
+        self.tip.tick(&self.gpu, self.mons.iter().copied().find(|m| cx >= m.rc.left && cx < m.rc.right && cy >= m.rc.top && cy < m.rc.bottom));
+        if t >= self.t_input {
+            self.t_input = t + 0.5;
+            self.check_input();
+        }
         // fades and page slides draw a new frame every time round
         if self.spot.animating() {
             self.spot.win.dirty = true;
@@ -1780,6 +2014,8 @@ impl App {
         }
         if t >= self.t_apps {
             self.t_apps = t + 2.0;
+            self.sync_tray();
+            self.st.layouts = input::layouts();
             if self.apps.poll_running() {
                 self.update_dock_model();
             }
@@ -2188,6 +2424,10 @@ impl App {
         for b in &mut self.bars {
             if b.win.dirty && b.win.shown {
                 b.paint(&self.gpu, &self.st);
+                if let (0, Some(t), Some(m)) = (b.mon, &self.tray, self.mons.first()) {
+                    t.set_bar(RECT { bottom: b.bottom(), ..m.rc });
+                    t.placed(&b.places(&self.st.extras));
+                }
                 painted = true;
             }
         }
@@ -2209,11 +2449,15 @@ impl App {
             self.pad.paint(&self.gpu, &self.st, &mut self.imgs, &mut self.icons);
             painted = true;
         }
+        if self.tip.win.dirty && self.tip.win.shown {
+            self.tip.paint(&self.gpu, self.st.dark);
+            painted = true;
+        }
         if self.widgets.paint(&self.gpu, &self.st) {
             painted = true;
         }
         if self.banners.win.dirty && self.banners.win.shown {
-            self.banners.paint(&self.gpu, &self.st, now());
+            self.banners.paint(&self.gpu, &self.st, &mut self.imgs, &mut self.icons, now());
             painted = true;
         }
         if painted {

@@ -45,7 +45,8 @@ pub struct Dock {
     mouse_x: Option<f32>,
     hovered: Option<String>,
     pressed: Option<String>,
-    bounce: Vec<(String, f64)>,
+    bounce: Vec<(String, f64, bool)>, // which, since when, whether it calls (or starts)
+    marks: Vec<(usize, Image)>,       // small pictures programs put over their icon
     hide_at: Option<f64>,
     reveal_at: Option<f64>,
     pub menu_open: bool,
@@ -81,6 +82,7 @@ impl Dock {
             hovered: None,
             pressed: None,
             bounce: vec![],
+            marks: vec![],
             hide_at: None,
             reveal_at: None,
             menu_open: false,
@@ -145,9 +147,9 @@ impl Dock {
             }
         }
         let mut items = st.dock.clone();
-        items.push(DockItem { id: "__sep".into(), name: String::new(), svg: None, icon_src: None, running: false, pinned: false });
-        items.push(DockItem { id: "downloads".into(), name: "Downloads".into(), svg: Some("downloads".into()), icon_src: None, running: false, pinned: false });
-        items.push(DockItem { id: "trash".into(), name: "Trash".into(), svg: Some(if st.trash_full { "trashFull" } else { "trash" }.into()), icon_src: None, running: false, pinned: false });
+        items.push(DockItem { id: "__sep".into(), ..Default::default() });
+        items.push(DockItem { id: "downloads".into(), name: "Downloads".into(), svg: Some("downloads".into()), ..Default::default() });
+        items.push(DockItem { id: "trash".into(), name: "Trash".into(), svg: Some(if st.trash_full { "trashFull" } else { "trash" }.into()), ..Default::default() });
         if items != self.items {
             self.items = items;
             self.win.dirty = true;
@@ -208,14 +210,28 @@ impl Dock {
     pub fn bounce(&mut self, id: &str) {
         if self.blocked() { return; }
         self.bounce.retain(|b| b.0 != id);
-        self.bounce.push((id.to_string(), now()));
+        self.bounce.push((id.to_string(), now(), false));
+    }
+
+    /// A program wants to be looked at: its icon jumps a few times, over the edge of the
+    /// screen too while the Dock is away. Not over what fills the screen.
+    pub fn call(&mut self, id: &str) {
+        if self.mode != Mode::Desktop || self.bounce.iter().any(|b| b.0 == id) {
+            return;
+        }
+        self.bounce.push((id.to_string(), now(), true));
+    }
+
+    /// An icon that moves without the pointer: a bar whose program cannot tell how far it is.
+    fn busy(&self) -> bool {
+        self.slide < 0.999 && self.items.iter().any(|i| i.progress.is_some_and(|p| p.0 < 0.0))
     }
 
     pub fn animating(&self) -> bool {
         if self.blocked() { return false; }
         let target_amp = if self.inside && !self.menu_open && self.magnify { 1.0 } else { 0.0 };
         let target_slide = if self.shown { 0.0 } else { 1.0 };
-        (self.amp - target_amp).abs() > 0.005 || (self.slide - target_slide).abs() > 0.002 || !self.bounce.is_empty()
+        (self.amp - target_amp).abs() > 0.005 || (self.slide - target_slide).abs() > 0.002 || !self.bounce.is_empty() || self.busy()
     }
 
     /// The pointer anywhere on screen (physical px), polled by the app.
@@ -344,19 +360,19 @@ impl Dock {
         }
         let before = self.bounce.len();
         let running: Vec<String> = self.items.iter().filter(|i| i.running).map(|i| i.id.clone()).collect();
-        self.bounce.retain(|(id, t0)| {
+        self.bounce.retain(|(id, t0, call)| {
             let e = t - t0;
             let cycles = (e / 0.62).floor();
-            let done = (running.contains(id) && e > 1.1) || e > 5.5;
+            let done = if *call { e > 2.4 } else { (running.contains(id) && e > 1.1) || e > 5.5 };
             !(done && (e - cycles * 0.62) < 0.05)
         });
-        if !self.bounce.is_empty() || before != self.bounce.len() {
+        if !self.bounce.is_empty() || before != self.bounce.len() || self.busy() {
             self.win.dirty = true;
         }
         // Slid away (and the empty frame drawn), the window goes too: nothing of ours stays
         // over a full-screen game, which keeps its direct path to the display. It comes back
         // as the pointer reaches the edge, on top of a game that keeps itself top-most.
-        let want = self.shown || self.slide < 1.0 || !self.blank_drawn;
+        let want = self.shown || self.slide < 1.0 || !self.blank_drawn || (self.mode == Mode::Desktop && self.bounce.iter().any(|b| b.2));
         if want != self.win.shown {
             self.win.show(want);
             if want {
@@ -443,10 +459,35 @@ impl Dock {
         let hits = &mut self.hits;
         let ptr = self.ptr;
         let t = now();
-        self.blank_drawn = self.slide >= 0.999;
+        self.marks.retain(|m| items.iter().any(|i| i.mark.as_ref().is_some_and(|a| std::sync::Arc::as_ptr(a) as usize == m.0)));
+        for a in items.iter().filter_map(|i| i.mark.as_ref()) {
+            let k = std::sync::Arc::as_ptr(a) as usize;
+            if !self.marks.iter().any(|m| m.0 == k) {
+                if let Some(i) = gpu.image_from_pixels(a.0, a.1, &premultiplied(&a.2)) {
+                    self.marks.push((k, i));
+                }
+            }
+        }
+        let marks = &self.marks;
+        let away = self.slide >= 0.999;
+        let calling = self.mode == Mode::Desktop && bounce.iter().any(|b| b.2);
+        self.blank_drawn = away && !calling;
         self.win.draw(gpu, dark, &mut |p| {
             hits.clear();
-            if self.slide >= 0.999 {
+            if away {
+                // only what calls, jumping over the edge
+                if calling {
+                    let mut x = left0;
+                    for (i, it) in items.iter().enumerate() {
+                        if let Some(b) = bounce.iter().find(|b| b.2 && b.0 == it.id) {
+                            let k = hop(((t - b.1) % 0.62 / 0.62) as f32);
+                            let r = R::new(x, hd + 4.0 - k * (s + 14.0), s, s);
+                            draw_app(p, st, imgs, icons, it, r);
+                            draw_state(p, it, r, marks, t);
+                        }
+                        x += sizes[i] + GAP;
+                    }
+                }
                 return;
             }
             // the shelf: the row grows to the magnified width
@@ -479,29 +520,11 @@ impl Dock {
                 }
                 let mut r = R::new(x, base_y - sz, sz, sz);
                 hits.add(R::new(r.x - GAP / 2.0, r.y.min(bg.y), r.w + GAP, bg.b() - r.y.min(bg.y)), Hit::Item(it.id.clone()));
-                if let Some((_, t0)) = bounce.iter().find(|b| b.0 == it.id) {
-                    let e = ((t - t0) % 0.62 / 0.62) as f32;
-                    let k = if e < 0.45 {
-                        let u = e / 0.45;
-                        1.0 - (1.0 - u).powi(2)
-                    } else {
-                        let u = (e - 0.45) / 0.55;
-                        1.0 - u * u
-                    };
-                    r = r.off(0.0, -k * s * 0.62);
+                if let Some((_, t0, _)) = bounce.iter().find(|b| b.0 == it.id) {
+                    r = r.off(0.0, -hop(((t - t0) % 0.62 / 0.62) as f32) * s * 0.62);
                 }
-                // soft shadow under the icon
-                p.squircle(r.inset(r.w * 0.04).off(0.0, 1.5), C::black(0.1));
-                p.squircle(r.inset(r.w * 0.02).off(0.0, 2.5), C::black(0.05));
-                if let Some(k) = &it.svg {
-                    if let Some(svg) = st.svgs.app.get(k) {
-                        p.svg(svg, r, C::black(1.0));
-                    }
-                } else if let Some(img) = it.icon_src.as_ref().and_then(|src| imgs.get(gpu_of(p), icons, src)) {
-                    p.image(img, r, 1.0);
-                } else {
-                    generic_icon(p, r, &it.name);
-                }
+                draw_app(p, st, imgs, icons, it, r);
+                draw_state(p, it, r, marks, t);
                 if pressed.as_deref() == Some(it.id.as_str()) {
                     p.squircle(r.inset(r.w * 0.04), C::black(0.35));
                 }
@@ -520,6 +543,80 @@ impl Dock {
                 x += sz + GAP;
             }
         });
+    }
+}
+
+/// One jump: up fast, down like something that falls. `e` 0..1.
+fn hop(e: f32) -> f32 {
+    if e < 0.45 {
+        1.0 - (1.0 - e / 0.45).powi(2)
+    } else {
+        1.0 - ((e - 0.45) / 0.55).powi(2)
+    }
+}
+
+fn premultiplied(px: &[u8]) -> Vec<u8> {
+    px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2], 255].map(|c| (c as u32 * p[3] as u32 / 255) as u8)).collect()
+}
+
+/// The icon itself, with its shadow.
+fn draw_app(p: &mut Paint, st: &State, imgs: &mut IconImages, icons: &mut crate::sys::icons::Icons, it: &DockItem, r: R) {
+    p.squircle(r.inset(r.w * 0.04).off(0.0, 1.5), C::black(0.1));
+    p.squircle(r.inset(r.w * 0.02).off(0.0, 2.5), C::black(0.05));
+    let k = if it.missing { 0.45 } else { 1.0 };
+    if let Some(k) = &it.svg {
+        if let Some(svg) = st.svgs.app.get(k) {
+            p.svg(svg, r, C::black(1.0));
+        }
+    } else if let Some(img) = it.icon_src.as_ref().and_then(|src| imgs.get(gpu_of(p), icons, src)) {
+        p.image(img, r, k);
+    } else {
+        generic_icon(p, r, &it.name);
+    }
+}
+
+/// What a program says about itself on its icon: how far it is, what is new, that it calls;
+/// and a question mark on one that is gone.
+fn draw_state(p: &mut Paint, it: &DockItem, r: R, marks: &[(usize, Image)], t: f64) {
+    if it.missing {
+        let d = r.w * 0.46;
+        let c = R::new(r.cx() - d / 2.0, r.cy() - d / 2.0, d, d);
+        p.rrect(c, d / 2.0, C::rgba(30, 30, 34, 0.72));
+        p.text_in("?", c, d * 0.66, 700, C::white(0.95), crate::gfx::Align::Center);
+    }
+    if let Some((v, state)) = it.progress {
+        let b = R::new(r.x + r.w * 0.12, r.y + r.h * 0.80, r.w * 0.76, (r.h * 0.085).max(4.0));
+        p.rrect(b.inset(-1.0), b.h / 2.0 + 1.0, C::rgba(20, 20, 24, 0.62));
+        let c = match state {
+            4 => C::hex("#ff453a"),
+            8 => C::hex("#ffd60a"),
+            _ => C::white(0.96),
+        };
+        let f = if v >= 0.0 {
+            R::new(b.x, b.y, (b.w * v).max(b.h), b.h)
+        } else {
+            // back and forth
+            let u = ((t * 1.1) % 2.0) as f32;
+            let u = if u > 1.0 { 2.0 - u } else { u };
+            let u = u * u * (3.0 - 2.0 * u);
+            R::new(b.x + b.w * 0.66 * u, b.y, b.w * 0.34, b.h)
+        };
+        p.rrect(f, b.h / 2.0, c);
+    }
+    if let Some(img) = it.mark.as_ref().and_then(|a| marks.iter().find(|m| m.0 == std::sync::Arc::as_ptr(a) as usize)) {
+        let d = r.w * 0.42;
+        p.image(&img.1, R::new(r.r() - d * 0.86, r.y - d * 0.10, d, d), 1.0);
+    } else if !it.badge.is_empty() || it.calls {
+        let h = (r.h * 0.36).max(12.0);
+        let size = h * 0.62;
+        let tw = if it.badge.is_empty() { 0.0 } else { p.gpu.measure(&it.badge, size, 600).0 };
+        let (w, h) = if it.badge.is_empty() { (h * 0.62, h * 0.62) } else { ((tw + h * 0.62).max(h), h) };
+        let b = R::new(r.r() - w + r.w * 0.05, r.y - r.h * 0.03, w, h);
+        p.rrect(b.off(0.0, 1.0), h / 2.0, C::black(0.22));
+        p.rrect(b, h / 2.0, C::hex("#ff3b30"));
+        if !it.badge.is_empty() {
+            p.text_in(&it.badge, b, size, 600, C::white(1.0), crate::gfx::Align::Center);
+        }
     }
 }
 

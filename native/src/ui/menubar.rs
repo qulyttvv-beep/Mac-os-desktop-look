@@ -1,17 +1,27 @@
-// The menu bar: Apple-style logo menu, the app in front and its menus on the left;
-// battery, network, Spotlight, Control Center and the clock on the right. Transparent
-// with a soft gradient (Liquid Glass look); text turns dark over a light wallpaper.
+// The menu bar: Apple-style logo menu, the app in front and its menus on the left; the icons
+// of other programs (what sits beside the Windows clock), the keyboard language, battery,
+// network, Spotlight, Control Center and the clock on the right. Transparent with a soft
+// gradient (Liquid Glass look); text turns dark over a light wallpaper.
 use super::*;
 use crate::app::{Act, State};
 use crate::gfx::{Align, R};
+use crate::sys::tray::Extra;
+use crate::util::now;
 
 pub const H: f32 = 28.0;
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Item {
-    Menu(String), // logo, app, menu:File, battery, wifi, control, clock
+    Menu(String), // logo, app, menu:File, input, battery, wifi, control, clock
     Spotlight,
+    Extra(u64), // another program's icon
+    More,       // the rest of them
 }
+
+/// Room for one icon of another program.
+const EXTRA_W: f32 = 25.0;
+/// With more than this many, only the ones the owner always shows are out at first.
+const FEW: usize = 4;
 
 pub struct MenuBar {
     pub win: Win,
@@ -20,11 +30,16 @@ pub struct MenuBar {
     hover_sent: Option<String>,
     pub on_light: bool,
     pub mon: usize,
+    more: bool,
+    more_until: f64,
+    over: Option<u64>,
+    pressed: Option<u64>,
+    imgs: HashMap<u64, (u64, bool, Image)>,
 }
 
 impl MenuBar {
     pub fn new(gpu: &Gpu) -> MenuBar {
-        MenuBar { win: Win::new(gpu, Style::Bar, "Menu Bar"), hits: Hits::default(), open: None, hover_sent: None, on_light: false, mon: 0 }
+        MenuBar { win: Win::new(gpu, Style::Bar, "Menu Bar"), hits: Hits::default(), open: None, hover_sent: None, on_light: false, mon: 0, more: false, more_until: 0.0, over: None, pressed: None, imgs: HashMap::new() }
     }
 
     pub fn place(&mut self, gpu: &Gpu, m: &Mon) {
@@ -35,7 +50,7 @@ impl MenuBar {
     /// The anchor (screen px) under a menu: its left edge, or right edge for the right side.
     fn anchor(&self, kind: &str) -> (i32, bool) {
         let r = self.hits.rect_of(|a| *a == Item::Menu(kind.to_string())).unwrap_or(R::new(0.0, 0.0, 0.0, 0.0));
-        let right = matches!(kind, "battery" | "wifi" | "control" | "clock");
+        let right = matches!(kind, "input" | "battery" | "wifi" | "control" | "clock");
         let x = if right { r.r() } else { r.x };
         (self.win.x + (x * self.win.scale) as i32, right)
     }
@@ -43,10 +58,59 @@ impl MenuBar {
         self.win.y + self.win.h
     }
 
+    /// Where each program's icon is, screen px (behind the chevron: where that is).
+    pub fn places(&self, extras: &[Extra]) -> Vec<(u64, RECT)> {
+        let rc = |r: R| {
+            let s = self.win.scale;
+            RECT { left: self.win.x + (r.x * s) as i32, top: self.win.y, right: self.win.x + (r.r() * s) as i32, bottom: self.bottom() }
+        };
+        let more = self.hits.rect_of(|a| *a == Item::More);
+        extras.iter().filter_map(|e| Some((e.key, rc(self.hits.rect_of(|a| *a == Item::Extra(e.key)).or(more)?)))).collect()
+    }
+
+    /// All the icons, or only the ones that are always out.
+    pub fn show_more(&mut self, on: bool) {
+        self.more = on;
+        self.more_until = now() + 12.0;
+        self.win.dirty = true;
+    }
+
+    /// Put the rest of the icons away again once nobody uses them.
+    pub fn tick(&mut self) {
+        if self.more && now() > self.more_until {
+            self.more = false;
+            self.win.dirty = true;
+        }
+    }
+
     pub fn event(&mut self, ev: &Ev, acts: &mut Vec<Act>) {
+        if matches!(ev, Ev::Move(..) | Ev::Down(..)) {
+            self.more_until = now() + 12.0;
+        }
         match *ev {
+            Ev::Up(_, _, _, b) => {
+                if let Some(key) = self.pressed.take() {
+                    acts.push(Act::Extra { key, button: Some(b), down: false, mon: self.mon });
+                }
+            }
+            Ev::Leave(_) => {
+                if self.over.take().is_some() {
+                    acts.push(Act::Extra { key: 0, button: None, down: false, mon: self.mon });
+                }
+            }
+            Ev::Down(_, x, _, b) if matches!(self.item_at(x), Some(Item::Extra(_))) => {
+                if let Some(Item::Extra(key)) = self.item_at(x) {
+                    self.pressed = Some(key);
+                    acts.push(Act::Extra { key, button: Some(b), down: true, mon: self.mon });
+                }
+            }
             Ev::Down(_, x, _, 0) => {
                 match self.item_at(x) {
+                    Some(Item::More) => {
+                        self.show_more(!self.more);
+                        acts.push(Act::ClosePopup);
+                    }
+                    Some(Item::Extra(_)) => {}
                     Some(Item::Spotlight) => acts.push(Act::Open("spotlight".into())),
                     Some(Item::Menu(k)) => {
                         let (ax, right) = self.anchor(&k);
@@ -56,6 +120,14 @@ impl MenuBar {
                 }
             }
             Ev::Move(_, x, _) => {
+                let over = match self.item_at(x) {
+                    Some(Item::Extra(k)) => Some(k),
+                    _ => None,
+                };
+                if over.is_some() || self.over.is_some() {
+                    acts.push(Act::Extra { key: over.unwrap_or(0), button: None, down: false, mon: self.mon });
+                }
+                self.over = over;
                 if self.open.is_some() {
                     if let Some(Item::Menu(k)) = self.item_at(x) {
                         if Some(&k) != self.open.as_ref() && Some(&k) != self.hover_sent.as_ref() {
@@ -100,6 +172,18 @@ impl MenuBar {
         let open = self.open.clone();
         let hits = &mut self.hits;
         let lg = st.liquid_glass;
+        // the pictures of other programs' icons, in the bar's own colour where they are glyphs
+        self.imgs.retain(|k, _| st.extras.iter().any(|e| e.key == *k));
+        for e in &st.extras {
+            if self.imgs.get(&e.key).map(|i| (i.0, i.1) != (e.seq, on_light)).unwrap_or(true) {
+                if let Some(i) = extra_image(gpu, e, on_light) {
+                    self.imgs.insert(e.key, (e.seq, on_light, i));
+                }
+            }
+        }
+        let imgs = &self.imgs;
+        let few = st.extras.len() <= FEW;
+        let more = self.more && !few;
         self.win.draw(gpu, dark, &mut |p| {
             hits.clear();
             let fg = if on_light { C::hex("#141414") } else { C::white(1.0) };
@@ -209,8 +293,53 @@ impl MenuBar {
                 shadow_text(p, &pct, r.x + 7.0, 12.5, 500, 0.0);
                 battery(p, r.x + 7.0 + tw + 5.0, r.y + 5.5, st.power.percent.unwrap_or(0) as f32, st.power.charging || st.power.plugged, fg);
             }
+            if !st.input.is_empty() {
+                let tw = p.gpu.measure(&st.input, 10.0, 700).0;
+                let bw = (tw + 9.0).max(21.0);
+                rx -= bw + 12.0;
+                let r = R::new(rx, iy, bw + 12.0, item_h);
+                if open.as_deref() == Some("input") {
+                    active_bg(p, r);
+                }
+                hits.add(R::new(r.x, 0.0, r.w, H), Item::Menu("input".into()));
+                let k = R::new(r.x + 6.0, r.y + 4.0, bw, 14.0);
+                p.rrect(k, 3.5, fg.alpha(fg.a * 0.92));
+                p.text_in(&st.input, k, 10.0, 700, if on_light { C::white(1.0) } else { C::hex("#1a1a1c") }, Align::Center);
+            }
+            // other programs' icons, as far as the menus on the left leave room
+            let room = (((rx - x - 30.0) / EXTRA_W).max(0.0)) as usize;
+            rx = rx.floor();
+            for e in st.extras.iter().filter(|e| few || more || e.pinned).take(room) {
+                rx -= EXTRA_W;
+                hits.add(R::new(rx, 0.0, EXTRA_W, H), Item::Extra(e.key));
+                if let Some((_, _, img)) = imgs.get(&e.key) {
+                    p.image(img, R::new(rx + 4.0, iy + 3.0, 16.0, 16.0), 1.0);
+                }
+            }
+            if !few && room > 0 {
+                rx -= 18.0;
+                hits.add(R::new(rx, 0.0, 18.0, H), Item::More);
+                let (cx, cy, d) = (rx + 9.0, H / 2.0, if more { -2.2 } else { 2.2 });
+                p.line(cx + d, cy - 4.2, cx - d, cy, 1.5, fg);
+                p.line(cx - d, cy, cx + d, cy + 4.2, 1.5, fg);
+            }
         });
     }
+}
+
+/// An icon as a picture; one that is a single colour takes the bar's.
+fn extra_image(gpu: &Gpu, e: &Extra, on_light: bool) -> Option<Image> {
+    let (w, h, px) = &*e.px;
+    let fg = if on_light { 0x14u32 } else { 0xff };
+    let out: Vec<u8> = px
+        .chunks_exact(4)
+        .flat_map(|p| {
+            let a = p[3] as u32;
+            let c = |v: u8| ((if e.mono { fg } else { v as u32 }) * a / 255) as u8;
+            [c(p[0]), c(p[1]), c(p[2]), p[3]]
+        })
+        .collect();
+    gpu.image_from_pixels(*w, *h, &out)
 }
 
 /// The battery glyph (25 x 12).

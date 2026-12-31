@@ -48,9 +48,14 @@ pub struct AppWin {
     pub cls: String,
     pub exe: String,
     pub base: String,
+    /// the package the program comes in (Store apps)
     pub aumid: String,
+    /// the id the program put on this window (see ident.rs)
+    pub wid: String,
     pub title: String,
     pub minimized: bool,
+    /// on another virtual desktop
+    pub elsewhere: bool,
 }
 unsafe impl Send for AppWin {}
 
@@ -75,9 +80,19 @@ pub fn pid_of(h: HWND) -> u32 {
     unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
     p
 }
-pub fn cloaked(h: HWND) -> bool {
+/// Whether something keeps a visible window out of sight: 0 nothing, 1 the app itself, 2 the
+/// shell (it is on another virtual desktop, or a Store app that sleeps).
+fn cloak(h: HWND) -> u32 {
     let mut c = 0u32;
-    unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut c as *mut u32 as _, 4).is_ok() && c != 0 }
+    unsafe {
+        if DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut c as *mut u32 as _, 4).is_err() {
+            c = 0;
+        }
+    }
+    c
+}
+pub fn cloaked(h: HWND) -> bool {
+    cloak(h) != 0
 }
 
 struct Proc {
@@ -137,19 +152,27 @@ unsafe extern "system" fn enum_child_pid(h: HWND, lp: LPARAM) -> BOOL {
 
 pub fn describe(h: HWND) -> AppWin {
     let mut pid = pid_of(h);
+    let mut frame = 0;
     let cls = class_name(h);
     if cls == "ApplicationFrameWindow" {
         let mut st = (pid, 0u32);
         unsafe {
             let _ = EnumChildWindows(Some(h), Some(enum_child_pid), LPARAM(&mut st as *mut _ as isize));
         }
-        if st.1 != 0 {
-            pid = st.1;
+        frame = pid;
+        if let Some(p) = super::ident::frame_app(h, (st.1 != 0).then_some(st.1)) {
+            pid = p;
         }
     }
-    let (exe, aumid) = proc_info(pid);
+    let (mut exe, mut aumid) = proc_info(pid);
+    let wid = super::ident::window_id(h);
+    if pid == frame {
+        // the app in it is not known: at least its name is on the frame, and not the host's
+        exe = String::new();
+        aumid = wid.clone();
+    }
     let base = exe.rsplit('\\').next().unwrap_or("").to_lowercase();
-    AppWin { hwnd: h, pid, cls, exe, base, aumid, title: String::new(), minimized: false }
+    AppWin { hwnd: h, pid, cls, exe, base, aumid, wid, title: String::new(), minimized: false, elsewhere: false }
 }
 
 unsafe extern "system" fn enum_apps(h: HWND, lp: LPARAM) -> BOOL {
@@ -157,25 +180,44 @@ unsafe extern "system" fn enum_apps(h: HWND, lp: LPARAM) -> BOOL {
     if !IsWindowVisible(h).as_bool() {
         return TRUE;
     }
-    if GetWindow(h, GW_OWNER).map(|o| !o.is_invalid()).unwrap_or(false) {
-        return TRUE;
-    }
     let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-    if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 || cloaked(h) {
+    let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+    let owned = GetWindow(h, GW_OWNER).map(|o| !o.is_invalid()).unwrap_or(false);
+    let c = cloak(h);
+    if !app_style(ex, owned) || c & 1 != 0 {
         return TRUE;
     }
     let t = title(h);
     if t.is_empty() {
+        // some programs never name their window; what else has no name is no window to look at
+        let mut r = RECT::default();
+        let _ = GetWindowRect(h, &mut r);
+        let big = IsIconic(h).as_bool() || (r.right - r.left >= 160 && r.bottom - r.top >= 120);
+        if !big || (ex & WS_EX_APPWINDOW.0 == 0 && style & WS_CAPTION.0 != WS_CAPTION.0) {
+            return TRUE;
+        }
+    }
+    if SKIP_CLASSES.contains(&class_name(h).as_str()) || (c != 0 && !super::ident::elsewhere(h)) {
         return TRUE;
     }
     let mut d = describe(h);
-    if SKIP_CLASSES.contains(&d.cls.as_str()) || d.pid == GetCurrentProcessId() || d.exe.is_empty() || SKIP_EXES.contains(&d.base.as_str()) {
+    if d.pid == GetCurrentProcessId() || (d.exe.is_empty() && d.aumid.is_empty()) || SKIP_EXES.contains(&d.base.as_str()) {
         return TRUE;
     }
     d.title = t;
     d.minimized = IsIconic(h).as_bool();
+    d.elsewhere = c != 0;
     out.push(d);
     TRUE
+}
+
+/// Whether the taskbar would show a window with this extended style: WS_EX_APPWINDOW asks for
+/// it whatever else is set. A layer that lets every click through (an overlay) is not one.
+fn app_style(ex: u32, owned: bool) -> bool {
+    if ex & WS_EX_LAYERED.0 != 0 && ex & WS_EX_TRANSPARENT.0 != 0 {
+        return false;
+    }
+    ex & WS_EX_APPWINDOW.0 != 0 || (!owned && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0)
 }
 
 /// Top-level app windows, front to back, roughly what the Windows taskbar shows.
@@ -196,6 +238,48 @@ pub fn foreground() -> Option<AppWin> {
         let mut d = describe(h);
         d.title = title(h);
         Some(d)
+    }
+}
+
+/// The picture a window has in its title bar, the largest: w, h, straight-alpha BGRA. Asks the
+/// program, so not for the UI thread.
+pub fn window_icon(h: HWND) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let ask = |k: u32| {
+            let mut r = 0usize;
+            SendMessageTimeoutW(h, WM_GETICON, WPARAM(k as usize), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 200, Some(&mut r));
+            r
+        };
+        let mut i = ask(ICON_BIG);
+        for next in [GetClassLongPtrW(h, GCLP_HICON), ask(ICON_SMALL2), ask(ICON_SMALL), GetClassLongPtrW(h, GCLP_HICONSM)] {
+            if i != 0 {
+                break;
+            }
+            i = next;
+        }
+        if i == 0 {
+            return None;
+        }
+        super::icons::icon_pixels(HICON(i as *mut _))
+    }
+}
+
+/// The program does not answer its window any more.
+pub fn hung(h: HWND) -> bool {
+    unsafe { IsHungAppWindow(h).as_bool() }
+}
+
+/// End a program at once (Force Quit). False: Windows does not let us (it runs as
+/// administrator).
+pub fn kill(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, pid) else { return false };
+        let ok = TerminateProcess(p, 1).is_ok();
+        let _ = CloseHandle(p);
+        ok
     }
 }
 
@@ -444,9 +528,7 @@ pub fn appbar_remove_all() {
 fn taskbars() -> Vec<HWND> {
     let mut v = vec![];
     unsafe {
-        if let Ok(h) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
-            v.push(h);
-        }
+        v.extend(super::tray::explorer());
         let mut w: Option<HWND> = None;
         while let Ok(n) = FindWindowExW(None, w, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
             v.push(n);
@@ -457,7 +539,7 @@ fn taskbars() -> Vec<HWND> {
 }
 pub fn taskbar_get_state() -> u32 {
     unsafe {
-        let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) else { return 2 };
+        let Some(tb) = super::tray::explorer() else { return 2 };
         let mut d = abd(tb);
         SHAppBarMessage(ABM_GETSTATE, &mut d) as u32
     }
@@ -467,7 +549,7 @@ pub static TASKBAR_ORIGINAL: std::sync::atomic::AtomicU32 = std::sync::atomic::A
 
 pub fn taskbar_set_state(state: u32) {
     unsafe {
-        let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) else { return };
+        let Some(tb) = super::tray::explorer() else { return };
         let mut d = abd(tb);
         d.lParam = LPARAM(state as isize);
         SHAppBarMessage(ABM_SETSTATE, &mut d);
@@ -515,7 +597,7 @@ pub fn taskbar_keep_hidden(on: bool) {
         if !on {
             return;
         }
-        let Ok(tb) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) else { return };
+        let Some(tb) = super::tray::explorer() else { return };
         let mut pid = 0u32;
         GetWindowThreadProcessId(tb, Some(&mut pid));
         if pid == 0 {
@@ -657,13 +739,130 @@ pub fn power_op(op: &str) {
     }
 }
 
-/// ShellExecute: a path, an URL / URI, or an exe with arguments.
-pub fn open_path(target: &str, args: &str) {
+/// What could not be started, and the Windows error, for the app to tell.
+static FAILED: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+static FAILED_NOTIFY: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static FAILED_MSG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `notify` gets WM_APP + `msg` when something could not be started (see `take_failures`).
+pub fn on_failure(notify: HWND, msg: u32) {
+    FAILED_MSG.store(msg, std::sync::atomic::Ordering::Relaxed);
+    FAILED_NOTIFY.store(notify.0 as isize, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn take_failures() -> Vec<(String, u32)> {
+    std::mem::take(&mut *FAILED.lock().unwrap())
+}
+
+/// The folder a program is started in: its own. (In ours, some do not find their files.)
+fn start_dir(target: &str) -> Option<String> {
+    let l = target.to_lowercase();
+    let program = [".exe", ".bat", ".cmd", ".com"].iter().any(|e| l.ends_with(e));
+    let full = l.as_bytes().get(1) == Some(&b':') || l.starts_with("\\\\");
+    if !program || !full {
+        return None;
+    }
+    target.rsplit_once('\\').map(|d| if d.0.ends_with(':') { format!("{}\\", d.0) } else { d.0.to_string() })
+}
+
+#[link(name = "userenv")]
+extern "system" {
+    fn CreateEnvironmentBlock(env: *mut *mut u16, token: HANDLE, inherit: BOOL) -> BOOL;
+    fn DestroyEnvironmentBlock(env: *const u16) -> BOOL;
+}
+
+/// Programs get our environment. We run since logon, and what was installed or set after that
+/// (PATH above all) would be missing: take over what is new, like Explorer does.
+fn fresh_environment() {
+    static BUSY: Mutex<f64> = Mutex::new(-99.0);
+    let mut at = BUSY.lock().unwrap();
+    let t = crate::util::now();
+    if t - *at < 3.0 {
+        return;
+    }
+    *at = t;
+    // set for the programs Mac Desktop may have been started from: it breaks others
+    std::env::remove_var("ELECTRON_RUN_AS_NODE");
+    unsafe {
+        let mut tok = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), windows::Win32::Security::TOKEN_QUERY | windows::Win32::Security::TOKEN_DUPLICATE, &mut tok).is_err() {
+            return;
+        }
+        let mut block: *mut u16 = std::ptr::null_mut();
+        if CreateEnvironmentBlock(&mut block, tok, false.into()).as_bool() && !block.is_null() {
+            let mut p = block as *const u16;
+            while *p != 0 {
+                let mut n = 0;
+                while *p.add(n) != 0 {
+                    n += 1;
+                }
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+                if let Some((k, v)) = s.split_once('=').filter(|(k, _)| !k.is_empty()) {
+                    if std::env::var(k).ok().as_deref() != Some(v) {
+                        std::env::set_var(k, v);
+                    }
+                }
+                p = p.add(n + 1);
+            }
+            let _ = DestroyEnvironmentBlock(block);
+        }
+        let _ = CloseHandle(tok);
+    }
+}
+
+/// Windows' own start of a file, an address or a program; Err is the Windows error.
+fn execute(target: &str, args: &str) -> std::result::Result<(), u32> {
     let t = WStr::new(target);
     let a = WStr::new(args);
+    let d = start_dir(target).map(|d| WStr::new(&d));
+    // an address nothing opens yet gets Windows' "which app?", a missing file our own words
+    let address = !target.contains('\\') && target.contains(':');
+    let mut i = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | if address { 0 } else { SEE_MASK_FLAG_NO_UI },
+        lpFile: t.pcwstr(),
+        lpParameters: if args.is_empty() { PCWSTR::null() } else { a.pcwstr() },
+        lpDirectory: d.as_ref().map(|d| d.pcwstr()).unwrap_or(PCWSTR::null()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
     unsafe {
-        ShellExecuteW(None, w!("open"), t.pcwstr(), if args.is_empty() { PCWSTR::null() } else { a.pcwstr() }, PCWSTR::null(), SW_SHOWNORMAL);
+        match ShellExecuteExW(&mut i) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(e.code().0 as u32 & 0xffff),
+        }
     }
+}
+
+/// ShellExecute: a path, an URL / URI, or an exe with arguments. On a thread of its own: a
+/// slow disk, a network folder or a question from Windows must not hold the Dock.
+pub fn open_path(target: &str, args: &str) {
+    let (target, args) = (target.to_string(), args.to_string());
+    unsafe {
+        // the click was ours: what starts now may come to the front
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    let _ = std::thread::Builder::new().name("start".into()).stack_size(1024 * 1024).spawn(move || {
+        use windows::Win32::System::Com::*;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+        fresh_environment();
+        let mut r = execute(&target, &args);
+        if r.is_err() && target.to_lowercase().starts_with("shell:appsfolder\\") {
+            r = execute("explorer.exe", &target);
+        }
+        if let Err(e) = r {
+            crate::util::log_line(&format!("could not start {}: error {e}", target.rsplit('\\').next().unwrap_or("")));
+            // 1223: the owner said no to Windows' question
+            let h = FAILED_NOTIFY.load(std::sync::atomic::Ordering::Relaxed);
+            if e != 1223 && h != 0 {
+                FAILED.lock().unwrap().push((target, e));
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP + FAILED_MSG.load(std::sync::atomic::Ordering::Relaxed), WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    });
 }
 
 pub fn explorer(args: &str) {
@@ -671,7 +870,7 @@ pub fn explorer(args: &str) {
 }
 
 pub fn launch_appid(appid: &str) {
-    explorer(&format!("shell:AppsFolder\\{appid}"));
+    open_path(&format!("shell:AppsFolder\\{appid}"), "");
 }
 
 pub fn folder(which: &str) -> String {
@@ -710,4 +909,34 @@ pub fn cursor() -> (i32, i32) {
 
 pub fn user_name() -> String {
     std::env::var("USERNAME").unwrap_or_else(|_| "User".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_the_taskbar_would_show() {
+        let (tool, na, app, lay, thru) = (WS_EX_TOOLWINDOW.0, WS_EX_NOACTIVATE.0, WS_EX_APPWINDOW.0, WS_EX_LAYERED.0, WS_EX_TRANSPARENT.0);
+        assert!(app_style(0, false) && !app_style(0, true) && !app_style(tool, false) && !app_style(na, false));
+        assert!(app_style(app, true) && app_style(app | tool, false) && app_style(lay, false));
+        assert!(!app_style(lay | thru, false) && !app_style(app | lay | thru, false));
+    }
+
+    #[test]
+    fn programs_start_in_their_own_folder() {
+        assert_eq!(start_dir("C:\\Games\\A b\\play.exe").as_deref(), Some("C:\\Games\\A b"));
+        assert_eq!(start_dir("D:\\play.EXE").as_deref(), Some("D:\\"));
+        assert_eq!(start_dir("\\\\nas\\apps\\x.bat").as_deref(), Some("\\\\nas\\apps"));
+        for t in ["ms-settings:", "chrome", "taskmgr.exe", "C:\\x\\Steam.lnk", "shell:AppsFolder\\A!B"] {
+            assert_eq!(start_dir(t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_missing_program_is_told_and_nothing_pops_up() {
+        assert!(matches!(execute("C:\\no such folder\\nothing.exe", ""), Err(2 | 3)));
+        assert_eq!(execute("C:\\Windows\\nothing here.exe", ""), Err(2));
+        assert!(!kill(0) && !kill(std::process::id()));
+    }
 }

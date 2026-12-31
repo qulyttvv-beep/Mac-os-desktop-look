@@ -436,6 +436,12 @@ fn menu_defs(k: &str, st: &State) -> Vec<Item> {
             sep(),
             it("Quit Mac Desktop", "", Act::Quit),
         ],
+        "input" => {
+            let mut v: Vec<Item> = st.layouts.iter().map(|l| it(&format!("{}{}", if l.short == st.input { "✓ " } else { "    " }, l.name), &l.short, Act::Layout(l.id))).collect();
+            v.push(sep());
+            v.push(it("Keyboard Settings…", "", uri("ms-settings:regionlanguage")));
+            v
+        }
         "tray" => vec![it("Desktop Settings…", "", open("settings")), it("Wallpaper…", "", open("wallpaper")), it("Launchpad", "", open("launchpad")), sep(), it("Quit Mac Desktop", "", Act::Quit)],
         "app" if f => vec![it("Desktop Settings…", "", open("settings")), sep(), it("Empty Trash…", "", Act::EmptyTrash), sep(), it("Hide Others", "", Act::AppOp("hideOthers".into())), it("Show All", "", Act::AppOp("showAll".into()))],
         "app" => vec![
@@ -1062,6 +1068,8 @@ fn settings_rows() -> Vec<Row> {
         Toggle("Show seconds", "menubar.seconds", false),
         Toggle("Show the date", "menubar.showDate", true),
         Toggle("Show battery", "menubar.showBattery", true),
+        Toggle("Show icons of other programs", "menubar.extras", true),
+        Toggle("Show the keyboard language", "menubar.input", true),
         Head("Appearance"),
         Toggle("Liquid Glass", "appearance.liquidGlass", true),
         Seg("Widgets", "appearance.widgetStyle", &[("Glass", "glass"), ("Classic", "classic")]),

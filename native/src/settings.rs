@@ -9,7 +9,7 @@ pub fn defaults() -> Value {
     json!({
       "games": { "keep": true, "fill": [] },
       "dock": { "autohide": true, "magnify": true, "size": 52, "magnifyScale": 1.75, "pinned": null },
-      "menubar": { "reserve": true, "allDisplays": false, "clock24": false, "seconds": false, "showDate": true, "showBattery": true },
+      "menubar": { "reserve": true, "allDisplays": false, "clock24": false, "seconds": false, "showDate": true, "showBattery": true, "extras": true, "input": true },
       "startMenu": { "winKey": true, "pinned": null, "recent": true },
       "appearance": { "liquidGlass": true, "widgetStyle": "glass", "snapWidgets": true },
       "wallpaper": { "on": true, "scene": "obsidian", "span": false, "quality": "balanced", "fps": 60, "audio": true, "mouse": true },
@@ -62,7 +62,9 @@ fn read(p: &std::path::Path) -> Option<Value> {
 
 impl Settings {
     pub fn load() -> Settings {
-        let file = crate::util::data_dir().join("settings.json");
+        Settings::load_from(crate::util::data_dir().join("settings.json"))
+    }
+    fn load_from(file: PathBuf) -> Settings {
         let backup = file.with_extension("json.bak");
         let mut data = defaults();
         if let Some(stored) = read(&file) {
@@ -75,8 +77,9 @@ impl Settings {
             let stamp = (crate::util::now() * 1000.0) as u64 + std::process::id() as u64;
             let _ = std::fs::rename(&file, file.with_file_name(format!("settings.unreadable-{stamp}.json")));
         }
+        // (the first three are the Electron build's; they show as Flux here)
         let scene = data["wallpaper"]["scene"].as_str().unwrap_or("").to_string();
-        if !["obsidian", "gummy", "flux", "warp"].contains(&scene.as_str()) {
+        if !["obsidian", "gummy", "warp"].contains(&scene.as_str()) && !crate::wall::known_scene(&scene) {
             data["wallpaper"]["scene"] = json!("obsidian");
         }
         Settings { data, file, dirty_at: None }
@@ -131,5 +134,24 @@ impl Settings {
                 let _ = std::fs::rename(&tmp, &self.file);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chosen_world_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("macdesktop-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        for (stored, read) in [("dancers", "dancers"), ("space", "space"), ("ocean", "ocean"), ("flux", "flux"), ("gummy", "gummy"), ("no such world", "obsidian")] {
+            std::fs::write(&file, json!({ "wallpaper": { "scene": stored }, "own": 1 }).to_string()).unwrap();
+            let s = Settings::load_from(file.clone());
+            assert_eq!(s.str("wallpaper.scene"), read);
+            assert_eq!(s.f("own", 0.0), 1.0);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

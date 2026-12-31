@@ -1,6 +1,7 @@
 // Mac-style notification banners: glass cards that slide in at the top right of the main
 // display, under the menu bar, stay a few seconds (longer while the pointer is on them)
-// and slide away. Up to three at a time, the newest on top. A click puts one away.
+// and slide away. Up to three at a time, the newest on top. A click opens the app it is from,
+// the cross on the corner puts it away.
 use super::*;
 use crate::app::State;
 use crate::gfx::{Align, Glass, R};
@@ -15,6 +16,10 @@ const SLIDE: f64 = 0.32;
 
 pub struct Note {
     pub app: String,
+    /// the app's AppUserModelID, to open it; "" = nothing to open
+    pub id: String,
+    /// where its icon comes from (see sys::icons)
+    pub icon: Option<String>,
     pub title: String,
     pub body: String,
     born: f64,
@@ -40,7 +45,7 @@ impl Banners {
         Banners { win: Win::new(gpu, Style::Bar, "Notifications"), notes: vec![], hits: Hits::default(), hover: None, on: true }
     }
 
-    pub fn push(&mut self, app: &str, title: &str, body: &str, t: f64) {
+    pub fn push(&mut self, app: &str, id: &str, icon: Option<String>, title: &str, body: &str, t: f64) {
         // the same text again (an app updating its toast) only renews the one there
         if let Some(n) = self.notes.iter_mut().find(|n| n.gone.is_none() && n.app == app && n.title == title) {
             n.body = body.to_string();
@@ -48,7 +53,7 @@ impl Banners {
             self.win.dirty = true;
             return;
         }
-        self.notes.insert(0, Note { app: app.into(), title: title.into(), body: body.into(), born: t, until: t + STAY, gone: None });
+        self.notes.insert(0, Note { app: app.into(), id: id.into(), icon, title: title.into(), body: body.into(), born: t, until: t + STAY, gone: None });
         // too many: the oldest leave
         let live: Vec<usize> = (0..self.notes.len()).filter(|&i| self.notes[i].gone.is_none()).collect();
         for &i in live.iter().skip(MAX) {
@@ -105,7 +110,9 @@ impl Banners {
         self.win.dirty = true;
     }
 
-    pub fn event(&mut self, ev: &Ev, t: f64) {
+    /// Returns the id of the app to open, when a card was clicked.
+    pub fn event(&mut self, ev: &Ev, t: f64) -> Option<String> {
+        let mut open = None;
         match *ev {
             Ev::Move(_, x, y) => {
                 let h = self.hits.at(x, y);
@@ -118,19 +125,25 @@ impl Banners {
                 self.hover = None;
                 self.win.dirty = true;
             }
-            Ev::Down(_, x, y, _) => {
+            Ev::Down(_, x, y, b) => {
                 if let Some(i) = self.hits.at(x, y) {
+                    let r = self.hits.rect_of(|&h| h == i).unwrap_or(R::new(0.0, 0.0, 0.0, 0.0));
+                    let cross = x < r.x + 20.0 && y < r.y + 20.0;
                     if let Some(n) = self.notes.get_mut(i) {
                         n.gone.get_or_insert(t);
+                        if b == 0 && !cross && !n.id.is_empty() {
+                            open = Some(n.id.clone());
+                        }
                     }
                     self.win.dirty = true;
                 }
             }
             _ => {}
         }
+        open
     }
 
-    pub fn paint(&mut self, gpu: &Gpu, st: &State, t: f64) {
+    pub fn paint(&mut self, gpu: &Gpu, st: &State, imgs: &mut IconImages, icons: &mut crate::sys::icons::Icons, t: f64) {
         let dark = st.dark;
         let lg = st.liquid_glass;
         let th = Theme { dark };
@@ -153,12 +166,16 @@ impl Banners {
                 p.rrect_stroke(r.inset(0.25), 18.0, 0.5, if dark { C::white(0.18) } else { C::black(0.12) });
                 // the app's mark: its initial on a colour of its own
                 let ic = R::new(r.x + 12.0, r.y + 13.0, 34.0, 34.0);
+                if let Some(img) = n.icon.as_ref().and_then(|s| imgs.get(gpu, icons, s)) {
+                    p.image(img, ic.inset(-2.0), 1.0);
+                } else {
                 let hue = n.app.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 6;
                 let cols = [("#0a84ff", "#5e5ce6"), ("#30d158", "#00a86b"), ("#ff9f0a", "#ff375f"), ("#bf5af2", "#5e5ce6"), ("#64d2ff", "#0a84ff"), ("#ff453a", "#ff9f0a")];
                 let (c1, c2) = cols[hue as usize];
                 p.gradient_rrect(ic, 8.0, C::hex(c1), C::hex(c2));
                 let initial: String = n.app.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
                 p.text_in(&initial, ic, 17.0, 700, C::white(1.0), Align::Center);
+                }
                 let tx = ic.r() + 11.0;
                 let tw = r.r() - tx - 12.0;
                 p.text_in(&n.app.to_uppercase(), R::new(tx, r.y + 9.0, tw - 40.0, 14.0), 10.5, 600, th.text2(), Align::Left);
