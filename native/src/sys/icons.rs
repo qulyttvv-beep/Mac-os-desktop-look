@@ -68,7 +68,7 @@ pub fn file_for(src: &str) -> std::path::PathBuf {
 }
 
 /// The shell's 256 px icon as straight-alpha BGRA.
-unsafe fn jumbo(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+pub unsafe fn jumbo(name: &str) -> Option<(u32, u32, Vec<u8>)> {
     let n = WStr::new(name);
     let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
     SHParseDisplayName(n.pcwstr(), None, &mut pidl, 0, None).ok()?;
