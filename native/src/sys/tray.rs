@@ -175,16 +175,19 @@ thread_local! {
     static HOST: std::cell::RefCell<Option<Host>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Explorer's own taskbar window, never ours.
+/// Explorer's own taskbar window: never the one this module makes (whichever copy of the
+/// program made it, the guard asks from outside), nor one of another taskbar program.
 pub fn explorer() -> Option<HWND> {
     unsafe {
         let me = GetCurrentProcessId();
+        let shell = win::pid_of(GetShellWindow());
+        let real = |pid: u32| pid != me && if shell != 0 { pid == shell } else { win::proc_info(pid).0.to_lowercase().ends_with("\\explorer.exe") };
         let mut at: Option<HWND> = None;
         while let Ok(h) = FindWindowExW(None, at, CLASS, PCWSTR::null()) {
             if h.is_invalid() {
                 return None;
             }
-            if win::pid_of(h) != me || FAKE_EXPLORER.load(Ordering::Relaxed) == h.0 as isize {
+            if real(win::pid_of(h)) || FAKE_EXPLORER.load(Ordering::Relaxed) == h.0 as isize {
                 return Some(h);
             }
             at = Some(h);
