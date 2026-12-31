@@ -118,7 +118,7 @@ fn scene(p: &PodsInfo, t: f32, stage: f32, seen: [f32; 2]) -> [[f32; 4]; 10] {
         // a quick turn as they come in, then slowly on
         let yaw = lerp(-2.2, -0.55, part(t, 0.0, 1.2)) + (t - 0.4).max(0.0) * 0.42;
         return [
-            [3.75, 8.9, 0.20, t],
+            [3.55, 9.2, 0.20, t],
             [0.0; 4],
             [0.0; 4],
             [0.0, 0.12 + 0.10 * (t * 1.3).sin(), 0.0, yaw],
@@ -130,7 +130,8 @@ fn scene(p: &PodsInfo, t: f32, stage: f32, seen: [f32; 2]) -> [[f32; 4]; 10] {
             col(second),
         ];
     }
-    let (lid, rise, glide) = (part(stage, 0.0, 0.42), part(stage, 0.25, 0.68), part(stage, 0.52, 1.0));
+    // up, then out to the side, then down: they do not touch the case on their way
+    let (lid, rise, glide, down) = (part(stage, 0.0, 0.42), part(stage, 0.25, 0.66), part(stage, 0.52, 0.94), part(stage, 0.60, 1.0));
     // the case's half width, height, depth and corner; its seam; the stem's end and radius
     let long = p.shape == Shape::Long;
     let (c, seam, stem) = match p.shape {
@@ -139,29 +140,32 @@ fn scene(p: &PodsInfo, t: f32, stage: f32, seen: [f32; 2]) -> [[f32; 4]; 10] {
         Shape::Tips => ([3.03, 2.26, 1.085, 2.05], 0.72, [-1.44, 0.29]),
         _ => ([2.85, 2.10, 1.15, 1.95], 0.62, [0.5, 0.0]),
     };
-    let k = 0.94;
+    // how much the picture shows (centimetres from top to bottom), and what is in its middle
+    let (mid, tall) = if long { (2.80, 7.9) } else { (2.45, 7.2) };
+    let k = 0.90;
     // they grow a little while they come nearer
-    let bk = lerp(0.93, 1.18, glide);
+    let bk = lerp(if long { 0.78 } else { 0.88 }, 1.06, glide);
     let yaw = lerp(-1.5, 0.30 * (t * 0.7).sin() - 0.18, part(t, 0.0, 1.1));
     let rim = (c[1] + seam) * k;
     let low = stem[0].min(-0.4) * bk;
     // in the case, over it, and beside it
     let y0 = rim - if long { 0.62 } else { 0.95 } * bk;
-    let y1 = rim + if long { -0.05 } else { 0.30 } - low;
-    let y2 = if long { 0.95 } else { 1.15 } - stem[0].min(-1.2) * bk + 0.10 * (t * 1.3).sin();
+    let y1 = rim + if long { -0.05 } else { 0.20 } - low;
+    let y2 = if long { 0.80 } else { 1.05 } - stem[0].min(-1.2) * bk + 0.09 * (t * 1.3).sin();
     // both turn their ear tips to the eye first, then slowly around
-    let turn = 0.30 + 0.48 * (t - 1.9).max(0.0);
+    let turn = 0.50 + 0.48 * (t - 1.9).max(0.0);
     let bud = |side: f32| {
         let (s, o) = yaw.sin_cos();
-        let x = side * c[0] * if long { 0.38 } else { 0.46 } * k;
-        let y = lerp(lerp(y0, y1, rise), y2, glide);
-        [lerp(x * o, side * 4.95, glide), y, lerp(-x * s, 0.0, glide), lerp(yaw, side * turn, glide)]
+        let x = side * c[0] * if long { 0.44 } else { 0.46 } * k;
+        // beside the case each stands over its battery: in the first and the last third
+        let beside = side * tall * VIEW.0 / VIEW.1 / 3.0;
+        [lerp(x * o, beside, glide), lerp(lerp(y0, y1, rise), y2, down), lerp(-x * s, 0.0, glide), lerp(yaw, side * turn, glide)]
     };
-    // the tall ones need more room on their way
-    let tall = if long { rise * (1.0 - glide) } else { 0.0 };
+    // the long ones need more room on their way
+    let wide = if long { rise * (1.0 - down) } else { 0.0 };
     let lamp = if p.case.charging || p.case.pct.is_some_and(|v| v <= 20) { 2.0 } else { 1.0 };
     [
-        if long { [3.10 + 0.35 * tall, 9.3 + 0.9 * tall, 0.23, t] } else { [2.55, 8.0, 0.23, t] },
+        [mid + 0.45 * wide, tall + 1.5 * wide, 0.23, t],
         bud(-1.0),
         bud(1.0),
         [0.0, 0.0, 0.0, yaw],
@@ -710,7 +714,7 @@ fn sheet(p: &mut Paint, x: f32, y: f32, c: &Card, fx: Option<&Effect>, liquid: b
     if has_line(pods) {
         let cy = view.b() + 15.0;
         if pods.one.pct.is_some() {
-            level(p, r.cx(), cy + 5.0, pods.one, 16.0, 1.0);
+            level(p, r.cx(), cy + 7.0, pods.one, 16.0, 1.0);
         } else {
             // the numbers of the buds come with the buds
             let there = part(c.stage, 0.62, 1.0);
@@ -784,7 +788,7 @@ fn preview(gpu: &Gpu, dir: &std::path::Path, only: &str) -> Result<()> {
             if !only.is_empty() && only != key {
                 continue;
             }
-            let shots: Vec<Card> = [0.55, 0.95, 1.30, 1.70, 2.6, 5.4]
+            let shots: Vec<Card> = [0.55, 0.95, 1.30, 1.55, 2.6, 5.4]
                 .into_iter()
                 .map(|at| {
                     let mut c = Card::new(sample(shape), 380.0, false, 0.0);
@@ -990,7 +994,7 @@ mod tests {
         for s in [Shape::Long, Shape::Short, Shape::Tips, Shape::Buds] {
             let v = scene(&sample(s), 3.0, 1.0, [1.0; 2]);
             let wide = v[0][1] * VIEW.0 / VIEW.1;
-            assert!((v[2][0] / wide + 0.5 - 5.0 / 6.0).abs() < 0.05, "{s:?}");
+            assert!((v[2][0] / wide + 0.5 - 5.0 / 6.0).abs() < 0.01, "{s:?}");
             assert_eq!(v[1][0], -v[2][0]);
         }
     }
@@ -1195,7 +1199,7 @@ float3 develop(float3 c) {
   return pow(saturate(x), 1. / 2.2);
 }
 
-float4 look(float3 o, float3 d, float px) {
+float4 look(float3 o, float3 d, float px, float edge) {
   bool dark = uC.x > .5;
   float id;
   float t = march(o, d, 30., 52., px * .35, id);
@@ -1203,7 +1207,7 @@ float4 look(float3 o, float3 d, float px) {
     // the table is not there, only the shadow on it
     if (d.y > -.02) return 0.;
     float3 p = o + d * (-o.y / d.y);
-    return float4(0, 0, 0, under(p.xz) * (dark ? .62 : .30));
+    return float4(0, 0, 0, under(p.xz) * edge * (dark ? .62 : .30));
   }
   float3 p = o + d * t, n = normal(p, .004 + px * .4);
   Mat m = mat(id, p, n);
@@ -1218,6 +1222,7 @@ float4 look(float3 o, float3 d, float px) {
   float3 sky = lerp(float3(.50, .51, .54), float3(1.0, 1.01, 1.04), n.y * .5 + .5);
   float win = saturate(dot(n, normalize(float3(19., 5., 7.) - p)));
   float3 L = key * sh * float3(1., .985, .965) * .74 + sky * ao * .43 + win * ao * float3(.94, .97, 1.) * .16;
+  L *= dark ? 1.06 : 1.20;                       // white has to be whiter than a white card
   float3 c = m.col * L;
   // the lacquer
   float3 r = reflect(d, n);
@@ -1236,12 +1241,14 @@ float4 fx(float2 uv, float2 q) {
   float3 at = float3(0, P[0].x, 0), e = at + float3(0, sp, cp) * 40.;
   float3 f = float3(0, -sp, -cp), up = float3(0, cp, -sp);
   float4 c = 0.;
+  // no shadow is cut off by the edge of the picture
+  float edge = smoothstep(2., 18., uView.y - q.y) * smoothstep(0., 26., min(q.x, uView.x - q.x));
   [loop] for (int i = 0; i < AA; i++) {
     // samples on a turned grid
     float2 j = (float2(i % 2, i / 2) - .5) * .5;
     j = AA == 1 ? 0. : float2(j.x * .894 - j.y * .447, j.x * .447 + j.y * .894) / uView.z;
     float2 s = (q + j - h) * px;
-    c += look(e, normalize(f * 40. + float3(1, 0, 0) * s.x - up * s.y), px / uView.z);
+    c += look(e, normalize(f * 40. + float3(1, 0, 0) * s.x - up * s.y), px / uView.z, edge);
   }
   return c / AA;
 }
