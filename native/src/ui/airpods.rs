@@ -1,81 +1,1005 @@
-// The card that comes up when headphones are near or connect.
+// The card that comes up when headphones are near or connect, like the one of the iPhone: a
+// sheet of glass that slides in from the bottom of the main display with the real thing in it.
+// The case opens, the buds rise out of it and stand beside it, each over its own battery; one
+// click connects them. It leaves after eight seconds, stays under the pointer, follows what
+// the headphones say about themselves, and never takes the focus.
+//
+// The model is a distance field, marched by a pixel shader while the card is up; everything
+// is given back when it has gone. Its first compilation takes a second or two: `warm` does it
+// on a quiet thread, a flat drawing stands in until then.
 use super::*;
-use crate::gfx::Effect;
-use crate::sys::airpods::Shape;
-use windows::Win32::Graphics::Direct3D11::*;
+use crate::app::State;
+use crate::gfx::{Align, Effect, Glass, ACCENT};
+pub use crate::sys::airpods::Pods as PodsInfo;
+use crate::sys::airpods::{Cell, Shape};
+use crate::util::{approach, lerp, smooth};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-fn part(x: f32, from: f32, to: f32) -> f32 {
-    crate::util::smooth(((x - from) / (to - from)).clamp(0.0, 1.0))
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CardAct {
+    /// "Connect" was clicked: for `Airpods::connect(id, true)`
+    Connect(GUID),
 }
 
-/// The scene at `t` seconds with the lid and the buds `stage` (0 to 1) on their way out.
-fn pods_scene(shape: Shape, t: f32, stage: f32) -> [[f32; 4]; 10] {
-    let l = crate::util::lerp;
-    if matches!(shape, Shape::Max | Shape::Headphones | Shape::Speaker) {
-        let yaw = l(-2.2, -0.55, part(t, 0.0, 1.2)) + (t - 0.4).max(0.0) * 0.42;
-        let (cup, shell, second, rough) = match shape {
-            Shape::Max => ([1.50f32, 1.80, 0.50, 1.32], [0.80f32, 0.81, 0.83, 0.0], [0.62f32, 0.63, 0.66, 0.0], 0.3),
-            Shape::Headphones => ([1.36, 1.62, 0.48, 1.30], [0.055, 0.058, 0.066, 0.0], [0.035, 0.036, 0.04, 0.0], 0.2),
-            _ => ([1.0; 4], [0.9, 0.9, 0.9, 0.0], [0.30, 0.31, 0.33, 0.0], 0.2),
-        };
-        let kind = match shape {
-            Shape::Max => 0.0,
-            Shape::Headphones => 1.0,
-            _ => 2.0,
-        };
-        let speaker = kind > 1.5;
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hit {
+    Button,
+    Close,
+}
+
+/// What the button says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Link {
+    Offer,
+    Busy,
+    Done,
+    Failed,
+}
+
+const WIDTH: f32 = 348.0;
+/// The name on top, the model, a line of batteries, the button.
+const HEAD: f32 = 46.0;
+const VIEW: (f32, f32) = (320.0, 176.0);
+const LINE: f32 = 44.0;
+const EDGE: f32 = 16.0;
+const BUTTON: f32 = 36.0;
+/// The button's round ends and the card's corners have the same middle.
+const RADIUS: f32 = EDGE + BUTTON / 2.0;
+/// Room around it for the shadow.
+const PAD: f32 = 30.0;
+/// Over the Dock, or over the edge of the display.
+const GAP: f32 = 14.0;
+
+const STAY: f64 = 8.0;
+/// Once connected there is nothing more to do.
+const AFTER: f64 = 3.0;
+/// After the pointer has left it.
+const LINGER: f64 = 2.0;
+/// A pointer that rests on it for so long was forgotten there.
+const FORGOTTEN: f64 = 60.0;
+/// Nobody answered the click.
+const PATIENCE: f64 = 15.0;
+const OPENS_AT: f64 = 0.30;
+const OPENING: f32 = 1.6;
+const CLOSING: f32 = 1.0;
+
+// ------------------------------------------------------------------ the scene
+fn part(x: f32, from: f32, to: f32) -> f32 {
+    smooth(((x - from) / (to - from)).clamp(0.0, 1.0))
+}
+fn over_ear(s: Shape) -> bool {
+    matches!(s, Shape::Max | Shape::Headphones)
+}
+fn source(over: bool) -> String {
+    format!("{STUDIO}{}", if over { OVER } else { PODS })
+}
+
+/// The shell's colour and that of the ear tips or cushions, as light and not as screen values.
+/// The numbers are Apple's; they are the same for Beats. Other brands say nothing: black.
+fn tone(p: &PodsInfo) -> ([f32; 3], [f32; 3]) {
+    let c = match p.shape {
+        Shape::Long | Shape::Short | Shape::Tips => 0,
+        // the silver one is the one everybody knows
+        Shape::Max if matches!(p.colour, 0 | 13..) => 6,
+        _ if p.model == 0 => 1,
+        _ => p.colour,
+    };
+    let shell = match c {
+        0 => [0.93, 0.93, 0.935],
+        2 => [0.62, 0.030, 0.035],
+        3 => [0.045, 0.16, 0.50],
+        4 => [0.88, 0.48, 0.50],
+        5 => [0.22, 0.225, 0.235],
+        6 => [0.80, 0.81, 0.83],
+        7 => [0.80, 0.62, 0.42],
+        8 => [0.80, 0.50, 0.44],
+        9 => [0.11, 0.115, 0.125],
+        10 => [0.020, 0.045, 0.13],
+        11 => [0.42, 0.60, 0.78],
+        12 => [0.90, 0.68, 0.12],
+        _ => [0.018, 0.018, 0.020],
+    };
+    let second = match c {
+        0 => [0.76, 0.77, 0.79],
+        1 | 13.. => [0.036, 0.036, 0.040],
+        _ => shell.map(|v| v * 0.78),
+    };
+    (shell, second)
+}
+
+/// The shader's parameters `t` seconds after the card came, with the lid and the buds `stage`
+/// (0 to 1) on their way out; `seen`: how much of each bud is here.
+fn scene(p: &PodsInfo, t: f32, stage: f32, seen: [f32; 2]) -> [[f32; 4]; 10] {
+    let (shell, second) = tone(p);
+    let col = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
+    if over_ear(p.shape) {
+        let max = p.shape == Shape::Max;
+        // a quick turn as they come in, then slowly on
+        let yaw = lerp(-2.2, -0.55, part(t, 0.0, 1.2)) + (t - 0.4).max(0.0) * 0.42;
         return [
-            if speaker { [2.3, 7.4, 0.26, t] } else { [3.75, 8.9, 0.20, t] },
+            [3.75, 8.9, 0.20, t],
             [0.0; 4],
             [0.0; 4],
-            [0.0, if speaker { 0.0 } else { 0.12 + 0.10 * (t * 1.3).sin() }, 0.0, yaw],
-            cup,
+            [0.0, 0.12 + 0.10 * (t * 1.3).sin(), 0.0, yaw],
+            if max { [1.50, 1.80, 0.50, 1.32] } else { [1.36, 1.62, 0.48, 1.30] },
             [0.0; 4],
-            [kind, 0.0, 0.0, 1.0],
-            [1.0, 1.0, 1.0, rough],
-            shell,
-            second,
+            [if max { 0.0 } else { 1.0 }, 0.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0, if max { 0.3 } else { 0.2 }],
+            col(shell),
+            col(second),
         ];
     }
     let (lid, rise, glide) = (part(stage, 0.0, 0.42), part(stage, 0.25, 0.68), part(stage, 0.52, 1.0));
-    // half width, half height, half depth, corner; seam; stem's end, radius, ear tips
-    let (c, seam, stem, tips) = match shape {
-        Shape::Long => ([2.21f32, 2.67, 1.06, 1.95], 1.25f32, [-2.45f32, 0.27], 0.0f32),
-        Shape::Buds => ([2.85, 2.10, 1.15, 1.95], 0.62, [0.52, 0.20], 1.0),
-        Shape::Short => ([2.62, 2.32, 1.07, 2.05], 0.78, [-1.45, 0.29], 0.0),
-        _ => ([3.03, 2.26, 1.085, 2.05], 0.72, [-1.44, 0.29], 1.0),
+    // the case's half width, height, depth and corner; its seam; the stem's end and radius
+    let long = p.shape == Shape::Long;
+    let (c, seam, stem) = match p.shape {
+        Shape::Long => ([2.21f32, 2.67, 1.06, 1.95], 1.25f32, [-2.45f32, 0.27]),
+        Shape::Short => ([2.62, 2.32, 1.07, 2.05], 0.78, [-1.45, 0.29]),
+        Shape::Tips => ([3.03, 2.26, 1.085, 2.05], 0.72, [-1.44, 0.29]),
+        _ => ([2.85, 2.10, 1.15, 1.95], 0.62, [0.5, 0.0]),
     };
     let k = 0.94;
-    let bk = l(0.93, 1.18, glide);
-    let yaw = l(-1.5, 0.30 * (t * 0.7).sin() - 0.18, part(t, 0.0, 1.1));
-    // where a bud stands in the case, above it, and beside it
-    let long = matches!(shape, Shape::Long);
-    let (y0, y1) = ((c[1] + seam) * k - if long { 0.62 } else { 0.95 } * bk, (c[1] + seam) * k + 0.30 - stem[0].min(-0.4) * bk);
+    // they grow a little while they come nearer
+    let bk = lerp(0.93, 1.18, glide);
+    let yaw = lerp(-1.5, 0.30 * (t * 0.7).sin() - 0.18, part(t, 0.0, 1.1));
+    let rim = (c[1] + seam) * k;
+    let low = stem[0].min(-0.4) * bk;
+    // in the case, over it, and beside it
+    let y0 = rim - if long { 0.62 } else { 0.95 } * bk;
+    let y1 = rim + if long { -0.05 } else { 0.30 } - low;
     let y2 = if long { 0.95 } else { 1.15 } - stem[0].min(-1.2) * bk + 0.10 * (t * 1.3).sin();
+    // both turn their ear tips to the eye first, then slowly around
+    let turn = 0.30 + 0.48 * (t - 1.9).max(0.0);
     let bud = |side: f32| {
-        let (sx, cx) = yaw.sin_cos();
-        let x0 = side * c[0] * if long { 0.38 } else { 0.46 } * k;
-        // in the case it turns with the case
-        let (ax, az) = (x0 * cx, -x0 * sx);
-        let y = l(l(y0, y1, rise), y2, glide);
-        [l(ax, side * 4.95, glide), y, l(az, 0.0, glide), l(yaw, side * -1.0 * (0.5 + t * 0.55), glide)]
+        let (s, o) = yaw.sin_cos();
+        let x = side * c[0] * if long { 0.38 } else { 0.46 } * k;
+        let y = lerp(lerp(y0, y1, rise), y2, glide);
+        [lerp(x * o, side * 4.95, glide), y, lerp(-x * s, 0.0, glide), lerp(yaw, side * turn, glide)]
     };
+    // the tall ones need more room on their way
+    let tall = if long { rise * (1.0 - glide) } else { 0.0 };
+    let lamp = if p.case.charging || p.case.pct.is_some_and(|v| v <= 20) { 2.0 } else { 1.0 };
     [
-        if long { [3.10, 9.3, 0.23, t] } else { [2.55, 8.0, 0.23, t] },
+        if long { [3.10 + 0.35 * tall, 9.3 + 0.9 * tall, 0.23, t] } else { [2.55, 8.0, 0.23, t] },
         bud(-1.0),
         bud(1.0),
         [0.0, 0.0, 0.0, yaw],
         c,
-        [lid * 1.75, seam, 1.0, k],
-        [stem[0], stem[1], tips, bk],
-        [1.0, 1.0, 1.0, 0.10],
-        if shape == Shape::Buds { [0.075, 0.078, 0.088, 0.0] } else { [0.93, 0.93, 0.935, 0.0] },
-        [0.1, 0.1, 0.1, 0.0],
+        [lid * 1.75, seam, lamp, k],
+        [stem[0], stem[1], (p.shape == Shape::Tips || p.shape == Shape::Buds) as u8 as f32, bk],
+        [seen[0], seen[1], 1.0, 0.10],
+        col(shell),
+        col(second),
     ]
 }
 
+// ------------------------------------------------------------------ the card without its window
+/// What it shows and how far everything has moved.
+struct Card {
+    pods: PodsInfo,
+    link: Link,
+    was: Link,
+    /// from the old words on the button (0) to the new ones (1)
+    words: f32,
+    /// DIPs below its place, and how fast
+    off: f32,
+    speed: f32,
+    /// this far down it cannot be seen
+    travel: f32,
+    /// a display lies below this one: it fades instead of sliding across that one
+    fade: bool,
+    /// lid and buds: 0 shut, 1 standing beside the case
+    stage: f32,
+    out: bool,
+    seen: [f32; 2],
+    /// 0 the flat drawing, 1 the model
+    solid: f32,
+    model: bool,
+    /// the pointer is on the button, on the cross; the button is held down
+    glow: [f32; 3],
+    over: bool,
+    hover: Option<Hit>,
+    down: Option<Hit>,
+    born: f64,
+    until: f64,
+    gone: Option<f64>,
+    last: f64,
+    drawn: f64,
+    moved: f64,
+    asked: f64,
+}
+
+fn link_of(p: &PodsInfo) -> Link {
+    if p.connected { Link::Done } else { Link::Offer }
+}
+/// A bud nobody has heard of lies somewhere else.
+fn here(p: &PodsInfo) -> [f32; 2] {
+    let known = |c: Cell, more: bool| c.pct.is_some() || more;
+    let (l, r) = (known(p.left, p.worn.left || p.cased.left), known(p.right, p.worn.right || p.cased.right));
+    // nothing known at all: another brand, which does not say
+    [if l || !r { 1.0 } else { 0.22 }, if r || !l { 1.0 } else { 0.22 }]
+}
+/// Is there anything to say about batteries?
+fn has_line(p: &PodsInfo) -> bool {
+    [p.left, p.right, p.case, p.one].iter().any(|c| c.pct.is_some())
+}
+fn height(p: &PodsInfo) -> f32 {
+    HEAD + VIEW.1 + if has_line(p) { LINE } else { 6.0 } + 18.0 + BUTTON + EDGE
+}
+
+impl Card {
+    fn new(p: PodsInfo, travel: f32, fade: bool, t: f64) -> Card {
+        let link = link_of(&p);
+        let (seen, out) = (here(&p), p.lid != Some(false));
+        Card { pods: p, link, was: link, words: 1.0, off: travel, speed: 0.0, travel, fade, stage: 0.0, out, seen, solid: 0.0, model: false, glow: [0.0; 3], over: false, hover: None, down: None, born: t, until: t + STAY, gone: None, last: t, drawn: 0.0, moved: t, asked: 0.0 }
+    }
+
+    fn turn(&mut self, to: Link) {
+        if to != self.link {
+            (self.was, self.link, self.words) = (self.link, to, 0.0);
+        }
+    }
+
+    fn update(&mut self, p: PodsInfo, t: f64) {
+        if p.connected && self.link != Link::Done {
+            self.turn(Link::Done);
+            self.until = t + AFTER;
+        } else if !p.connected && self.link == Link::Done {
+            self.turn(Link::Offer);
+        }
+        match (self.pods.lid, p.lid) {
+            // shut again: the buds go back in, and the card with them
+            (Some(true), Some(false)) => {
+                self.out = false;
+                self.until = t + CLOSING as f64 + 0.35;
+            }
+            (_, Some(true)) if !self.out => {
+                self.out = true;
+                self.until = t + STAY;
+                self.gone = None;
+            }
+            _ => {}
+        }
+        self.pods = p;
+    }
+
+    fn failed(&mut self, t: f64) {
+        if self.link == Link::Busy {
+            self.turn(Link::Failed);
+            self.until = t + STAY;
+        }
+    }
+
+    fn event(&mut self, ev: &Ev, card: R, hits: &Hits<Hit>, t: f64) -> Option<CardAct> {
+        match *ev {
+            Ev::Move(_, x, y) => {
+                self.over = card.has(x, y);
+                self.hover = hits.at(x, y);
+                self.moved = t;
+            }
+            Ev::Leave(_) => (self.over, self.hover, self.down) = (false, None, None),
+            Ev::Down(_, x, y, 0) => self.down = hits.at(x, y),
+            Ev::Up(_, x, y, 0) => {
+                let hit = self.down.take().filter(|&h| hits.at(x, y) == Some(h));
+                match hit {
+                    Some(Hit::Close) => {
+                        self.gone.get_or_insert(t);
+                    }
+                    Some(Hit::Button) if self.gone.is_none() && matches!(self.link, Link::Offer | Link::Failed) => {
+                        self.turn(Link::Busy);
+                        self.asked = t;
+                        self.until = t + PATIENCE + 1.0;
+                        return Some(CardAct::Connect(self.pods.id));
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn sliding(&self) -> bool {
+        self.gone.is_some() || self.off.abs() > 0.05 || self.speed.abs() > 1.0
+    }
+    fn away(&self) -> bool {
+        self.gone.is_some() && self.off >= self.travel
+    }
+
+    /// One step in time. True: it is time for a new picture.
+    fn step(&mut self, t: f64) -> bool {
+        let dt = (t - self.last).clamp(0.0, 0.05) as f32;
+        self.last = t;
+        if self.gone.is_none() {
+            if self.over && t - self.moved < FORGOTTEN {
+                self.until = self.until.max(t + LINGER);
+            }
+            if self.link == Link::Busy && t - self.asked > PATIENCE {
+                self.failed(t);
+            }
+            if t >= self.until {
+                self.gone = Some(t);
+            }
+        }
+        let n = 6;
+        for _ in 0..n {
+            let h = dt / n as f32;
+            // in on a spring, out as if it fell
+            self.speed += h * if self.gone.is_some() { 7000.0 } else { -170.0 * self.off - 22.0 * self.speed };
+            self.off += self.speed * h;
+        }
+        self.off = self.off.min(self.travel);
+        if !self.sliding() {
+            (self.off, self.speed) = (0.0, 0.0);
+        }
+        if t - self.born > OPENS_AT || !self.out {
+            let by = if self.out { dt / OPENING } else { -dt / CLOSING };
+            self.stage = (self.stage + by).clamp(0.0, 1.0);
+        }
+        for (s, to) in self.seen.iter_mut().zip(here(&self.pods)) {
+            *s = approach(*s, to, 6.0, dt);
+        }
+        self.words = (self.words + dt / 0.28).min(1.0);
+        self.solid = (self.solid + if self.model { dt / 0.35 } else { 0.0 }).min(1.0);
+        let on = |h: Hit, v: Option<Hit>| (v == Some(h)) as u8 as f32;
+        for (g, to) in self.glow.iter_mut().zip([on(Hit::Button, self.hover), on(Hit::Close, self.hover), on(Hit::Button, self.down)]) {
+            *g = approach(*g, to, 22.0, dt);
+        }
+        // everything that slides moves with the display, the model at 60 pictures a second
+        if !self.sliding() && t - self.drawn < 1.0 / 64.0 {
+            return false;
+        }
+        self.drawn = t;
+        true
+    }
+}
+
+// ------------------------------------------------------------------ the window
+pub struct PodsCard {
+    /// made when it is needed for the first time
+    win: Option<Win>,
+    card: Option<Card>,
+    hits: Hits<Hit>,
+    fx: Option<Effect>,
+    /// a thread compiles the shader; true when it has finished
+    baking: Option<Arc<AtomicBool>>,
+    mon: Option<Mon>,
+    /// the line it stands on, in pixels: where it is, where it goes
+    floor: (f32, f32),
+}
+
+impl Default for PodsCard {
+    fn default() -> Self {
+        PodsCard::new()
+    }
+}
+
+impl PodsCard {
+    pub fn new() -> PodsCard {
+        PodsCard { win: None, card: None, hits: Hits::default(), fx: None, baking: None, mon: None, floor: (0.0, 0.0) }
+    }
+
+    /// Bring it up at the bottom of display `m`, above `m.work.bottom`. For a pair that is on
+    /// the card already this is an update that starts its time again.
+    pub fn show(&mut self, gpu: &Gpu, m: &Mon, p: PodsInfo, t: f64) {
+        if p.shape == Shape::Speaker {
+            return;
+        }
+        let win = self.win.get_or_insert_with(|| Win::new(gpu, Style::Bar, "Headphones"));
+        let old = self.card.take().filter(|_| win.shown);
+        let over = over_ear(p.shape);
+        if old.as_ref().is_some_and(|c| over_ear(c.pods.shape) != over) {
+            self.fx = None;
+        }
+        let card = match old {
+            Some(mut c) if c.pods.id == p.id => {
+                c.update(p, t);
+                (c.until, c.gone) = (c.until.max(t + STAY), None);
+                c
+            }
+            old => {
+                let travel = height(&p) + GAP + PAD + (m.rc.bottom - m.work.bottom).max(0) as f32 / m.scale;
+                let below = POINT { x: (m.rc.left + m.rc.right) / 2, y: m.rc.bottom + 8 };
+                let fade = unsafe { !MonitorFromPoint(below, MONITOR_DEFAULTTONULL).is_invalid() };
+                let mut c = Card::new(p, if fade { 56.0 } else { travel }, fade, t);
+                if let Some(o) = old {
+                    // another pair: the sheet stays where it is
+                    (c.off, c.speed) = (o.off.min(c.travel), if o.gone.is_some() { 0.0 } else { o.speed });
+                }
+                c
+            }
+        };
+        self.card = Some(card);
+        self.mon = Some(*m);
+        self.floor = (m.work.bottom as f32, m.work.bottom as f32);
+        self.place(gpu);
+        if let Some(w) = &mut self.win {
+            w.dirty = true;
+            if !w.shown {
+                w.show(true);
+            }
+            w.raise();
+        }
+    }
+
+    /// The Dock came up or went away under the card: it stands on this line (pixels) now.
+    pub fn stand_on(&mut self, y: i32) {
+        self.floor.1 = y as f32;
+    }
+
+    /// News of a pair. Of no use while another one is on the card, or none.
+    pub fn update(&mut self, p: PodsInfo, t: f64) {
+        if let Some(c) = self.card.as_mut().filter(|c| c.pods.id == p.id) {
+            c.update(p, t);
+        }
+    }
+    /// The click on "Connect" led nowhere.
+    pub fn failed(&mut self, id: GUID, t: f64) {
+        if let Some(c) = self.card.as_mut().filter(|c| c.pods.id == id) {
+            c.failed(t);
+        }
+    }
+
+    /// At once: a game takes the display, the session is locked, the feature is switched off.
+    pub fn hide(&mut self) {
+        self.card = None;
+        self.fx = None;
+        self.baking = None;
+        self.hits.clear();
+        if let Some(w) = &mut self.win {
+            w.show(false);
+        }
+        // its buffers go with the next `paint`
+    }
+
+    /// Is it up? Then call `tick` and `paint` for every frame.
+    pub fn animating(&self) -> bool {
+        self.card.is_some()
+    }
+    /// The pair on the card.
+    pub fn shows(&self) -> Option<GUID> {
+        self.card.as_ref().map(|c| c.pods.id)
+    }
+    pub fn is(&self, h: HWND) -> bool {
+        self.win.as_ref().is_some_and(|w| w.hwnd == h)
+    }
+
+    pub fn tick(&mut self, t: f64) {
+        let Some(c) = &mut self.card else { return };
+        let due = c.step(t);
+        if c.away() {
+            self.hide();
+            return;
+        }
+        if due {
+            let d = self.floor.1 - self.floor.0;
+            self.floor.0 = if d.abs() < 0.5 { self.floor.1 } else { self.floor.0 + d * 0.22 };
+            if let Some(w) = &mut self.win {
+                w.dirty = true;
+            }
+        }
+    }
+
+    pub fn event(&mut self, ev: &Ev, t: f64) -> Option<CardAct> {
+        let h = match *ev {
+            Ev::Move(h, ..) | Ev::Leave(h) | Ev::Down(h, ..) | Ev::Up(h, ..) => h,
+            _ => return None,
+        };
+        if !self.is(h) {
+            return None;
+        }
+        let c = self.card.as_mut()?;
+        let r = R::new(PAD, PAD, WIDTH, height(&c.pods));
+        c.event(ev, r, &self.hits, t)
+    }
+
+    fn place(&mut self, gpu: &Gpu) {
+        let (Some(w), Some(c), Some(m)) = (&mut self.win, &self.card, &self.mon) else { return };
+        let (wd, hd) = (WIDTH + PAD * 2.0, height(&c.pods) + PAD * 2.0);
+        let x = (m.rc.left + m.rc.right) / 2 - (wd * m.scale / 2.0).round() as i32;
+        let y = self.floor.0 + (c.off - GAP + PAD - hd) * m.scale;
+        w.place(gpu, x, y.round() as i32, wd, hd, m.scale);
+    }
+
+    /// The model's shader: from the disk, or from a thread that compiles it.
+    fn bake(&mut self, gpu: &Gpu) {
+        let Some(c) = &mut self.card else { return };
+        if self.fx.is_none() && self.baking.as_ref().is_none_or(|b| b.load(Ordering::Acquire)) {
+            let src = source(over_ear(c.pods.shape));
+            self.fx = gpu.effect_cached(&src);
+            if self.fx.is_none() && self.baking.is_none() {
+                let done = Arc::new(AtomicBool::new(false));
+                self.baking = Some(done.clone());
+                std::thread::spawn(move || {
+                    quiet();
+                    crate::gfx::warm_effect(&src);
+                    done.store(true, Ordering::Release);
+                });
+            }
+        }
+        if self.fx.is_some() && !c.model {
+            c.model = true;
+            // from the first picture on there is no need to fade
+            if c.last - c.born < 0.05 {
+                c.solid = 1.0;
+            }
+        }
+    }
+
+    /// True when it drew something.
+    pub fn paint(&mut self, gpu: &Gpu, st: &State) -> bool {
+        if self.card.is_none() {
+            // the window's buffers are two pictures of its size: give them back
+            if let Some(w) = self.win.as_mut().filter(|w| w.w > 8) {
+                w.place(gpu, 0, 0, 8.0, 8.0, 1.0);
+                w.dirty = false;
+            }
+            return false;
+        }
+        if !self.win.as_ref().is_some_and(|w| w.shown && w.dirty) {
+            return false;
+        }
+        self.bake(gpu);
+        self.place(gpu);
+        let (Some(w), Some(c)) = (&mut self.win, &self.card) else { return false };
+        let (hits, fx) = (&mut self.hits, self.fx.as_ref());
+        w.draw(gpu, st.dark, &mut |p| {
+            hits.clear();
+            sheet(p, PAD, PAD, c, fx, st.liquid_glass, hits);
+        });
+        true
+    }
+}
+
+fn quiet() {
+    use windows::Win32::System::Threading::*;
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+}
+
+/// Compile both models ahead of time, on a quiet thread: about two seconds the first time after an
+/// update, nothing later.
+pub fn warm() {
+    quiet();
+    for over in [false, true] {
+        crate::gfx::warm_effect(&source(over));
+    }
+}
+
+// ------------------------------------------------------------------ drawing
+/// The battery of the Mac: a green filling and a bolt while it charges, red when it is low.
+fn battery(p: &mut Paint, x: f32, cy: f32, c: Cell, fg: C) {
+    let r = R::new(x, cy - 6.5, 25.0, 13.0);
+    p.rrect_stroke(r.inset(0.5), 4.0, 1.0, fg.alpha(0.38));
+    p.rrect(R::new(r.r() + 1.1, cy - 2.2, 1.5, 4.4), 0.75, fg.alpha(0.42));
+    let Some(v) = c.pct else { return };
+    let room = r.inset(2.0);
+    let col = if c.charging {
+        C::hex(if p.dark { "#30d158" } else { "#34c759" })
+    } else if v <= 20 {
+        C::hex(if p.dark { "#ff453a" } else { "#ff3b30" })
+    } else {
+        fg
+    };
+    p.rrect(R::new(room.x, room.y, (room.w * v as f32 / 100.0).max(2.6), room.h), 2.3, col);
+    if c.charging {
+        // cut out of the filling, so that it can be read at any level
+        let b = R::new(r.cx() - 6.0, cy - 8.0, 12.0, 16.0);
+        p.svg(BOLT_EDGE, b, if p.dark { C::hex("#2c2c30") } else { C::hex("#ececef") });
+        p.svg(BOLT, b, if p.dark { C::white(1.0) } else { C::hex("#1d1d1f") });
+    }
+}
+const BOLT: &str = r#"<svg viewBox="0 0 12 16"><path fill="currentColor" d="M7.1 1.6 2.5 8.7c-.14.22.02.5.28.5h2.5l-.85 4.9c-.07.36.4.57.62.27l4.55-7c.15-.22-.01-.52-.28-.52H6.9l.82-4.95c.06-.37-.41-.59-.62-.3z"/></svg>"#;
+const BOLT_EDGE: &str = r#"<svg viewBox="0 0 12 16"><path fill="currentColor" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" d="M7.1 1.6 2.5 8.7c-.14.22.02.5.28.5h2.5l-.85 4.9c-.07.36.4.57.62.27l4.55-7c.15-.22-.01-.52-.28-.52H6.9l.82-4.95c.06-.37-.41-.59-.62-.3z"/></svg>"#;
+
+/// A level with its battery beside it, the two together centred on `cx`.
+fn level(p: &mut Paint, cx: f32, cy: f32, c: Cell, size: f32, a: f32) {
+    let th = Theme { dark: p.dark };
+    let text = c.pct.map(|v| format!("{v}%")).unwrap_or_else(|| "\u{2013}".into());
+    let w = p.gpu.measure(&text, size, 600).0;
+    let x = cx - (w + 6.0 + 27.6) / 2.0;
+    p.text_in(&text, R::new(x, cy - 10.0, w + 4.0, 20.0), size, 600, if c.pct.is_some() { th.text() } else { th.text2() }.alpha(a), Align::Left);
+    let old = p.alpha;
+    p.alpha = old * a;
+    battery(p, x + w + 6.0, cy, c, th.text());
+    p.alpha = old;
+}
+
+/// The flat stand-in while the model's shader is compiled: the same things at the same places.
+fn flat(p: &mut Paint, r: R, c: &Card) {
+    let art = match c.pods.shape {
+        Shape::Max | Shape::Headphones => FLAT_OVER,
+        Shape::Long => FLAT_LONG,
+        Shape::Buds => FLAT_BUDS,
+        _ => FLAT_PODS,
+    };
+    p.svg(art, r, Theme { dark: p.dark }.text().alpha(0.86 * (1.0 - c.solid)));
+}
+const FLAT_PODS: &str = r#"<svg viewBox="0 0 320 176"><g fill="currentColor"><path opacity=".55" d="M103 76c0-19 11-31 30-31h54c19 0 30 12 30 31 0 2-1 3-3 3H106c-2 0-3-1-3-3z"/><path d="M103 83h114c1.700 0 3 1.300 3 3v12c0 29-19 46-47 46h-26c-28 0-47-17-47-46V86c0-1.700 1.300-3 3-3z"/><path d="M53 45c13 0 22 9 22 21 0 3-.5 6-1.500 8v43c0 4-3 6.500-6.500 6.500s-6.500-2.500-6.500-6.500V87c-2.500.7-5 1-7.500 1-12 0-22-9-22-22s10-21 22-21z"/><path d="M267 45c-13 0-22 9-22 21 0 3 .5 6 1.500 8v43c0 4 3 6.500 6.500 6.500s6.500-2.500 6.500-6.500V87c2.500.7 5 1 7.500 1 12 0 22-9 22-22s-10-21-22-21z"/></g></svg>"#;
+const FLAT_LONG: &str = r#"<svg viewBox="0 0 320 176"><g fill="currentColor"><path opacity=".55" d="M118 66c0-20 11-32 28-32h28c17 0 28 12 28 32 0 2-1 3-3 3h-78c-2 0-3-1-3-3z"/><path d="M118 73h84c1.700 0 3 1.300 3 3v24c0 28-15 44-37 44h-16c-22 0-37-16-37-44V76c0-1.700 1.300-3 3-3z"/><path d="M52 26c12 0 21 8 21 20 0 3-.5 6-1.500 8v66c0 4-2.500 6-6 6s-6-2-6-6V65c-2.500.7-5 1-7.500 1-11 0-20-8-20-20s9-20 20-20z"/><path d="M268 26c-12 0-21 8-21 20 0 3 .5 6 1.500 8v66c0 4 2.500 6 6 6s6-2 6-6V65c2.500.7 5 1 7.500 1 11 0 20-8 20-20s-9-20-20-20z"/></g></svg>"#;
+const FLAT_BUDS: &str = r#"<svg viewBox="0 0 320 176"><g fill="currentColor"><path opacity=".55" d="M104 78c0-19 11-31 30-31h52c19 0 30 12 30 31 0 2-1 3-3 3H107c-2 0-3-1-3-3z"/><path d="M104 85h112c1.700 0 3 1.300 3 3v11c0 29-19 45-47 45h-24c-28 0-47-16-47-45V88c0-1.700 1.300-3 3-3z"/><path d="M57 46c13 0 22 9 22 22s-9 22-22 22c-5 0-9-1-13-4-2 2-5 3-8 3-8 0-13-8-13-18s5-18 13-18c2 0 4 .5 6 1.500 4-5 9-8.500 15-8.500z"/><path d="M263 46c-13 0-22 9-22 22s9 22 22 22c5 0 9-1 13-4 2 2 5 3 8 3 8 0 13-8 13-18s-5-18-13-18c-2 0-4 .5-6 1.500-4-5-9-8.500-15-8.500z"/></g></svg>"#;
+const FLAT_OVER: &str = r#"<svg viewBox="0 0 320 176"><g fill="currentColor"><path d="M160 14c33 0 57 26 57 60v10h-9V74c0-29-20-51-48-51s-48 22-48 51v10h-9V74c0-34 24-60 57-60z"/><rect x="90" y="80" width="25" height="74" rx="12"/><rect x="205" y="80" width="25" height="74" rx="12"/><rect opacity=".5" x="118" y="84" width="15" height="66" rx="7.500"/><rect opacity=".5" x="187" y="84" width="15" height="66" rx="7.500"/></g></svg>"#;
+
+fn words(l: Link) -> &'static str {
+    match l {
+        Link::Offer => "Connect",
+        Link::Busy => "Connecting\u{2026}",
+        Link::Done => "Connected",
+        Link::Failed => "Could not connect. Try again",
+    }
+}
+
+fn button(p: &mut Paint, r: R, c: &Card) {
+    let th = Theme { dark: p.dark };
+    let loud = |l: Link| matches!(l, Link::Offer | Link::Failed);
+    let k = smooth(c.words);
+    // the blue goes when there is nothing left to click
+    let blue = lerp(loud(c.was) as u8 as f32, loud(c.link) as u8 as f32, k);
+    let r = r.inset(0.6 * c.glow[2]);
+    p.rrect(r, r.h / 2.0, if p.dark { C::white(0.11) } else { C::black(0.065) });
+    if blue > 0.004 {
+        let base = if p.dark { ACCENT } else { C::hex("#007aff") };
+        let col = base.mix(C::white(1.0), 0.10 * c.glow[0]).mix(C::black(1.0), 0.14 * c.glow[2]);
+        p.rrect(r, r.h / 2.0, col.alpha(blue));
+    }
+    // the old words leave before the new ones come
+    for (l, a) in [(c.was, 1.0 - k * 2.0), (c.link, k * 2.0 - 1.0)] {
+        if a <= 0.004 {
+            continue;
+        }
+        let s = words(l);
+        let mark = match l {
+            Link::Busy => 22.0,
+            Link::Done => 21.0,
+            _ => 0.0,
+        };
+        let w = p.gpu.measure(s, 14.5, 600).0;
+        let x = r.cx() - (w + mark) / 2.0;
+        let col = if loud(l) { C::white(1.0) } else if l == Link::Busy { th.text2() } else { th.text() };
+        p.text_in(s, R::new(x + mark, r.y, w + 6.0, r.h), 14.5, 600, col.alpha(a), Align::Left);
+        let (mx, my) = (x + 7.5, r.cy());
+        match l {
+            Link::Busy => {
+                let t = (c.last - c.asked) as f32;
+                for i in 0..8 {
+                    // the spoke at the front is the clearest, its tail fades
+                    let age = (t * 1.1 - i as f32 / 8.0).rem_euclid(1.0);
+                    let (s, o) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                    p.line(mx + s * 3.6, my - o * 3.6, mx + s * 6.7, my - o * 6.7, 1.7, th.text().alpha(a * (0.18 + 0.72 * (1.0 - age).powi(2))));
+                }
+            }
+            Link::Done => p.svg(CHECK, R::new(mx - 8.0, my - 8.0, 16.0, 16.0), C::hex(if p.dark { "#30d158" } else { "#28a745" }).alpha(a)),
+            _ => {}
+        }
+    }
+}
+const CHECK: &str = r#"<svg viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="2.100" stroke-linecap="round" stroke-linejoin="round" d="M2.800 8.600 6.400 12.200 13.200 4.200"/></svg>"#;
+
+fn sheet(p: &mut Paint, x: f32, y: f32, c: &Card, fx: Option<&Effect>, liquid: bool, hits: &mut Hits<Hit>) {
+    let th = Theme { dark: p.dark };
+    let pods = &c.pods;
+    let r = R::new(x, y, WIDTH, height(pods));
+    let old = p.alpha;
+    if c.fade {
+        p.alpha = old * smooth((1.0 - c.off / c.travel).clamp(0.0, 1.0));
+    }
+    let all = p.alpha;
+    p.glass(r, &Glass { radius: RADIUS, band: 14.0, disp: if liquid { 24.0 } else { 0.0 }, frost: if liquid { 0.65 } else { 0.92 }, tint: th.menu_tint(), rim: 1.0, shadow: 0.30, shadow_blur: 20.0, shadow_y: 8.0, opacity: 1.0, pointer: None });
+    p.rrect_stroke(r.inset(0.25), RADIUS, 0.5, if p.dark { C::white(0.18) } else { C::black(0.12) });
+    let view = R::new(r.cx() - VIEW.0 / 2.0, r.y + HEAD, VIEW.0, VIEW.1);
+    let t = (c.last - c.born) as f32;
+    if let Some(fx) = fx.filter(|_| c.solid > 0.004) {
+        p.alpha = all * smooth(c.solid);
+        p.effect(view, fx, &scene(pods, t, c.stage, c.seen), None);
+        p.alpha = all;
+    }
+    if c.solid < 0.996 {
+        flat(p, view, c);
+    }
+    p.text_in(&pods.name, R::new(r.x + 50.0, r.y + 17.0, r.w - 100.0, 26.0), 19.0, 650, th.text(), Align::Center);
+    // the cross
+    let (x, y) = (r.r() - EDGE - 13.0, r.y + EDGE + 13.0);
+    p.circle(x, y, 13.0, if p.dark { C::white(0.13 + 0.10 * c.glow[1]) } else { C::black(0.07 + 0.07 * c.glow[1]) });
+    let g = th.text().alpha(0.62 + 0.3 * c.glow[1]);
+    p.line(x - 4.1, y - 4.1, x + 4.1, y + 4.1, 1.8, g);
+    p.line(x + 4.1, y - 4.1, x - 4.1, y + 4.1, 1.8, g);
+    hits.add(R::new(x - 18.0, y - 18.0, 36.0, 36.0), Hit::Close);
+    // batteries: one for the whole headset, or one under each part
+    if has_line(pods) {
+        let cy = view.b() + 15.0;
+        if pods.one.pct.is_some() {
+            level(p, r.cx(), cy + 5.0, pods.one, 16.0, 1.0);
+        } else {
+            // the numbers of the buds come with the buds
+            let there = part(c.stage, 0.62, 1.0);
+            for (i, (cell, name)) in [(pods.left, "Left"), (pods.case, "Case"), (pods.right, "Right")].into_iter().enumerate() {
+                let cx = view.x + view.w * [1.0 / 6.0, 0.5, 5.0 / 6.0][i];
+                let a = if i == 1 { 1.0 } else { there };
+                if a > 0.004 {
+                    let y = cy + (1.0 - a) * 5.0;
+                    level(p, cx, y, cell, 14.5, a);
+                    p.text_in(name, R::new(cx - 40.0, y + 11.0, 80.0, 14.0), 11.0, 500, th.text2().alpha(a), Align::Center);
+                }
+            }
+        }
+    }
+    let b = R::new(r.x + EDGE, r.b() - EDGE - BUTTON, r.w - EDGE * 2.0, BUTTON);
+    button(p, b, c);
+    if matches!(c.link, Link::Offer | Link::Failed) {
+        hits.add(b, Hit::Button);
+    }
+    p.alpha = old;
+}
+
+// ------------------------------------------------------------------ previews
+fn sample(shape: Shape) -> PodsInfo {
+    let cell = |v: u8, charging: bool| Cell { pct: Some(v), charging };
+    let (name, model, colour) = match shape {
+        Shape::Long => ("AirPods", 0x200f, 0),
+        Shape::Short => ("AirPods 4", 0x2019, 0),
+        Shape::Tips => ("AirPods Pro", 0x200e, 0),
+        Shape::Max => ("AirPods Max", 0x200a, 6),
+        Shape::Buds => ("Wireless Buds", 0, 0),
+        Shape::Headphones => ("Studio Headphones", 0, 0),
+        Shape::Speaker => ("Speaker", 0, 0),
+    };
+    let mut p = PodsInfo { id: GUID::from_u128(7), name: name.into(), model, shape, colour, lid: Some(true), near: true, ..Default::default() };
+    if over_ear(shape) {
+        p.one = cell(70, false);
+    } else {
+        (p.left, p.right, p.case) = (cell(100, true), cell(90, true), cell(60, false));
+    }
+    p
+}
+
+/// `--airpods-preview <dir>`: every model, light and dark, from the first moments to the last,
+/// and everything the card can say.
+pub fn cli(args: &[String]) -> bool {
+    let Some(i) = args.iter().position(|a| a == "--airpods-preview") else { return dev(args) };
+    let dir = std::path::PathBuf::from(args.get(i + 1).map(String::as_str).unwrap_or("."));
+    let _ = std::fs::create_dir_all(&dir);
+    if let Err(e) = Gpu::new().and_then(|g| preview(&g, &dir, args.get(i + 2).map(String::as_str).unwrap_or(""))) {
+        println!("preview: {e}");
+    }
+    true
+}
+
+/// Runs a card at 60 pictures a second up to `to`.
+fn run(c: &mut Card, to: f64) {
+    while c.last < to {
+        c.step(c.last + 1.0 / 60.0);
+    }
+}
+
+fn preview(gpu: &Gpu, dir: &std::path::Path, only: &str) -> Result<()> {
+    let (cw, ch) = (WIDTH + 28.0, 334.0 + 28.0);
+    let kinds = [("pro", Shape::Tips), ("short", Shape::Short), ("long", Shape::Long), ("max", Shape::Max), ("buds", Shape::Buds), ("headphones", Shape::Headphones)];
+    let fx = [gpu.effect(&source(false))?, gpu.effect(&source(true))?];
+    let look = |s: Shape| Some(&fx[over_ear(s) as usize]);
+    for dark in [true, false] {
+        let theme = if dark { "dark" } else { "light" };
+        for (key, shape) in kinds {
+            if !only.is_empty() && only != key {
+                continue;
+            }
+            let shots: Vec<Card> = [0.55, 0.95, 1.30, 1.70, 2.6, 5.4]
+                .into_iter()
+                .map(|at| {
+                    let mut c = Card::new(sample(shape), 380.0, false, 0.0);
+                    (c.model, c.solid) = (true, 1.0);
+                    run(&mut c, at);
+                    c
+                })
+                .collect();
+            hud::sheet(gpu, &dir.join(format!("card-{key}-{theme}.png")), cw * 3.0, ch * 2.0, 1.5, dark, &mut |p| {
+                for (i, c) in shots.iter().enumerate() {
+                    sheet(p, 14.0 + (i % 3) as f32 * cw, 12.0 + (i / 3) as f32 * ch + c.off, c, look(shape), true, &mut Hits::default());
+                }
+            })?;
+        }
+        if !only.is_empty() && only != "states" {
+            continue;
+        }
+        let mut cards: Vec<(Card, bool)> = vec![];
+        let mut add = |p: PodsInfo, model: bool, at: f64, f: &dyn Fn(&mut Card)| {
+            let mut c = Card::new(p, 380.0, false, 0.0);
+            (c.model, c.solid) = (model, model as u8 as f32);
+            run(&mut c, at);
+            f(&mut c);
+            run(&mut c, at + 0.9);
+            cards.push((c, model));
+        };
+        let pro = sample(Shape::Tips);
+        let cell = |v: u8| Cell { pct: Some(v), charging: false };
+        // the pointer on the button; waiting; done; no answer
+        add(pro.clone(), true, 2.4, &|c| c.hover = Some(Hit::Button));
+        add(pro.clone(), true, 2.4, &|c| (c.link, c.was, c.asked) = (Link::Busy, Link::Offer, 2.4));
+        add(PodsInfo { left: cell(80), right: cell(80), connected: true, ..pro.clone() }, true, 2.4, &|_| {});
+        add(pro.clone(), true, 2.4, &|c| (c.link, c.was, c.hover) = (Link::Failed, Link::Busy, Some(Hit::Close)));
+        // one bud is somewhere else; nearly empty and a long name; a pair that says nothing; no model yet
+        add(PodsInfo { left: Cell::default(), ..pro.clone() }, true, 2.4, &|_| {});
+        add(PodsInfo { left: cell(10), right: cell(20), case: Cell { pct: Some(30), charging: true }, name: "Somebody\u{2019}s AirPods Pro with a long name".into(), ..pro.clone() }, true, 2.4, &|_| {});
+        add(PodsInfo { connected: true, left: Cell::default(), right: Cell::default(), case: Cell::default(), ..sample(Shape::Buds) }, true, 2.4, &|_| {});
+        add(pro.clone(), false, 2.4, &|_| {});
+        hud::sheet(gpu, &dir.join(format!("card-states-{theme}.png")), cw * 4.0, ch * 2.0, 1.25, dark, &mut |p| {
+            for (i, (c, model)) in cards.iter().enumerate() {
+                sheet(p, 14.0 + (i % 4) as f32 * cw, 12.0 + (i / 4) as f32 * ch, c, look(c.pods.shape).filter(|_| *model), true, &mut Hits::default());
+            }
+        })?;
+    }
+    println!("written to {}", dir.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn come(p: PodsInfo) -> Card {
+        let mut c = Card::new(p, 380.0, false, 100.0);
+        c.model = true;
+        c
+    }
+    fn to(c: &mut Card, t: f64) {
+        run(c, 100.0 + t);
+    }
+    fn hits() -> Hits<Hit> {
+        let mut h = Hits::default();
+        h.add(R::new(300.0, 40.0, 36.0, 36.0), Hit::Close);
+        h.add(R::new(46.0, 300.0, 316.0, 36.0), Hit::Button);
+        h
+    }
+    const CARD: R = R::new(PAD, PAD, WIDTH, 334.0);
+    fn mouse(c: &mut Card, ev: fn(HWND, f32, f32) -> Ev, x: f32, y: f32) -> Option<CardAct> {
+        c.event(&ev(HWND::default(), x, y), CARD, &hits(), c.last)
+    }
+
+    #[test]
+    fn comes_opens_and_leaves() {
+        let mut c = come(sample(Shape::Tips));
+        assert_eq!((c.off, c.stage), (380.0, 0.0));
+        to(&mut c, 0.2);
+        assert!(c.off < 200.0 && c.stage == 0.0, "shut while it comes: {}", c.off);
+        to(&mut c, 0.6);
+        assert!(c.off.abs() < 8.0 && c.stage > 0.1, "{} {}", c.off, c.stage);
+        to(&mut c, 2.1);
+        assert_eq!((c.off, c.stage), (0.0, 1.0));
+        to(&mut c, 7.95);
+        assert!(c.gone.is_none());
+        to(&mut c, 8.1);
+        assert!(c.gone.is_some() && !c.away());
+        to(&mut c, 8.6);
+        assert!(c.away(), "{}", c.off);
+    }
+
+    #[test]
+    fn stays_under_the_pointer() {
+        let mut c = come(sample(Shape::Tips));
+        to(&mut c, 7.0);
+        mouse(&mut c, Ev::Move, 200.0, 200.0);
+        to(&mut c, 30.0);
+        assert!(c.gone.is_none());
+        // into the shadow around it: no longer on the card
+        mouse(&mut c, Ev::Move, 5.0, 5.0);
+        to(&mut c, 31.8);
+        assert!(c.gone.is_none());
+        to(&mut c, 32.2);
+        assert!(c.gone.is_some());
+        // a pointer left lying on it does not keep it for ever
+        let mut c = come(sample(Shape::Tips));
+        to(&mut c, 1.0);
+        mouse(&mut c, Ev::Move, 200.0, 200.0);
+        to(&mut c, 60.0);
+        assert!(c.gone.is_none());
+        to(&mut c, 64.0);
+        assert!(c.away());
+    }
+
+    #[test]
+    fn connects_with_one_click() {
+        let down = |h, x, y| Ev::Down(h, x, y, 0);
+        let up = |h, x, y| Ev::Up(h, x, y, 0);
+        let mut c = come(sample(Shape::Tips));
+        to(&mut c, 3.0);
+        // pressed on the button, let go elsewhere: nothing
+        assert_eq!(mouse(&mut c, down, 200.0, 310.0), None);
+        assert_eq!(mouse(&mut c, up, 200.0, 200.0), None);
+        assert_eq!(c.link, Link::Offer);
+        mouse(&mut c, down, 200.0, 310.0);
+        assert_eq!(mouse(&mut c, up, 210.0, 312.0), Some(CardAct::Connect(c.pods.id)));
+        assert_eq!(c.link, Link::Busy);
+        // no second time while it waits
+        mouse(&mut c, down, 200.0, 310.0);
+        assert_eq!(mouse(&mut c, up, 200.0, 310.0), None);
+        to(&mut c, 10.0);
+        assert!(c.gone.is_none(), "it waits for the answer");
+        let p = PodsInfo { connected: true, ..c.pods.clone() };
+        c.update(p, c.last);
+        assert_eq!(c.link, Link::Done);
+        to(&mut c, 12.9);
+        assert!(c.gone.is_none());
+        to(&mut c, 13.2);
+        assert!(c.gone.is_some());
+
+        // no answer at all: it says so and can be clicked again
+        let mut c = come(sample(Shape::Tips));
+        to(&mut c, 1.0);
+        mouse(&mut c, down, 200.0, 310.0);
+        mouse(&mut c, up, 200.0, 310.0);
+        to(&mut c, 16.2);
+        assert_eq!((c.link, c.gone), (Link::Failed, None));
+        mouse(&mut c, down, 200.0, 310.0);
+        assert!(mouse(&mut c, up, 200.0, 310.0).is_some());
+        c.failed(c.last);
+        assert_eq!(c.link, Link::Failed);
+        // the cross
+        mouse(&mut c, down, 310.0, 50.0);
+        assert_eq!(mouse(&mut c, up, 310.0, 50.0), None);
+        assert!(c.gone.is_some());
+        mouse(&mut c, down, 200.0, 310.0);
+        assert_eq!(mouse(&mut c, up, 200.0, 310.0), None, "on its way out it does not listen");
+    }
+
+    #[test]
+    fn follows_the_lid() {
+        let mut c = come(sample(Shape::Tips));
+        to(&mut c, 3.0);
+        c.update(PodsInfo { lid: Some(false), ..sample(Shape::Tips) }, c.last);
+        to(&mut c, 3.5);
+        assert!(c.stage > 0.4 && c.stage < 0.6 && c.gone.is_none());
+        to(&mut c, 4.4);
+        assert!(c.stage == 0.0 && c.gone.is_some());
+        // opened again while it leaves
+        c.update(sample(Shape::Tips), c.last);
+        to(&mut c, 7.0);
+        assert!(c.stage == 1.0 && c.off == 0.0 && c.gone.is_none());
+        // buds in the ears, case shut in the pocket: nobody can say anything about the lid
+        c.update(PodsInfo { lid: None, ..sample(Shape::Tips) }, c.last);
+        to(&mut c, 9.0);
+        assert!(c.stage == 1.0 && c.gone.is_none());
+        // connected from the menu while the buds lie in the shut case
+        let mut c = come(PodsInfo { lid: Some(false), connected: true, ..sample(Shape::Tips) });
+        to(&mut c, 4.0);
+        assert_eq!((c.stage, c.link), (0.0, Link::Done));
+    }
+
+    #[test]
+    fn draws_no_more_than_needed() {
+        let mut c = come(sample(Shape::Max));
+        to(&mut c, 2.0);
+        // a display with 144 pictures a second
+        let n = (0..144).filter(|_| c.step(c.last + 1.0 / 144.0)).count();
+        assert!((44..=74).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn what_is_known() {
+        let pro = sample(Shape::Tips);
+        assert_eq!(here(&pro), [1.0, 1.0]);
+        assert!(here(&PodsInfo { left: Cell::default(), ..pro.clone() })[0] < 0.5);
+        let none = PodsInfo { left: Cell::default(), right: Cell::default(), case: Cell::default(), ..pro.clone() };
+        assert_eq!((here(&none), has_line(&none)), ([1.0, 1.0], false));
+        assert!(height(&none) < height(&pro));
+        // white AirPods whatever the number says, black buds when nobody says anything
+        assert!(tone(&PodsInfo { colour: 1, ..pro.clone() }).0[0] > 0.9);
+        assert!(tone(&sample(Shape::Buds)).0[0] < 0.05);
+        assert!(tone(&PodsInfo { model: 0x2011, colour: 2, ..sample(Shape::Buds) }).0[0] > 0.5);
+        // the buds stand over their batteries, and nothing leaves the picture at the end
+        for s in [Shape::Long, Shape::Short, Shape::Tips, Shape::Buds] {
+            let v = scene(&sample(s), 3.0, 1.0, [1.0; 2]);
+            let wide = v[0][1] * VIEW.0 / VIEW.1;
+            assert!((v[2][0] / wide + 0.5 - 5.0 / 6.0).abs() < 0.05, "{s:?}");
+            assert_eq!(v[1][0], -v[2][0]);
+        }
+    }
+}
+
+// ---- development
 /// How long the graphics card works on `f`, in milliseconds.
 fn gpu_ms(gpu: &Gpu, f: &mut dyn FnMut()) -> f32 {
+    use windows::Win32::Graphics::Direct3D11::*;
     unsafe {
         let q = |k: D3D11_QUERY| -> Option<ID3D11Query> {
             let mut q = None;
@@ -104,7 +1028,7 @@ fn gpu_ms(gpu: &Gpu, f: &mut dyn FnMut()) -> f32 {
     }
 }
 
-pub fn cli(args: &[String]) -> bool {
+fn dev(args: &[String]) -> bool {
     let Some(i) = args.iter().position(|a| a == "--airpods-fx") else { return false };
     let arg = |n: usize| args.get(i + n).map(String::as_str).unwrap_or("");
     // files, picture, shape, scale, times
@@ -146,7 +1070,7 @@ pub fn cli(args: &[String]) -> bool {
             for (n, (t, stage)) in times.iter().enumerate() {
                 let r = R::new(8.0 + (n % 2) as f32 * (w + 16.0), 8.0 + (n / 2) as f32 * (h + 16.0), w, h);
                 p.glass(r, &crate::gfx::Glass { radius: 26.0, band: 14.0, disp: 22.0, frost: 0.7, tint: Theme { dark }.menu_tint(), rim: 1.0, shadow: 0.2, shadow_blur: 10.0, shadow_y: 4.0, opacity: 1.0, pointer: None });
-                let sc = pods_scene(shape, *t, *stage);
+                let sc = scene(&sample(shape), *t, *stage, [1.0; 2]);
                 ms.push(gpu_ms(p.gpu, &mut || ()));
                 let g = p.gpu;
                 let mut done = false;
@@ -163,7 +1087,6 @@ pub fn cli(args: &[String]) -> bool {
 }
 
 // ------------------------------------------------------------------ shaders
-#[allow(dead_code)]
 const STUDIO: &str = r#"
 // Centimetres; y is up, the eye looks along -z from a little above, the floor is y = 0.
 // P[0] camera: height it looks at, height of the picture, pitch, time
@@ -174,7 +1097,9 @@ const STUDIO: &str = r#"
 // P[6] stem's end, stem's radius, ear tips, scale of the buds
 // P[7] how much is there: left, right, middle; roughness
 // P[8] colour of the shell, -    P[9] second colour, -
-static const float FAR = 60.;
+#ifndef AA
+#define AA 4
+#endif
 float2 rot(float2 p, float a) { float s = sin(a), c = cos(a); return float2(c * p.x - s * p.y, s * p.x + c * p.y); }
 float smin(float a, float b, float k) { float h = max(k - abs(a - b), 0.) / k; return min(a, b) - h * h * k * .25; }
 float smax(float a, float b, float k) { return -smin(-a, -b, k); }
@@ -321,14 +1246,16 @@ float4 fx(float2 uv, float2 q) {
   return c / AA;
 }
 "#;
-#[allow(dead_code)]
 const PODS: &str = r#"
 // A case and its two buds.
-// one bud, standing: x away from the head, y up, z the way the face looks. The stem hangs in front
+// one bud, standing: x away from the head, y up, z the way the face looks. The stem hangs in
+// front; those of other brands have none, but a flat face to tap on
+static const float3 HEAD = float3(-.02, .86, -.10), TAP = normalize(float3(.86, .10, -.34));
 float2 bud(float3 p) {
   float tips = P[6].z;
-  float3 h = p - float3(-.02, .86, -.10);
-  float d = ell(h, float3(.70, .78, .88));
+  bool plain = P[6].x > 0.;
+  float3 h = p - HEAD;
+  float d = ell(h, plain ? float3(.88, .84, .90) : float3(.70, .78, .88));
   // the part that goes into the ear
   float3 a = normalize(float3(-.83, .02, .56)), b = float3(-.18, .80, .02);
   float s = dot(p - b, a), q = length(p - b - a * s);
@@ -336,12 +1263,15 @@ float2 bud(float3 p) {
   neck = smax(q - lerp(.62, .40, saturate(s / .95)), s - (tips > .5 ? .70 : .92), .16);
   neck = max(neck, -s - .2);
   d = smin(d, neck, .30);
-  // the stem, a little flat on its outer side
-  float3 t = p - float3(.10, 0, .56);
-  float2 fl = float2(t.x * 1.06, t.z);
-  float st = solid(length(fl) - P[6].y, t.y - (.95 + P[6].x) * .5, (.95 - P[6].x) * .5, .07);
-  st = smax(st, t.x - P[6].y * .80, .10);
-  d = smin(d, st, .26);
+  if (plain) d = smax(d, dot(h, TAP) - .58, .13);
+  else {
+    // the stem, a little flat on its outer side
+    float3 t = p - float3(.10, 0, .56);
+    float2 fl = float2(t.x * 1.06, t.z);
+    float st = solid(length(fl) - P[6].y, t.y - (.95 + P[6].x) * .5, (.95 - P[6].x) * .5, .07);
+    st = smax(st, t.x - P[6].y * .80, .10);
+    d = smin(d, st, .26);
+  }
   float2 r = float2(d, 2.);
   if (tips > .5) {
     float z = s - .74;
@@ -397,7 +1327,7 @@ float2 map(float3 p) {
     float4 w = P[1 + i];
     float k = P[6].w;
     float3 q = (p - w.xyz) / k;
-    float s = length(q - float3(0, P[6].x * .5 + .75, .1)) - (1.05 - P[6].x * .5 + .5);
+    float low = min(P[6].x, -.2), s = length(q - float3(0, low * .5 + .75, .1)) - (1.55 - low * .5);
     [branch] if (s > 1.) r = near(r, float2(s * k, 2.));
     else {
       q.xz = rot(q.xz, w.w);
@@ -411,7 +1341,7 @@ float2 map(float3 p) {
 // soft ellipses: tight and dark where something stands, wide and faint under what floats
 float blob(float2 p, float2 r, float soft) { p /= r + soft; float d = dot(p, p); return exp(-1.6 * d * sqrt(d)); }
 float below(float2 p, float4 w) {
-  float y = max(w.y + P[6].x * P[6].w, 0.);           // how high the stem's end is
+  float y = max(w.y + min(P[6].x, .05) * P[6].w, 0.);           // how high its lowest point is
   float2 c = w.xz - P[3].xz;
   return smoothstep(1.4, 10., dot(c, c)) * blob(p - w.xz, .75, .35 + y * .45) * .62 / (1. + y * .35);
 }
@@ -447,8 +1377,15 @@ Mat mat(float id, float3 p, float3 n) {
   float s = dot(q - b, a), r = length(q - b - a * s);
   if (id > 2.5) {
     // silicone: soft, a little grey, dark inside
-    m.col = lerp(P[8].rgb, 1., .3) * float3(.80, .81, .83); m.rough = .62; m.spec = .035;
-    if (r < .235 && s > .5) { m.col = .03; m.rough = .7; }
+    m.col = P[9].rgb; m.rough = .62; m.spec = .035;
+    if (r < .235 && s > .5) { m.col *= .035; m.rough = .7; }
+    return m;
+  }
+  if (P[6].x > 0.) {
+    // a fine ring of steel around the face to tap on
+    float3 h = q - HEAD;
+    float z = dot(h, TAP), k = z > .3 ? smoothstep(.032, .020, abs(length(h - TAP * z) - .50)) : 0.;
+    m.col = lerp(m.col, float3(.42, .43, .45), k); m.spec = lerp(m.spec, .62, k);
     return m;
   }
   // black mesh: at the back on top, and in front of the speaker where there are no ear tips
@@ -458,7 +1395,7 @@ Mat mat(float id, float3 p, float3 n) {
   float2 g = float2(dot(e, normalize(cross(en, float3(0, 1, 0)))), 0.);
   g.y = length(e - normalize(cross(en, float3(0, 1, 0))) * g.x);
   float slot = length(float2(max(abs(g.x) - .17, 0.), g.y)) - .10;
-  if (dot(n, 1.) > -9. && dot(q - float3(-.02, .86, -.10), en) > .4) {
+  if (dot(q - HEAD, en) > .4) {
     float k = smoothstep(.02, -.01, slot);
     m.col = lerp(m.col, .018, k); m.rough = lerp(m.rough, .6, k);
   }
@@ -476,10 +1413,9 @@ Mat mat(float id, float3 p, float3 n) {
   return m;
 }
 "#;
-#[allow(dead_code)]
 const OVER: &str = r#"
-// Headphones that go over the ears, and a speaker, at three eighths of their size.
-// P[4] an ear cup: half its depth, height, thickness, corner   P[6].x 0: AirPods Max, 1: others, 2: a speaker
+// Headphones that go over the ears, at three eighths of their size.
+// P[4] an ear cup: half its depth, height, thickness, corner   P[6].x 0: AirPods Max, 1: others
 float band(float3 p, out float up) {
   // the way of the band seen from the front: straight up from the cups, then half a circle
   const float R = 2.42, Y = 4.55;
@@ -490,14 +1426,6 @@ float band(float3 p, out float up) {
 float2 map(float3 p) {
   p -= P[3].xyz; p.xz = rot(p.xz, P[3].w);
   float kind = P[6].x;
-  [branch] if (kind > 1.5) {
-    // a ball, flat on top and below
-    float3 q = p - float3(0, 2.2, 0);
-    float d = smax(ell(q, float3(2.75, 2.55, 2.75)), abs(q.y) - 2.05, .35);
-    float2 r = float2(d, 5.);
-    r = near(r, float2(solid(length(p.xz) - 1.25, p.y - 4.22, .08, .05), 6.));
-    return near(r, float2(solid(length(p.xz) - 1.5, p.y - .10, .10, .06), 3.));
-  }
   // the cups
   float3 c = float3(abs(p.x) - 2.42, p.y - 2.25, p.z);
   c.xy = rot(c.xy, .05);
@@ -539,7 +1467,6 @@ float there(float id) { return P[7].z; }
 float blob(float2 p, float2 r, float soft) { p /= r + soft; float d = dot(p, p); return exp(-1.6 * d * sqrt(d)); }
 float under(float2 p) {
   float2 c = rot(p - P[3].xz, P[3].w);
-  if (P[6].x > 1.5) return saturate(blob(c, 1.7, .25) * .85 + blob(c, 2.4, 1.2) * .5);
   c.x = abs(c.x) - 2.25;
   return saturate(blob(c, float2(.75, 1.05), .45) * .62 + blob(c, float2(.9, 1.4), 1.3) * .35);
 }
@@ -557,20 +1484,7 @@ Mat mat(float id, float3 p, float3 n) {
     float k = sin(q.z * 60.) * sin(atan2(q.x, q.y - 4.55) * 120.);
     m.col = P[9].rgb * (1.02 + .14 * k); m.spec = .02; m.rough = .9; return m;
   }
-  if (id < 5.5) {
-    // the speaker's cloth
-    float a = atan2(q.x, q.z) * 26., y = q.y * 9.;
-    float k = sin(a + y) * sin(a - y);
-    m.col = P[9].rgb * (.95 + .28 * k); m.spec = .02; m.rough = .9; return m;
-  }
-  if (id < 6.5) {
-    float r = length(q.xz);
-    m.col = .02; m.rough = .12;
-    float3 g = lerp(float3(.25, .45, 1.), float3(1., .35, .75), .5 + .5 * sin(atan2(q.x, q.z) + P[0].w * .8));
-    m.glow = g * exp(-r * r * 2.6) * .8;
-    return m;
-  }
-  m.rough = .22; return m;
+  m.rough = .20; return m;
 }
 "#;
 // ------------------------------------------------------------------ end of shaders
