@@ -269,6 +269,16 @@ pub fn hung(h: HWND) -> bool {
     unsafe { IsHungAppWindow(h).as_bool() }
 }
 
+/// Wait until a program has ended, at most `ms`.
+pub fn wait_for_exit(pid: u32, ms: u32) {
+    unsafe {
+        if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(p, ms);
+            let _ = CloseHandle(p);
+        }
+    }
+}
+
 /// End a program at once (Force Quit). False: Windows does not let us (it runs as
 /// administrator).
 pub fn kill(pid: u32) -> bool {
@@ -379,6 +389,30 @@ pub fn focus(h: HWND) -> bool {
             let _ = BringWindowToTop(h);
         }
         GetForegroundWindow() == h
+    }
+}
+
+/// `focus` while something is being dragged: no key presses, they would change the drag.
+pub fn to_front(h: HWND) {
+    if !alive(h) {
+        return;
+    }
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
+        if GetForegroundWindow() != h {
+            SwitchToThisWindow(h, true);
+        }
+        if GetForegroundWindow() != h {
+            // at least to be seen: over the others, without the keyboard
+            let f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+            if GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
+                let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, f);
+                let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, f);
+            }
+        }
     }
 }
 
@@ -810,10 +844,11 @@ fn fresh_environment() {
 }
 
 /// Windows' own start of a file, an address or a program; Err is the Windows error.
-fn execute(target: &str, args: &str) -> std::result::Result<(), u32> {
+fn execute(target: &str, args: &str, dir: &str) -> std::result::Result<(), u32> {
     let t = WStr::new(target);
     let a = WStr::new(args);
-    let d = start_dir(target).map(|d| WStr::new(&d));
+    let d = if dir.is_empty() || !std::path::Path::new(dir).is_dir() { start_dir(target) } else { Some(dir.to_string()) };
+    let d = d.map(|d| WStr::new(&d));
     // an address nothing opens yet gets Windows' "which app?", a missing file our own words
     let address = !target.contains('\\') && target.contains(':');
     let mut i = SHELLEXECUTEINFOW {
@@ -836,7 +871,18 @@ fn execute(target: &str, args: &str) -> std::result::Result<(), u32> {
 /// ShellExecute: a path, an URL / URI, or an exe with arguments. On a thread of its own: a
 /// slow disk, a network folder or a question from Windows must not hold the Dock.
 pub fn open_path(target: &str, args: &str) {
-    let (target, args) = (target.to_string(), args.to_string());
+    open_in(target, args, "");
+}
+
+/// A path as one argument of a command line.
+pub fn quoted(path: &str) -> String {
+    // (a backslash at the end would take the quote with it)
+    format!("\"{path}{}\"", if path.ends_with('\\') { "\\" } else { "" })
+}
+
+/// `open_path` in a folder of its own ("" = the program's).
+pub fn open_in(target: &str, args: &str, dir: &str) {
+    let (target, args, dir) = (target.to_string(), args.to_string(), dir.to_string());
     unsafe {
         // the click was ours: what starts now may come to the front
         let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -847,9 +893,9 @@ pub fn open_path(target: &str, args: &str) {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         }
         fresh_environment();
-        let mut r = execute(&target, &args);
+        let mut r = execute(&target, &args, &dir);
         if r.is_err() && target.to_lowercase().starts_with("shell:appsfolder\\") {
-            r = execute("explorer.exe", &target);
+            r = execute("explorer.exe", &target, "");
         }
         if let Err(e) = r {
             crate::util::log_line(&format!("could not start {}: error {e}", target.rsplit('\\').next().unwrap_or("")));
@@ -867,6 +913,61 @@ pub fn open_path(target: &str, args: &str) {
 
 pub fn explorer(args: &str) {
     open_path("explorer.exe", args);
+}
+
+/// Run something that shows windows of its own on a thread that can.
+fn aside(f: impl FnOnce() -> Result<()> + Send + 'static) {
+    use windows::Win32::System::Com::*;
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    let _ = std::thread::Builder::new().name("files".into()).stack_size(1024 * 1024).spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if let Err(e) = f() {
+            crate::util::log_line(&format!("files: {e}"));
+        }
+        CoUninitialize();
+    });
+}
+
+/// Files into the Recycle Bin (`folder` None) or into a folder, as Explorer does it: with its
+/// progress window, its questions and its Undo. What cannot be recycled is asked about.
+pub fn put_files(files: Vec<String>, folder: Option<String>) {
+    use windows::Win32::System::Com::*;
+    aside(move || unsafe {
+        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | if folder.is_none() { FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING } else { FILEOPERATION_FLAGS(0) };
+        op.SetOperationFlags(FILEOPERATION_FLAGS(flags.0 | FOFX_ADDUNDORECORD.0))?;
+        let to: Option<IShellItem> = match &folder {
+            Some(f) => Some(SHCreateItemFromParsingName(WStr::new(f).pcwstr(), None)?),
+            None => None,
+        };
+        for f in &files {
+            let i: IShellItem = SHCreateItemFromParsingName(WStr::new(f).pcwstr(), None)?;
+            match (&to, &folder) {
+                // like Explorer: within a drive it moves, from another one it copies
+                (Some(d), Some(p)) if f.get(..2).map(|x| x.to_lowercase()) == p.get(..2).map(|x| x.to_lowercase()) => op.MoveItem(&i, d, None, None)?,
+                (Some(d), _) => op.CopyItem(&i, d, None, None)?,
+                _ => op.DeleteItem(&i, None)?,
+            }
+        }
+        op.PerformOperations()
+    });
+}
+
+/// Open files with a Store app.
+pub fn open_in_store_app(id: &str, files: &[String]) {
+    use windows::Win32::System::Com::*;
+    let (id, files) = (id.to_string(), files.to_vec());
+    aside(move || unsafe {
+        let m: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_ALL)?;
+        for f in files.iter().take(20) {
+            let i: IShellItem = SHCreateItemFromParsingName(WStr::new(f).pcwstr(), None)?;
+            let a: IShellItemArray = SHCreateShellItemArrayFromShellItem(&i)?;
+            m.ActivateForFile(WStr::new(&id).pcwstr(), &a, w!("open"))?;
+        }
+        Ok(())
+    });
 }
 
 pub fn launch_appid(appid: &str) {
@@ -935,8 +1036,8 @@ mod tests {
 
     #[test]
     fn a_missing_program_is_told_and_nothing_pops_up() {
-        assert!(matches!(execute("C:\\no such folder\\nothing.exe", ""), Err(2 | 3)));
-        assert_eq!(execute("C:\\Windows\\nothing here.exe", ""), Err(2));
+        assert!(matches!(execute("C:\\no such folder\\nothing.exe", "", ""), Err(2 | 3)));
+        assert_eq!(execute("C:\\Windows\\nothing here.exe", "", "C:\\no such folder"), Err(2));
         assert!(!kill(0) && !kill(std::process::id()));
     }
 }

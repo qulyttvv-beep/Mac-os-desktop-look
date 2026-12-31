@@ -1061,6 +1061,7 @@ fn settings_rows() -> Vec<Row> {
         Toggle("Magnification", "dock.magnify", true),
         Slider("Size", 2),
         Slider("Magnification size", 3),
+        Toggle("Recent items in the icons' menus", "dock.recent", true),
         Head("Menu Bar"),
         Toggle("Reserve space for the menu bar", "menubar.reserve", true),
         Toggle("Show on all displays", "menubar.allDisplays", false),

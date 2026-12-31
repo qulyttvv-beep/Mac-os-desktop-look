@@ -856,6 +856,65 @@ impl Apps {
         Some(json!({ "id": format!("pin:{}", r.key), "name": r.name, "iconSrc": r.icon_src, "launch": launch, "match": [lower(&r.aumid)] }))
     }
 
+    /// The ids an item's program may go by for Windows, the surest first.
+    pub fn app_ids(&self, pinned: &[Value], id: &str) -> Vec<String> {
+        let mut v: Vec<String> = vec![];
+        let Some((item, rs)) = self.find_item(pinned, id) else { return v };
+        for r in &rs {
+            v.extend(r.windows.iter().map(|w| w.wid.clone()));
+            v.push(r.aumid.clone());
+            if !r.own {
+                v.extend(self.by_exe.get(&lower(&r.exe)).map(|&i| self.index[i].id.clone()));
+            }
+        }
+        if let Some(p) = &item {
+            if p["launch"]["type"] == "appid" {
+                v.extend(p["launch"]["value"].as_str().map(|s| s.to_string()));
+            }
+            let (names, _) = self.match_names(p);
+            v.extend(self.index.iter().filter(|a| names.contains(&lower(&a.id)) || (!a.base.is_empty() && names.contains(&a.base))).map(|a| a.id.clone()));
+        }
+        let mut seen = HashSet::new();
+        v.retain(|s| !s.is_empty() && seen.insert(lower(s)));
+        v.truncate(6);
+        v
+    }
+
+    /// The program's file behind an item, "" when it has none of its own.
+    pub fn exe_of(&self, pinned: &[Value], id: &str) -> String {
+        let Some((item, rs)) = self.find_item(pinned, id) else { return String::new() };
+        if let Some(r) = rs.first() {
+            return if r.own || r.aumid.contains('!') { String::new() } else { r.exe.clone() };
+        }
+        let Some(p) = item else { return String::new() };
+        let v = p["launch"]["value"].as_str().unwrap_or("");
+        match p["launch"]["type"].as_str() {
+            Some("path" | "cmd") if v.to_lowercase().ends_with(".exe") => v.to_string(),
+            Some("appid" | "path") => self.index.iter().find(|a| a.id.eq_ignore_ascii_case(v) || a.lnk.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(v))).and_then(|a| a.exe.clone()).unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
+    /// Open files with an item's app (they were dropped on its icon). False: it takes none.
+    pub fn open_with(&self, pinned: &[Value], id: &str, files: &[String]) -> bool {
+        let Some((item, rs)) = self.find_item(pinned, id) else { return false };
+        // a web app takes files only in its window, Explorer only in a folder
+        if rs.iter().any(|r| r.own || r.base == "explorer.exe") {
+            return false;
+        }
+        let store = rs.iter().map(|r| r.aumid.clone()).chain(item.iter().filter(|p| p["launch"]["type"] == "appid").filter_map(|p| p["launch"]["value"].as_str().map(|s| s.to_string()))).find(|a| a.contains('!'));
+        if let Some(a) = store {
+            win::open_in_store_app(&a, files);
+            return true;
+        }
+        let exe = self.exe_of(pinned, id);
+        if exe.is_empty() || base_of(&exe) == "explorer.exe" {
+            return false;
+        }
+        win::open_path(&exe, &files.iter().map(|f| win::quoted(f)).collect::<Vec<_>>().join(" "));
+        true
+    }
+
     /// The programs an item's windows belong to (to end them).
     pub fn pids(&self, pinned: &[Value], id: &str) -> Vec<u32> {
         let mut v: Vec<u32> = self.find_item(pinned, id).map(|(_, rs)| rs.iter().flat_map(|r| r.windows.iter().map(|w| w.pid)).collect()).unwrap_or_default();
@@ -911,6 +970,20 @@ pub fn launch(spec: &Value) {
         }
         _ => {}
     }
+}
+
+/// The pins in the order of the Dock's row after `moved` was dragged. A running app that was
+/// dragged in among them (`new` is the pin for it) stays there.
+pub fn order_pins(pins: Vec<Value>, row: &[String], moved: &str, new: Option<Value>) -> Vec<Value> {
+    let at = |id: &str| row.iter().position(|i| i == id);
+    let mut v: Vec<(usize, Value)> = pins.into_iter().map(|p| (p["id"].as_str().and_then(at).unwrap_or(usize::MAX), p)).collect();
+    if let (Some(n), Some(a)) = (new, at(moved)) {
+        if v.iter().any(|(i, _)| *i > a && *i != usize::MAX) {
+            v.push((a, n));
+        }
+    }
+    v.sort_by_key(|x| x.0);
+    v.into_iter().map(|x| x.1).collect()
 }
 
 fn first_existing(c: &[String]) -> Option<String> {
@@ -1014,6 +1087,36 @@ mod tests {
         assert_eq!(a.window_for_id("Chrome._crx_wa").map(|h| h.0 as isize), Some(2));
         assert!(a.window_for_id("").is_none() && a.window_for_id("nobody").is_none());
         assert_eq!(a.pin_running("aumid:chrome._crx_wa").unwrap()["launch"]["value"], "Chrome._crx_wa");
+    }
+
+    #[test]
+    fn dragged_icons_keep_their_place() {
+        let pin = |i: &str| json!({ "id": i });
+        let row = |s: &str| s.split(' ').map(|x| x.to_string()).collect::<Vec<_>>();
+        let ids = |v: Vec<Value>| v.iter().map(|p| p["id"].as_str().unwrap().to_string()).collect::<Vec<_>>().join(" ");
+        let pins = || vec![pin("a"), pin("b"), pin("c")];
+        assert_eq!(ids(order_pins(pins(), &row("b c a run:x"), "a", None)), "b c a");
+        // a running app among the pinned ones is kept, behind them it is not
+        assert_eq!(ids(order_pins(pins(), &row("a run:x b c"), "run:x", Some(pin("pin:x")))), "a pin:x b c");
+        assert_eq!(ids(order_pins(pins(), &row("a b c run:x run:y"), "run:x", Some(pin("pin:x")))), "a b c");
+        // a pin that came in the meantime is not lost
+        assert_eq!(ids(order_pins(vec![pin("a"), pin("new"), pin("b")], &row("b a"), "a", None)), "b a new");
+    }
+
+    #[test]
+    fn an_item_knows_its_program() {
+        let mut a = Apps::new();
+        a.set_index(vec![ix("Chrome", "Google Chrome", Some("C:\\p\\chrome.exe")), ix("Shop!App", "Shop", None)]);
+        let pins = [json!({"id": "browser", "launch": {"type": "path", "value": "C:\\p\\chrome.exe"}, "match": ["chrome.exe"]}), a.pin_index("Shop!App").unwrap()];
+        assert_eq!(a.app_ids(&pins, "browser"), ["Chrome"]);
+        assert_eq!(a.exe_of(&pins, "browser"), "C:\\p\\chrome.exe");
+        let shop = pins[1]["id"].as_str().unwrap();
+        assert_eq!(a.app_ids(&pins, shop), ["Shop!App"]);
+        assert_eq!(a.exe_of(&pins, shop), "");
+        assert!(a.app_ids(&pins, "nobody").is_empty() && a.exe_of(&pins, "nobody").is_empty());
+        a.running = vec![run("host:7", "javaw.exe", "", true, vec![w(7, "javaw.exe", "", "Game")])];
+        assert_eq!(a.exe_of(&pins, "run:host:7"), "", "a game in Java does not open files with java");
+        assert!(!a.open_with(&pins, "run:host:7", &["C:\\x.txt".into()]));
     }
 
     #[test]

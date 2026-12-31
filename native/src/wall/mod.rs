@@ -139,6 +139,10 @@ impl Wallpaper {
     pub fn send(&self, c: Cmd) {
         let _ = self.tx.send(c);
     }
+    /// Its thread ended by itself: the graphics device failed.
+    pub fn dead(&self) -> bool {
+        !self.shared.running.load(Ordering::Relaxed)
+    }
     pub fn stop(mut self) {
         let _ = self.tx.send(Cmd::Stop);
         if let Some(t) = self.thread.take() {

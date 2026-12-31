@@ -151,6 +151,29 @@ fn main() {
     if parts.iter().any(|f| f(&args)) {
         return;
     }
+    // start the running copy again in place (after an update, or for a test)
+    if args.iter().any(|a| a == "--renew") {
+        app::tell(app::M_RENEW);
+        return;
+    }
+    // `--after <pid> <n>`: take over from a copy that lost the graphics device, the n-th time
+    // in a row. Wait until it is gone and the driver is back.
+    let mut restarts = 0;
+    if let Some(i) = args.iter().position(|a| a == "--after") {
+        let n = |k: usize| args.get(i + k).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+        restarts = n(2);
+        sys::win::wait_for_exit(n(1), 15_000);
+        if restarts > 3 {
+            log!("the graphics driver keeps failing: waiting a minute");
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+        for _ in 0..120 {
+            if gfx::hardware_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
     if !app::single_instance(args.iter().any(|a| a == "--quit")) {
         return;
     }
@@ -166,8 +189,14 @@ fn main() {
     }));
     log!("start (native) pid {}", std::process::id());
     match app::App::new() {
-        Ok(mut a) => a.run(),
-        Err(e) => log!("could not start: {e}"),
+        Ok(mut a) => {
+            a.restarts = restarts;
+            a.run()
+        }
+        Err(e) => {
+            log!("could not start: {e}");
+            app::give_back_taskbar();
+        }
     }
 }
 

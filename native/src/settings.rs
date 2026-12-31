@@ -8,7 +8,7 @@ use std::path::PathBuf;
 pub fn defaults() -> Value {
     json!({
       "games": { "keep": true, "fill": [] },
-      "dock": { "autohide": true, "magnify": true, "size": 52, "magnifyScale": 1.75, "pinned": null },
+      "dock": { "autohide": true, "magnify": true, "size": 52, "magnifyScale": 1.75, "recent": true, "pinned": null },
       "menubar": { "reserve": true, "allDisplays": false, "clock24": false, "seconds": false, "showDate": true, "showBattery": true, "extras": true, "input": true },
       "startMenu": { "winKey": true, "pinned": null, "recent": true },
       "appearance": { "liquidGlass": true, "widgetStyle": "glass", "snapWidgets": true },

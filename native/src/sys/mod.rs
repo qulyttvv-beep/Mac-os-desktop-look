@@ -8,6 +8,7 @@ pub mod icons;
 pub mod ident;
 pub mod info;
 pub mod input;
+pub mod jump;
 pub mod relief;
 pub mod session;
 pub mod tray;

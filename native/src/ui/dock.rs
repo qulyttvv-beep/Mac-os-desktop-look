@@ -8,6 +8,7 @@ use crate::app::{Act, State};
 use crate::gfx::{Glass, R};
 use crate::sys::apps::DockItem;
 use crate::util::{approach, now};
+use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE};
 
 const GAP: f32 = 2.0;
 const PADX: f32 = 6.0;
@@ -45,6 +46,10 @@ pub struct Dock {
     mouse_x: Option<f32>,
     hovered: Option<String>,
     pressed: Option<String>,
+    press_x: f32,
+    moving: Option<String>, // the icon that is dragged to another place in the row
+    moved: bool,            // it just changed places: the hits are of the row before that
+    carry: Option<(String, f64)>, // something is dragged over this icon, since when
     bounce: Vec<(String, f64, bool)>, // which, since when, whether it calls (or starts)
     marks: Vec<(usize, Image)>,       // small pictures programs put over their icon
     hide_at: Option<f64>,
@@ -81,6 +86,10 @@ impl Dock {
             mouse_x: None,
             hovered: None,
             pressed: None,
+            press_x: 0.0,
+            moving: None,
+            moved: false,
+            carry: None,
             bounce: vec![],
             marks: vec![],
             hide_at: None,
@@ -111,6 +120,8 @@ impl Dock {
             self.ptr = None;
             self.mouse_x = None;
             self.pressed = None;
+            self.moving = None;
+            self.carry = None;
             self.hovered = None;
             self.bounce.clear();
             self.win.set_through(true);
@@ -150,7 +161,7 @@ impl Dock {
         items.push(DockItem { id: "__sep".into(), ..Default::default() });
         items.push(DockItem { id: "downloads".into(), name: "Downloads".into(), svg: Some("downloads".into()), ..Default::default() });
         items.push(DockItem { id: "trash".into(), name: "Trash".into(), svg: Some(if st.trash_full { "trashFull" } else { "trash" }.into()), ..Default::default() });
-        if items != self.items {
+        if items != self.items && self.moving.is_none() {
             self.items = items;
             self.win.dirty = true;
         }
@@ -299,9 +310,37 @@ impl Dock {
     pub fn event(&mut self, ev: &Ev, acts: &mut Vec<Act>) {
         if self.blocked() { return; }
         match *ev {
+            Ev::Move(_, x, _) => self.reorder(x),
+            Ev::Lost(_) => {
+                if self.pressed.take().is_some() {
+                    self.win.dirty = true;
+                }
+                self.settle(acts);
+            }
+            Ev::Drag(_, sx, sy, files) => {
+                let id = self.item_under(sx, sy);
+                super::drop::answer(match id.as_deref() {
+                    Some("trash" | "downloads") if files => DROPEFFECT_MOVE,
+                    Some("__sep") | None => DROPEFFECT_NONE,
+                    _ if files => DROPEFFECT_COPY,
+                    _ => DROPEFFECT_NONE,
+                });
+                if self.carry.as_ref().map(|c| &c.0) != id.as_ref() {
+                    self.carry = id.map(|i| (i, now()));
+                }
+            }
+            Ev::DragLeave(_) => self.carry = None,
+            Ev::Drop(_, sx, sy, ref files) => {
+                self.carry = None;
+                if let Some(id) = self.item_under(sx, sy) {
+                    acts.push(Act::DropOn(id, files.clone()));
+                }
+            }
             Ev::Down(_, x, y, b) => {
                 if let Some(Hit::Item(id)) = self.hits.at(x, y) {
                     if b == 0 {
+                        self.press_x = x;
+                        self.moving = None;
                         self.pressed = Some(id);
                         self.win.dirty = true;
                     } else if id != "__sep" && self.mode != Mode::Fullscreen {
@@ -316,6 +355,9 @@ impl Dock {
             Ev::Up(_, x, y, 0) => {
                 let p = self.pressed.take();
                 self.win.dirty = true;
+                if self.settle(acts) {
+                    return;
+                }
                 if let (Some(Hit::Item(id)), Some(pid)) = (self.hits.at(x, y), p) {
                     if id == pid && id != "__sep" {
                         acts.push(Act::DockClick(id));
@@ -323,6 +365,56 @@ impl Dock {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn item_under(&self, sx: i32, sy: i32) -> Option<String> {
+        let (x, y) = self.win.to_local(sx, sy);
+        self.hits.at(x, y).map(|Hit::Item(id)| id)
+    }
+
+    /// The icon that was dragged stays where it is now.
+    fn settle(&mut self, acts: &mut Vec<Act>) -> bool {
+        let Some(id) = self.moving.take() else { return false };
+        let row = self.items.iter().take_while(|i| i.id != "__sep").map(|i| i.id.clone()).collect();
+        acts.push(Act::DockOrder(id, row));
+        true
+    }
+
+    /// Dragging an icon along the row: it changes places with the ones it passes.
+    fn reorder(&mut self, x: f32) {
+        let Some(id) = self.pressed.clone() else { return };
+        if self.moving.is_none() {
+            if (x - self.press_x).abs() < 9.0 || self.mode != Mode::Desktop || matches!(id.as_str(), "__sep" | "downloads" | "trash") {
+                return;
+            }
+            self.moving = Some(id.clone());
+        }
+        if self.moved {
+            return;
+        }
+        let Some(Hit::Item(over)) = self.hits.at(x, self.rect.cy()) else { return };
+        let end = self.items.iter().position(|i| i.id == "__sep").unwrap_or(self.items.len());
+        let at = |id: &str| self.items.iter().position(|i| i.id == id).filter(|&i| i < end);
+        if let (Some(a), Some(b)) = (at(&id), at(&over)) {
+            if a != b {
+                let it = self.items.remove(a);
+                self.items.insert(b, it);
+                self.moved = true;
+                self.win.dirty = true;
+            }
+        }
+    }
+
+    /// Something held still over the icon of an app: its window should come to the front, to
+    /// be dropped into. Says so once.
+    pub fn spring(&mut self) -> Option<String> {
+        match &mut self.carry {
+            Some((id, since)) if now() - *since > 0.7 => {
+                *since = f64::MAX;
+                Some(id.clone())
+            }
+            _ => None,
         }
     }
 
@@ -469,6 +561,7 @@ impl Dock {
             }
         }
         let marks = &self.marks;
+        self.moved = false;
         let away = self.slide >= 0.999;
         let calling = self.mode == Mode::Desktop && bounce.iter().any(|b| b.2);
         self.blank_drawn = away && !calling;
@@ -629,6 +722,76 @@ mod tests {
     use super::*;
     use windows::Win32::System::Com::*;
     use windows::Win32::System::StationsAndDesktops::*;
+
+    #[test]
+    fn icons_are_dragged_and_dropped_on() {
+        unsafe {
+            let desk = CreateDesktopW(w!("MacDesktopDockTest2"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1ff, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            crate::ui::register_class();
+            let gpu = Gpu::new().unwrap();
+            assert!(!gpu.is_lost() && crate::gfx::hardware_ready());
+            let mut d = Dock::new(&gpu);
+            let r = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+            d.place(&gpu, &Mon { rc: r, work: r, primary: true, scale: 1.0 });
+            d.items = ["a", "b", "c", "__sep", "downloads", "trash"].iter().map(|i| DockItem { id: i.to_string(), ..Default::default() }).collect();
+            d.rect = R::new(0.0, 40.0, 300.0, 50.0);
+            // as after a paint: every icon 50 wide
+            let drawn = |d: &mut Dock| {
+                d.moved = false;
+                d.hits.clear();
+                for (i, it) in d.items.iter().enumerate() {
+                    d.hits.add(R::new(i as f32 * 50.0, 40.0, 50.0, 50.0), Hit::Item(it.id.clone()));
+                }
+            };
+            let row = |d: &Dock| d.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>().join(" ");
+            let h = d.win.hwnd;
+            let mut acts = vec![];
+            drawn(&mut d);
+            d.event(&Ev::Down(h, 25.0, 60.0, 0), &mut acts);
+            d.event(&Ev::Move(h, 30.0, 60.0), &mut acts);
+            assert!(d.moving.is_none(), "a shaky click is a click");
+            d.event(&Ev::Move(h, 75.0, 60.0), &mut acts);
+            assert_eq!(row(&d), "b a c __sep downloads trash");
+            d.event(&Ev::Move(h, 60.0, 60.0), &mut acts);
+            assert_eq!(row(&d), "b a c __sep downloads trash", "waits until the new row is drawn");
+            drawn(&mut d);
+            d.event(&Ev::Move(h, 130.0, 5.0), &mut acts);
+            assert_eq!(row(&d), "b c a __sep downloads trash");
+            drawn(&mut d);
+            d.event(&Ev::Move(h, 280.0, 60.0), &mut acts);
+            assert_eq!(row(&d), "b c a __sep downloads trash", "not past the line");
+            d.event(&Ev::Up(h, 280.0, 60.0, 0), &mut acts);
+            assert_eq!(acts, [Act::DockOrder("a".into(), vec!["b".into(), "c".into(), "a".into()])]);
+            acts.clear();
+            d.event(&Ev::Down(h, 25.0, 60.0, 0), &mut acts);
+            d.event(&Ev::Up(h, 26.0, 60.0, 0), &mut acts);
+            assert_eq!(acts, [Act::DockClick("b".into())]);
+            acts.clear();
+            // something took the mouse away in the middle of it
+            drawn(&mut d);
+            d.event(&Ev::Down(h, 25.0, 60.0, 0), &mut acts);
+            d.event(&Ev::Move(h, 75.0, 60.0), &mut acts);
+            d.event(&Ev::Lost(h), &mut acts);
+            assert_eq!(acts, [Act::DockOrder("b".into(), vec!["c".into(), "b".into(), "a".into()])]);
+            assert!(d.pressed.is_none() && d.moving.is_none());
+            acts.clear();
+            drawn(&mut d);
+            // files held over an icon, then dropped
+            let (sx, sy) = (d.win.x + 75, d.win.y + 60);
+            d.event(&Ev::Drag(h, sx, sy, true), &mut acts);
+            assert!(d.spring().is_none(), "only when they rest there");
+            d.carry.as_mut().unwrap().1 -= 1.0;
+            assert_eq!(d.spring().as_deref(), Some("b"));
+            d.event(&Ev::Drag(h, sx, sy, true), &mut acts);
+            assert!(d.spring().is_none(), "once");
+            d.event(&Ev::Drop(h, sx, sy, vec!["C:\\x.txt".into()]), &mut acts);
+            assert_eq!(acts, [Act::DropOn("b".into(), vec!["C:\\x.txt".into()])]);
+            assert!(d.carry.is_none());
+            let _ = DestroyWindow(h);
+        }
+    }
 
     #[test]
     fn game_dock_requires_explicit_activation() {

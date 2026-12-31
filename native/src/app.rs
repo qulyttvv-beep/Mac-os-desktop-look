@@ -20,7 +20,7 @@ use crate::gfx::Gpu;
 use crate::settings::Settings;
 use crate::sys::apps::{self, Apps, DockItem, IndexApp};
 use crate::sys::icons::Icons;
-use crate::sys::{audio, games, ident, info, input, tray, win};
+use crate::sys::{audio, games, ident, info, input, jump, tray, win};
 use crate::ui::dock::{Dock, Mode as DockMode};
 use crate::ui::launchpad::Launchpad;
 use crate::ui::menubar::{self, MenuBar};
@@ -41,6 +41,7 @@ pub const M_QUIT: u32 = 6;
 pub const M_TRAY: u32 = 7; // other programs' icons changed (sys::tray)
 pub const M_ELSEWHERE: u32 = 8; // a window is on another virtual desktop now (sys::ident)
 pub const M_FAILED: u32 = 9; // something could not be opened (sys::win)
+pub const M_RENEW: u32 = 11; // start again in place (`--renew`)
 
 /// Live system values the Control Center and widgets show.
 #[derive(Default, Clone)]
@@ -142,6 +143,12 @@ pub enum Act {
     Extra { key: u64, button: Option<u8>, down: bool, mon: usize },
     Layout(isize),
     ForceQuit(String),
+    /// An entry of the menu a program has on its icon, and the program.
+    Jump(jump::Entry, String),
+    /// Files dropped on an icon in the Dock.
+    DropOn(String, Vec<String>),
+    /// The icon that was dragged, and the row as it is now.
+    DockOrder(String, Vec<String>),
 }
 
 /// Results of slow work done on a worker thread.
@@ -433,6 +440,12 @@ pub struct App {
     tip: ui::tip::Tip,
     explorer: isize, // its taskbar window
     t_input: f64,
+    /// how many times in a row this copy had to take over from one that lost the graphics
+    pub restarts: u32,
+    started: f64,
+    t_health: f64,
+    wall_fails: (u32, f64),      // how often its thread ended by itself, and when it last started
+    wall_retry: Option<f64>,
 }
 
 /// Wallpaper > Music: band gains, strength and punch (anything missing or odd is the default).
@@ -467,6 +480,9 @@ impl App {
     pub fn new() -> Result<App> {
         let gpu = Gpu::new()?;
         ui::register_class();
+        unsafe {
+            let _ = windows::Win32::System::Ole::OleInitialize(None); // drag and drop on the Dock
+        }
         let msg = ui::message_window();
         let settings = Settings::load();
         let mut pinned = settings.get("dock.pinned").clone();
@@ -576,6 +592,11 @@ impl App {
             tip,
             explorer: tray::explorer().map(|h| h.0 as isize).unwrap_or(0),
             t_input: 0.0,
+            restarts: 0,
+            started: now(),
+            t_health: 0.0,
+            wall_fails: (0, 0.0),
+            wall_retry: None,
         };
         app.apply_settings(true);
         app.layout();
@@ -783,12 +804,14 @@ impl App {
         let want = if self.settings.get("dock.allDisplays").as_bool().unwrap_or(true) { self.mons.len() } else { 1 };
         while self.docks.len() > want {
             let d = self.docks.pop().unwrap();
+            ui::drop::revoke(d.win.hwnd);
             unsafe {
                 let _ = DestroyWindow(d.win.hwnd);
             }
         }
         while self.docks.len() < want {
             let mut d = Dock::new(&self.gpu);
+            ui::drop::register(d.win.hwnd);
             d.configure(&self.st);
             self.docks.push(d);
         }
@@ -899,6 +922,55 @@ impl App {
         log_line("quit");
     }
 
+    /// Another copy of the program takes over, and this one ends: after a graphics driver
+    /// reset nothing here can be drawn any more. The taskbar stays hidden in between; the
+    /// new copy finds in the settings how to put it back.
+    fn take_over(&mut self, why: &str) {
+        let n = if now() - self.started > 600.0 { 1 } else { self.restarts + 1 };
+        log_line(&format!("starting again: {why} ({n} in a row)"));
+        self.settings.save_now();
+        self.tray = None;
+        win::appbar_remove_all();
+        self.remove_tray();
+        let exe = std::env::current_exe().unwrap_or_default();
+        match std::process::Command::new(exe).args(["--after", &std::process::id().to_string(), &n.to_string()]).spawn() {
+            // (not by way of the wallpaper's thread: it may be stuck in the driver)
+            Ok(_) => unsafe {
+                let _ = TerminateProcess(GetCurrentProcess(), 0);
+            },
+            Err(e) => {
+                log_line(&format!("could not start again: {e}"));
+                self.quit = true;
+            }
+        }
+    }
+
+    /// The wallpaper's thread ended by itself: start it again, less and less often when that
+    /// does not help.
+    fn check_wall(&mut self, t: f64) {
+        if !self.wall.as_ref().is_some_and(|w| w.dead()) {
+            return;
+        }
+        match self.wall_retry {
+            None => {
+                let n = if t - self.wall_fails.1 < 120.0 { self.wall_fails.0 + 1 } else { 1 };
+                self.wall_fails.0 = n;
+                self.wall_retry = Some(t + [2.0, 10.0, 60.0, 600.0][(n as usize - 1).min(3)]);
+            }
+            Some(due) if t >= due => {
+                log_line("the wallpaper starts again");
+                self.wall_retry = None;
+                self.wall_fails.1 = t;
+                if let Some(w) = self.wall.take() {
+                    w.stop();
+                }
+                self.wall_cfg = None;
+                self.apply_settings(false);
+            }
+            _ => {}
+        }
+    }
+
     // ---------------------------------------------------------------- events
     fn event(&mut self, e: Ev) {
         let mut acts = vec![];
@@ -943,6 +1015,10 @@ impl App {
                     return;
                 }
                 acts.push(Act::Open("launchpad".into()));
+            }
+            Ev::App(M_RENEW, ..) => {
+                self.take_over("asked to");
+                return;
             }
             Ev::App(M_TRAY, ..) => {
                 self.refresh_extras();
@@ -1087,7 +1163,7 @@ impl App {
             }
         }
         let h = match &e {
-            Ev::Move(h, ..) | Ev::Down(h, ..) | Ev::Up(h, ..) | Ev::Wheel(h, ..) | Ev::Leave(h) | Ev::Key(h, ..) | Ev::Char(h, ..) | Ev::Active(h, ..) => Some(*h),
+            Ev::Move(h, ..) | Ev::Down(h, ..) | Ev::Up(h, ..) | Ev::Wheel(h, ..) | Ev::Leave(h) | Ev::Key(h, ..) | Ev::Char(h, ..) | Ev::Active(h, ..) | Ev::Lost(h) | Ev::Drag(h, ..) | Ev::DragLeave(h) | Ev::Drop(h, ..) => Some(*h),
             _ => None,
         };
         if let Some(h) = h {
@@ -1555,6 +1631,19 @@ impl App {
                     if n > 0 {
                         defs.push(("-".into(), String::new(), None));
                     }
+                    // what the program itself puts there: its lists, recent documents, tasks
+                    if self.st.settings["dock"]["recent"].as_bool().unwrap_or(true) {
+                        let exe = self.apps.exe_of(&pinned, &id);
+                        for g in jump::quick(self.apps.app_ids(&pinned, &id)) {
+                            if !g.name.is_empty() {
+                                defs.push((g.name, String::new(), None));
+                            }
+                            for e in g.list {
+                                defs.push((e.title.clone(), String::new(), Some(Act::Jump(e, exe.clone()))));
+                            }
+                            defs.push(("-".into(), String::new(), None));
+                        }
+                    }
                     if item.is_some() {
                         defs.push(("Remove from Dock".into(), String::new(), Some(Act::Unpin(id.clone()))));
                     } else if let Some(k) = id.strip_prefix("run:") {
@@ -1752,6 +1841,31 @@ impl App {
                 let p: Vec<Value> = self.pinned().into_iter().filter(|v| v["id"].as_str() != Some(id.as_str())).collect();
                 self.set("dock.pinned", Value::Array(p));
             }
+            Act::Jump(e, app) => {
+                self.close_popup();
+                jump::open(&e, &app);
+                self.t_apps = now() + 0.6;
+            }
+            Act::DropOn(id, files) => match id.as_str() {
+                "trash" => {
+                    win::put_files(files, None);
+                    self.t_trash = now() + 1.0;
+                }
+                "downloads" => win::put_files(files, Some(win::folder("downloads"))),
+                _ => {
+                    let pinned = self.pinned();
+                    if self.apps.open_with(&pinned, &id, &files) {
+                        for d in &mut self.docks {
+                            d.bounce(&id);
+                        }
+                    }
+                }
+            },
+            Act::DockOrder(moved, row) => {
+                let new = moved.strip_prefix("run:").and_then(|k| self.apps.pin_running(k));
+                let pins = apps::order_pins(self.pinned(), &row, &moved, new);
+                self.set("dock.pinned", Value::Array(pins));
+            }
             Act::ForceQuit(id) => {
                 self.close_popup();
                 let pinned = self.pinned();
@@ -1935,6 +2049,14 @@ impl App {
     fn tick(&mut self) {
         let t = now();
         self.settings.tick();
+        if t >= self.t_health {
+            self.t_health = t + 1.0;
+            if self.gpu.is_lost() {
+                self.take_over("the graphics driver was reset");
+                return;
+            }
+            self.check_wall(t);
+        }
         if let Some((due, _)) = &self.pending_keys {
             if t >= *due {
                 let (_, k) = self.pending_keys.take().unwrap();
@@ -1957,9 +2079,18 @@ impl App {
         // the pointer, for the Dock
         let (cx, cy) = win::cursor();
         let mut acts = vec![];
+        let mut spring = None;
         for d in &mut self.docks {
             d.pointer(cx, cy, &mut acts);
             d.tick();
+            spring = spring.or(d.spring());
+        }
+        if let Some(id) = spring {
+            if let Some((_, rs)) = self.apps.find_item(&self.pinned(), &id) {
+                if let Some(w) = rs.iter().flat_map(|r| &r.windows).find(|w| !w.elsewhere) {
+                    win::to_front(w.hwnd);
+                }
+            }
         }
         if self.popup.is_open() && matches!(self.popup.kind, Some(Kind::Music)) {
             if let Some(w) = &self.wall {
@@ -2511,14 +2642,35 @@ fn set_login_item(on: bool) {
     }
 }
 
+/// The taskbar as it was before the program hid it, when it could not start (after a
+/// driver reset its predecessor left it hidden).
+pub fn give_back_taskbar() {
+    let mut s = Settings::load();
+    if s.bool("_taskbar.hiddenByUs") {
+        let orig = s.f("_taskbar.originalState", 2.0) as u32;
+        win::taskbar_set_state(orig);
+        win::taskbar_show(true);
+        s.set("_taskbar", json!({ "hiddenByUs": false, "originalState": orig }));
+        s.save_now();
+    }
+}
+
+/// Send the running copy a message.
+pub fn tell(msg: u32) -> bool {
+    unsafe {
+        match FindWindowW(w!("MacDesktopUI"), w!("Mac Desktop")) {
+            Ok(h) => PostMessageW(Some(h), WM_APP + msg, WPARAM(0), LPARAM(0)).is_ok(),
+            _ => false,
+        }
+    }
+}
+
 /// One copy at a time: a second start just opens Launchpad in the first.
 pub fn single_instance(quit: bool) -> bool {
     unsafe {
         let _ = CreateMutexW(None, true, w!("Local\\MacDesktopNative"));
         if GetLastError() == ERROR_ALREADY_EXISTS || quit {
-            if let Ok(h) = FindWindowW(w!("MacDesktopUI"), w!("Mac Desktop")) {
-                let _ = PostMessageW(Some(h), WM_APP + if quit { M_QUIT } else { M_WINKEY }, WPARAM(0), LPARAM(0));
-            }
+            tell(if quit { M_QUIT } else { M_WINKEY });
             return false;
         }
     }

@@ -385,7 +385,26 @@ pub struct Gpu {
     pub lost: Cell<bool>,
 }
 
+/// Whether the graphics driver is there (just after a reset it is not, for a moment, and a
+/// device made then would be the slow one in software).
+pub fn hardware_ready() -> bool {
+    unsafe { D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, None, None, None).is_ok() }
+}
+
+fn gone(r: HRESULT) -> bool {
+    r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_RESET || r == DXGI_ERROR_DEVICE_HUNG || r == DXGI_ERROR_DRIVER_INTERNAL_ERROR
+}
+
 impl Gpu {
+    /// The graphics device is gone (the driver was reset or updated): nothing made with this
+    /// Gpu can be drawn any more, it takes a new one with new windows.
+    pub fn is_lost(&self) -> bool {
+        if !self.lost.get() && unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
+            self.lost.set(true);
+        }
+        self.lost.get()
+    }
+
     pub fn new() -> Result<Gpu> {
         unsafe {
             let mut device = None;
@@ -1062,6 +1081,9 @@ impl Surface {
             gpu.ctx.ClearState();
             gpu.ctx.Flush();
             if let Err(e) = self.swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)) {
+                if gone(e.code()) {
+                    gpu.lost.set(true);
+                }
                 log_once(&format!("[gfx] resize {w}x{h}: {e}"));
             }
         }
@@ -1073,7 +1095,10 @@ impl Surface {
         if let Some(rt) = &self.rt {
             gpu.paint(rt, self.w, self.h, origin, scale, dark, f);
             unsafe {
-                let _ = self.swap.Present(PRESENT_INTERVAL.load(std::sync::atomic::Ordering::Relaxed), DXGI_PRESENT(0));
+                let r = self.swap.Present(PRESENT_INTERVAL.load(std::sync::atomic::Ordering::Relaxed), DXGI_PRESENT(0));
+                if gone(r) {
+                    gpu.lost.set(true);
+                }
             }
         }
     }

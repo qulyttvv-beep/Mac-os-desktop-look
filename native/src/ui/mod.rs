@@ -7,6 +7,7 @@ pub mod bagley;
 pub mod banner;
 pub mod boot;
 pub mod dock;
+pub mod drop;
 pub mod hud;
 pub mod launchpad;
 pub mod lock;
@@ -46,6 +47,14 @@ pub enum Ev {
     Setting,
     Session(u32),
     TaskbarCreated,
+    /// The mouse no longer belongs to a window it was pressed in (after `Up`, or instead of
+    /// it when something else took it away).
+    Lost(HWND),
+    /// Something is dragged over a window (screen px, whether it is files), left it again, or
+    /// files were dropped there.
+    Drag(HWND, i32, i32, bool),
+    DragLeave(HWND),
+    Drop(HWND, i32, i32, Vec<String>),
     /// What the taskbar hears about other windows (RegisterShellHookWindow): what, which.
     Shell(u32, isize),
     Tray(u32),
@@ -129,8 +138,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
         }
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let (x, y) = xy(h, l);
-            let _ = ReleaseCapture();
             push(Ev::Up(h, x, y, if m == WM_LBUTTONUP { 0 } else { 1 }));
+            let _ = ReleaseCapture();
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            push(Ev::Lost(h));
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
