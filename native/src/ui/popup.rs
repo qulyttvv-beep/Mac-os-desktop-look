@@ -1079,7 +1079,7 @@ fn settings_rows() -> Vec<Row> {
         Toggle("Windows key opens Launchpad", "startMenu.winKey", true),
         Toggle("Open at login", "openAtLogin", false),
         Head("Games"),
-        Toggle("Keep games on screen", "games.keep", true),
+        Toggle("Keep borderless games up with Dock", "games.keep", true),
         Head("Notifications"),
         Toggle("Mac-style notifications", "notifications.mac", true),
         Head("Widgets"),

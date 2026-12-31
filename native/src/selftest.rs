@@ -137,6 +137,10 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
     dock.place(&gpu, &m0);
     dock.win.capture = Some(save("dock-rest"));
     dock.paint(&gpu, &st, &mut imgs, &mut icons);
+    dock.set_mode(crate::ui::dock::Mode::Invoked);
+    dock.win.capture = Some(save("dock-game"));
+    dock.paint(&gpu, &st, &mut imgs, &mut icons);
+    dock.set_mode(crate::ui::dock::Mode::Desktop);
     let r = dock.shelf();
     dock.force_hover(r.x + r.w * 0.3, r.y + r.h * 0.5);
     dock.win.capture = Some(save("dock-magnified"));

@@ -57,6 +57,12 @@ impl Banners {
         self.win.dirty = true;
     }
 
+    pub fn dismiss_all(&mut self) {
+        self.notes.clear();
+        self.hover = None;
+        self.win.show(false);
+    }
+
     pub fn animating(&self) -> bool {
         !self.notes.is_empty()
     }

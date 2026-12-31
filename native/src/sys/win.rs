@@ -241,14 +241,6 @@ pub fn set_clipboard(text: &str) -> bool {
     }
 }
 
-/// The pointer is hidden right now (a game that steers with the mouse).
-pub fn pointer_hidden() -> bool {
-    unsafe {
-        let mut c = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
-        GetCursorInfo(&mut c).is_ok() && c.flags.0 & CURSOR_SHOWING.0 == 0
-    }
-}
-
 /// Whether `h` is the active window right now.
 pub fn is_foreground(h: HWND) -> bool {
     unsafe { GetForegroundWindow() == h }
@@ -256,7 +248,18 @@ pub fn is_foreground(h: HWND) -> bool {
 
 /// Bring `h` to the front, out of the Dock if it is minimized.
 pub fn focus(h: HWND) -> bool {
+    if !alive(h) {
+        return false;
+    }
     unsafe {
+        // A game may still be loading. Do not join its input queue or wait on
+        // a synchronous restore while the shell owns the user's task switcher.
+        if IsHungAppWindow(h).as_bool() {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindowAsync(h, SW_RESTORE);
+            }
+            return SetForegroundWindow(h).as_bool();
+        }
         if IsIconic(h).as_bool() {
             let _ = ShowWindow(h, SW_RESTORE);
             if IsIconic(h).as_bool() {
@@ -277,7 +280,7 @@ pub fn focus(h: HWND) -> bool {
         let fg = GetForegroundWindow();
         let fg_thread = if fg.is_invalid() { 0 } else { GetWindowThreadProcessId(fg, None) };
         let me = GetCurrentThreadId();
-        if fg_thread != 0 && fg_thread != me && AttachThreadInput(me, fg_thread, true).as_bool() {
+        if fg_thread != 0 && fg_thread != me && !IsHungAppWindow(fg).as_bool() && AttachThreadInput(me, fg_thread, true).as_bool() {
             let _ = BringWindowToTop(h);
             let _ = SetForegroundWindow(h);
             let _ = AttachThreadInput(me, fg_thread, false);
@@ -306,6 +309,10 @@ pub fn window_op(h: HWND, op: &str) {
         match op {
             "minimize" => {
                 super::games::minimizing(h);
+                if IsHungAppWindow(h).as_bool() {
+                    syscmd(SC_MINIMIZE);
+                    return;
+                }
                 let _ = ShowWindow(h, SW_MINIMIZE);
                 if !IsIconic(h).as_bool() {
                     syscmd(SC_MINIMIZE);

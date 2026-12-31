@@ -1,7 +1,7 @@
 // The Dock: pinned and running apps, Downloads and Trash on a Liquid Glass shelf at the
 // bottom of a display (the app keeps one on each). Icons magnify under the pointer, running
 // apps have a dot, launching bounces, and with autohide it slides away until the pointer
-// reaches the bottom edge, also over a full-screen app or game. Outside the shelf the window
+// reaches the bottom edge. In a game only the Windows key reveals it. Outside the shelf it
 // lets every click through to what is below; slid away, the window is hidden altogether.
 use super::*;
 use crate::app::{Act, State};
@@ -19,6 +19,14 @@ const TIP: f32 = 44.0;
 #[derive(Clone, PartialEq, Debug)]
 pub enum Hit {
     Item(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mode {
+    Desktop,
+    Fullscreen, // non-game fullscreen, e.g. a browser video
+    Game,       // no window, edge polling or animations
+    Invoked,    // explicitly opened with Win, remains up until dismissed
 }
 
 pub struct Dock {
@@ -47,8 +55,7 @@ pub struct Dock {
     last_t: f64,
     mon: Option<Mon>,
     ptr: Option<(f32, f32)>,
-    game: bool,        // a full-screen app or game is in front on this display
-    quiet: bool,       // one we made full screen: its hidden pointer wanders to the edge
+    mode: Mode,
     blank_drawn: bool, // the last frame drawn was the slid-away (empty) one
 }
 
@@ -83,18 +90,46 @@ impl Dock {
             last_t: now(),
             mon: None,
             ptr: None,
-            game: false,
-            quiet: false,
+            mode: Mode::Desktop,
             blank_drawn: false,
         }
     }
 
-    /// A full-screen app or game is in front on this display. The Dock then never takes the
-    /// focus from it (a game in exclusive full screen minimizes when it loses it): no menu on
-    /// a right click, and it comes up only when the pointer stays at the edge a moment.
-    pub fn set_game(&mut self, on: bool, quiet: bool) {
-        self.game = on;
-        self.quiet = on && quiet;
+    pub fn set_mode(&mut self, mode: Mode) {
+        if self.mode == mode {
+            return;
+        }
+        let old = self.mode;
+        self.mode = mode;
+        self.hide_at = None;
+        self.reveal_at = None;
+        if mode == Mode::Game || old == Mode::Invoked {
+            self.inside = false;
+            self.amp = 0.0;
+            self.ptr = None;
+            self.mouse_x = None;
+            self.pressed = None;
+            self.hovered = None;
+            self.bounce.clear();
+            self.win.set_through(true);
+            self.shown = false;
+            self.slide = 1.0;
+            self.blank_drawn = true;
+            self.win.show(false);
+        }
+        if mode == Mode::Invoked {
+            self.show_now();
+            self.slide = 0.0;
+            self.win.dirty = true;
+            self.win.show(true);
+            self.win.raise();
+        } else if mode != Mode::Game && !self.autohide {
+            self.show_now();
+        }
+    }
+
+    pub fn blocked(&self) -> bool {
+        self.mode == Mode::Game
     }
 
     pub fn configure(&mut self, st: &State) {
@@ -103,7 +138,7 @@ impl Dock {
         self.magnify = st.dock_magnify;
         if self.autohide != st.dock_autohide {
             self.autohide = st.dock_autohide;
-            if !self.autohide {
+            if !self.autohide && !self.blocked() {
                 self.show_now();
             } else {
                 self.hide_at = Some(now() + 0.8);
@@ -171,11 +206,13 @@ impl Dock {
     }
 
     pub fn bounce(&mut self, id: &str) {
+        if self.blocked() { return; }
         self.bounce.retain(|b| b.0 != id);
         self.bounce.push((id.to_string(), now()));
     }
 
     pub fn animating(&self) -> bool {
+        if self.blocked() { return false; }
         let target_amp = if self.inside && !self.menu_open && self.magnify { 1.0 } else { 0.0 };
         let target_slide = if self.shown { 0.0 } else { 1.0 };
         (self.amp - target_amp).abs() > 0.005 || (self.slide - target_slide).abs() > 0.002 || !self.bounce.is_empty()
@@ -183,15 +220,19 @@ impl Dock {
 
     /// The pointer anywhere on screen (physical px), polled by the app.
     pub fn pointer(&mut self, sx: i32, sy: i32, acts: &mut Vec<Act>) {
+        if self.blocked() {
+            return;
+        }
         let Some(m) = self.mon else { return };
+        let hide = self.autohide && self.mode != Mode::Invoked;
         let t = now();
         let (x, y) = self.win.to_local(sx, sy);
-        let on_mon = sx >= m.rc.left && sx < m.rc.right && sy >= m.rc.top && sy <= m.rc.bottom;
+        let on_mon = sx >= m.rc.left && sx < m.rc.right && sy >= m.rc.top && sy < m.rc.bottom;
         let hd = self.win.h as f32 / self.win.scale;
-        if self.autohide && !self.shown {
-            if on_mon && sy >= m.rc.bottom - 4 && !(self.quiet && crate::sys::win::pointer_hidden()) {
+        if hide && !self.shown {
+            if on_mon && sy >= m.rc.bottom - 4 {
                 if self.reveal_at.is_none() {
-                    self.reveal_at = Some(t + if self.game { 0.4 } else { 0.09 });
+                    self.reveal_at = Some(t + if self.mode == Mode::Fullscreen { 0.4 } else { 0.09 });
                 }
             } else {
                 self.reveal_at = None;
@@ -207,12 +248,12 @@ impl Dock {
                 self.hide_at = None;
             } else {
                 self.hovered = None;
-                if self.autohide {
+                if hide {
                     self.hide_at = Some(t + 0.45);
                 }
             }
             self.win.dirty = true;
-        } else if self.autohide && self.shown && !over && !self.menu_open {
+        } else if hide && self.shown && !over && !self.menu_open {
             if on_mon && sy >= m.rc.bottom - 4 {
                 self.hide_at = None;
             } else if self.hide_at.is_none() {
@@ -240,13 +281,14 @@ impl Dock {
     }
 
     pub fn event(&mut self, ev: &Ev, acts: &mut Vec<Act>) {
+        if self.blocked() { return; }
         match *ev {
             Ev::Down(_, x, y, b) => {
                 if let Some(Hit::Item(id)) = self.hits.at(x, y) {
                     if b == 0 {
                         self.pressed = Some(id);
                         self.win.dirty = true;
-                    } else if id != "__sep" && !self.game {
+                    } else if id != "__sep" && self.mode != Mode::Fullscreen {
                         let r = self.hits.rect_of(|h| *h == Hit::Item(id.clone())).unwrap_or(self.rect);
                         let ax = self.win.x + ((r.cx() + self.shift) * self.win.scale) as i32;
                         let ay = self.win.y + ((r.y - 8.0) * self.win.scale) as i32;
@@ -269,6 +311,7 @@ impl Dock {
     }
 
     pub fn tick(&mut self) {
+        if self.blocked() { return; }
         let t = now();
         let dt = ((t - self.last_t) as f32).clamp(0.0, 0.1);
         self.last_t = t;
@@ -282,7 +325,7 @@ impl Dock {
         if let Some(h) = self.hide_at {
             if t >= h {
                 self.hide_at = None;
-                if self.autohide && !self.inside && !self.menu_open {
+                if self.autohide && self.mode != Mode::Invoked && !self.inside && !self.menu_open {
                     self.shown = false;
                     self.hovered = None;
                 }
@@ -313,7 +356,7 @@ impl Dock {
         // Slid away (and the empty frame drawn), the window goes too: nothing of ours stays
         // over a full-screen game, which keeps its direct path to the display. It comes back
         // as the pointer reaches the edge, on top of a game that keeps itself top-most.
-        let want = self.shown || self.reveal_at.is_some() || self.slide < 1.0 || !self.blank_drawn;
+        let want = self.shown || self.slide < 1.0 || !self.blank_drawn;
         if want != self.win.shown {
             self.win.show(want);
             if want {
@@ -415,6 +458,14 @@ impl Dock {
             if !lg {
                 p.rrect_stroke(bg.inset(0.3), 19.0, 0.6, if dark { C::white(0.2) } else { C::white(0.45) });
             }
+            if self.mode == Mode::Invoked && hovered.is_none() && !self.menu_open {
+                let label = "Win / Esc   Return to game       ↓   Minimize";
+                let (tw, th) = p.gpu.measure(label, 13.0, 500);
+                let hint = R::new((wd - tw) / 2.0 - 14.0, bg.y - th - 20.0, tw + 28.0, th + 10.0);
+                p.rrect(hint, 12.0, C::rgba(30, 30, 34, 0.90));
+                p.rrect_stroke(hint.inset(0.25), 12.0, 0.5, C::white(0.25));
+                p.text_in(label, hint, 13.0, 500, C::white(0.98), crate::gfx::Align::Center);
+            }
             // icons along the bottom of the shelf
             let mut x = bg.x + PADX;
             let base_y = bg.b() - BOTTOM_PAD;
@@ -474,4 +525,61 @@ impl Dock {
 
 fn gpu_of<'a>(p: &Paint<'a>) -> &'a Gpu {
     p.gpu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::StationsAndDesktops::*;
+
+    #[test]
+    fn game_dock_requires_explicit_activation() {
+        unsafe {
+            // Real HWNDs, but never on the user's input desktop.
+            let desk = CreateDesktopW(w!("MacDesktopDockTest"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1ff, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            crate::ui::register_class();
+            let gpu = Gpu::new().unwrap();
+            let mut d = Dock::new(&gpu);
+            let r = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+            d.place(&gpu, &Mon { rc: r, work: r, primary: true, scale: 1.0 });
+            d.win.show(true);
+            d.win.set_through(false);
+            d.reveal_at = Some(0.0);
+            d.pressed = Some("old".into());
+            d.set_mode(Mode::Game);
+            for _ in 0..3 {
+                d.pointer(960, 1079, &mut vec![]);
+                d.bounce("test");
+                d.tick();
+                assert!(!IsWindowVisible(d.win.hwnd).as_bool());
+                assert!(d.win.through && d.pressed.is_none() && d.reveal_at.is_none());
+                assert!(!d.animating());
+            }
+            d.set_mode(Mode::Invoked);
+            d.pointer(50, 50, &mut vec![]);
+            d.tick();
+            assert!(IsWindowVisible(d.win.hwnd).as_bool() && d.visible());
+            assert!(d.hide_at.is_none());
+            // The window normally ignores activation by a mouse click. A deliberate
+            // activation must still route Escape and Down to this window.
+            let _ = SetActiveWindow(d.win.hwnd);
+            let _ = SetFocus(Some(d.win.hwnd));
+            assert_eq!(GetFocus(), d.win.hwnd);
+            d.set_mode(Mode::Game);
+            assert!(!d.visible() && d.win.through);
+            d.set_mode(Mode::Desktop);
+            d.pointer(960, 1079, &mut vec![]);
+            assert!(d.reveal_at.is_some());
+            d.autohide = false;
+            d.set_mode(Mode::Game);
+            d.tick();
+            assert!(!d.visible());
+            d.set_mode(Mode::Desktop);
+            assert!(d.shown);
+            let _ = DestroyWindow(d.win.hwnd);
+        }
+    }
 }

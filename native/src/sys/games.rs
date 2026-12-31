@@ -1,19 +1,10 @@
-// Games that stay on their display while you use another window ("Keep games on screen").
-// All from outside: window styles, the focus and the pointer's limits. Nothing is put into
-// the game, so anti-cheat has nothing to find.
-//
-//  - A windowed game as big as its display loses its frame and fills it (full screen to the
-//    eye, but an ordinary window: nothing happens to it when another app gets the focus).
-//  - A game that minimizes itself when it loses the focus comes back, behind the window you
-//    went to. Not one in exclusive full screen: it cannot draw then, so you are told which
-//    setting to change.
-//  - The Windows key in a game lets go of the mouse and goes to the app on the other
-//    display. A click on the game goes back.
+// Game detection is passive. Never change a game's frame, pointer or minimized state
+// just because it gained or lost focus. Display changes and Alt+Tab are the game's to
+// handle. Only the Window menu requests borderless mode, and only Win opens the Dock.
 use std::path::Path;
 use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 
 use windows::Win32::Foundation::*;
-use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::win;
@@ -47,37 +38,59 @@ const LIBRARIES: [&str; 8] = ["\\steamapps\\common\\", "\\epic games\\", "\\gog 
 /// in ...\Epic Games\UE_5.x\Engine\Binaries; a game made with it is in its own Binaries).
 fn in_library(exe: &str) -> bool {
     let e = exe.to_lowercase();
-    LIBRARIES.iter().any(|l| e.contains(l)) && !["\\launcher\\", "\\engine\\binaries\\", "\\launcher.exe"].iter().any(|n| e.contains(n))
+    let tools = [
+        r"\launcher\", r"\engine\binaries\", r"\launcher.exe", r"\crashreport",
+        r"\lossless scaling\", r"\wallpaper_engine\", r"\blender\", r"\steamvr\",
+    ];
+    LIBRARIES.iter().any(|l| e.contains(l)) && !tools.iter().any(|n| e.contains(n))
 }
 
-/// Online games that watch for tampering: their windows are only touched when asked to.
-const GUARDED: [&str; 6] = ["cs2.exe", "valorant-win64-shipping.exe", "league of legends.exe", "r5apex.exe", "rainbowsix.exe", "fortniteclient-win64-shipping.exe"];
-
-/// What to do with the pointer in a game we made fill its display.
-#[derive(Debug, PartialEq)]
-enum Pointer {
-    Keep, // hold it on the display
-    Free, // let it go again
-    Leave,
+/// A Dock opened explicitly with Win. An HWND can be reused after a game exits.
+#[derive(Clone, Copy)]
+pub struct GameDock {
+    pub dock: HWND,
+    game: HWND,
+    pid: u32,
+    restore_until: Option<f64>,
 }
-/// A hidden pointer steers the game and must not wander onto the other display, where a
-/// click would take the focus away. A visible one (a menu) may go there.
-fn pointer(hidden: bool, held_by_us: bool, held: bool) -> Pointer {
-    match (hidden, held) {
-        (true, false) => Pointer::Keep,
-        (false, _) if held_by_us => Pointer::Free,
-        _ => Pointer::Leave,
+
+impl GameDock {
+    pub fn new(game: HWND, dock: HWND, keep_filled: bool) -> Self {
+        Self {
+            dock,
+            game,
+            pid: win::pid_of(game),
+            // Only a window we converted ourselves can be brought back without
+            // guessing its display mode. At most once, while opening this Dock.
+            restore_until: keep_filled.then(|| now() + 0.6),
+        }
+    }
+
+    pub fn target(&self) -> Option<HWND> {
+        (self.pid != 0 && win::pid_of(self.game) == self.pid).then_some(self.game)
+    }
+
+    pub fn update(&mut self, t: f64, fg: HWND) -> bool {
+        let Some(g) = self.target() else { return false };
+        if fg != self.dock {
+            return fg.is_invalid();
+        }
+        if let Some(deadline) = self.restore_until {
+            if t > deadline || minimized_on_purpose(g) {
+                self.restore_until = None;
+            } else if win::minimized(g) {
+                self.restore_until = None;
+                unsafe {
+                    let _ = ShowWindowAsync(g, SW_SHOWNOACTIVATE);
+                }
+            }
+        }
+        true
     }
 }
 
 fn base(exe: &str) -> String {
     exe.rsplit('\\').next().unwrap_or("").to_lowercase()
-}
-
-/// A framed window this size on a display `mw` x `mh` was meant to be full screen: the frame
-/// and Windows' own limit cost it a little height.
-fn meant_to_fill(cw: i32, ch: i32, mw: i32, mh: i32) -> bool {
-    cw as f32 >= mw as f32 * 0.97 && ch as f32 >= mh as f32 * 0.92
 }
 
 fn window_rect(h: HWND) -> RECT {
@@ -86,23 +99,6 @@ fn window_rect(h: HWND) -> RECT {
         let _ = GetWindowRect(h, &mut r);
     }
     r
-}
-
-/// The middle of `r` is on the display `d`.
-fn middle_on(r: &RECT, d: &RECT) -> bool {
-    let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-    x >= d.left && x < d.right && y >= d.top && y < d.bottom
-}
-
-/// `since` seconds after the focus left the game: is a pointer held on its display still the
-/// game's doing? With the window in use on another display it is. On the same one it may be
-/// that program's own (Unreal Editor playing, another game), which must keep it.
-fn games_hold(since: f64, fg_beside: bool) -> bool {
-    fg_beside || since < 0.5
-}
-
-fn inside(a: &RECT, b: &RECT) -> bool {
-    a.left >= b.left && a.top >= b.top && a.right <= b.right && a.bottom <= b.bottom
 }
 
 /// Take the frame off `h` and lay it over `rc`. On its own thread: a game busy loading
@@ -129,24 +125,12 @@ fn unfill(f: &Filled) {
     });
 }
 
-/// Put `g` right behind `fg`, the window in use. Not behind the desktop (it would be gone),
-/// nor behind one that is always on top, such as the Dock (it would become one too).
-fn put_behind(g: HWND, fg: HWND) {
-    unsafe {
-        if fg.is_invalid() || GetWindowLongPtrW(fg, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 || matches!(win::class_name(fg).as_str(), "Progman" | "WorkerW") {
-            return;
-        }
-        let _ = SetWindowPos(g, Some(fg), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
-    }
-}
-
 struct Filled {
     h: isize,
+    pid: u32,
     style: isize,
     ex: isize,
     rect: RECT,
-    times: u32,
-    last: f64,
 }
 
 #[derive(Default)]
@@ -154,28 +138,13 @@ pub struct Games {
     pub keep: bool,
     /// programs (exe names) whose window fills the display whatever its size
     pub list: Vec<String>,
-    game: isize, // the game: the last one that was full screen with the focus
-    rc: RECT,    // its display
-    exclusive: bool,
-    left_at: Option<f64>, // when the focus went elsewhere
-    tries: u32,
-    back_at: f64,
-    let_go: bool, // minimized on purpose, or not ours to bring back
-    back: bool,   // brought back, still to go behind the window in use
-    held: bool,   // the pointer is held on the display by us
-    clip_at: f64,
     filled: Vec<Filled>,
     known: Vec<(String, bool)>,
-    told: Vec<String>,
-    no_clip: bool, // tests: leave the real pointer alone
 }
 
 impl Games {
-    pub fn game(&self) -> isize {
-        self.game
-    }
     pub fn is_filled(&self, h: HWND) -> bool {
-        self.filled.iter().any(|f| f.h == h.0 as isize)
+        self.filled.iter().any(|f| f.h == h.0 as isize && f.pid == win::pid_of(h))
     }
     pub fn listed(&self, h: HWND) -> bool {
         let b = base(&win::proc_info(win::pid_of(h)).0);
@@ -184,6 +153,9 @@ impl Games {
 
     /// Whether `h` belongs to a game: from a game library, made with Unity, or on the list.
     pub fn is_game(&mut self, h: HWND) -> bool {
+        if matches!(win::class_name(h).as_str(), "UnityWndClass" | "MTFramework" | "RE_ENGINE") {
+            return true;
+        }
         let exe = win::proc_info(win::pid_of(h)).0;
         if exe.is_empty() {
             return false;
@@ -202,38 +174,30 @@ impl Games {
     /// `h`, the front window, on the display `rc`: take its frame off if it is a game that
     /// should fill the display.
     pub fn dress(&mut self, h: HWND, rc: RECT) {
-        let listed = self.listed(h);
-        if !(self.keep || listed) || rc.right <= rc.left {
+        if self.list.is_empty() || !self.listed(h) || rc.right <= rc.left || rc.bottom <= rc.top {
             return;
         }
-        self.filled.retain(|f| win::alive(HWND(f.h as *mut _)));
+        self.filled.retain(|f| win::pid_of(HWND(f.h as *mut _)) == f.pid);
         unsafe {
             let st = GetWindowLongPtrW(h, GWL_STYLE) as u32;
-            if st & WS_CAPTION.0 != WS_CAPTION.0 || st & WS_VISIBLE.0 == 0 || IsIconic(h).as_bool() || (IsZoomed(h).as_bool() && !listed) || IsHungAppWindow(h).as_bool() {
+            if st & WS_CAPTION.0 != WS_CAPTION.0 || st & WS_VISIBLE.0 == 0 || IsIconic(h).as_bool() || IsHungAppWindow(h).as_bool() {
                 return;
             }
             let mut c = RECT::default();
             let _ = GetClientRect(h, &mut c);
-            // not a launcher's little window
-            let yes = if listed {
-                c.right >= 640 && c.bottom >= 360
-            } else {
-                meant_to_fill(c.right, c.bottom, rc.right - rc.left, rc.bottom - rc.top) && self.is_game(h) && !GUARDED.contains(&base(&win::proc_info(win::pid_of(h)).0).as_str())
-            };
-            if !yes {
+            // Leave splash screens and dialogs alone.
+            if c.right < 640 || c.bottom < 360 || win::class_name(h) == "#32770" {
                 return;
             }
-            let t = now();
-            if let Some(f) = self.filled.iter_mut().find(|f| f.h == h.0 as isize) {
-                // some games put the frame back when they change the resolution; not forever
-                if f.times >= 8 || t - f.last < 1.0 {
-                    return;
-                }
-                f.times += 1;
-                f.last = t;
-            } else {
-                self.filled.push(Filled { h: h.0 as isize, style: st as isize, ex: GetWindowLongPtrW(h, GWL_EXSTYLE), rect: window_rect(h), times: 1, last: t });
+            // Apply the user's choice once per window. If the game changes
+            // modes later, do not fight it by rewriting the style every second.
+            if self.is_filled(h) {
+                return;
             }
+            self.filled.push(Filled {
+                h: h.0 as isize, pid: win::pid_of(h), style: st as isize,
+                ex: GetWindowLongPtrW(h, GWL_EXSTYLE), rect: window_rect(h),
+            });
         }
         fill(h, rc);
     }
@@ -247,7 +211,7 @@ impl Games {
         }
         if let Some(i) = self.list.iter().position(|x| *x == b) {
             self.list.remove(i);
-            if let Some(i) = self.filled.iter().position(|f| f.h == h.0 as isize) {
+            if let Some(i) = self.filled.iter().position(|f| f.h == h.0 as isize && f.pid == win::pid_of(h)) {
                 unfill(&self.filled.remove(i));
             }
         } else {
@@ -256,147 +220,6 @@ impl Games {
             self.dress(h, rc);
         }
         self.list.clone()
-    }
-
-    /// `h` is full screen on the display `rc` and has the focus (asked once a second).
-    pub fn playing(&mut self, h: HWND, rc: RECT) {
-        if !self.keep || !self.is_game(h) {
-            return;
-        }
-        self.game = h.0 as isize;
-        self.rc = rc;
-        self.exclusive = unsafe { SHQueryUserNotificationState() }.map(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN).unwrap_or(false);
-    }
-
-    /// The game runs on and something else has the focus: look often enough.
-    pub fn busy(&self, t: f64) -> bool {
-        self.game != 0 && (t - self.clip_at < 2.0 || self.left_at.map(|l| t - l < 3.0).unwrap_or(false))
-    }
-
-    /// Every time round. `fg` has the focus now. Returns the game's name if it left the
-    /// screen because it runs in exclusive full screen (once per game).
-    pub fn tick(&mut self, t: f64, fg: HWND) -> Option<String> {
-        if self.game == 0 {
-            return None;
-        }
-        let g = HWND(self.game as *mut _);
-        if !self.keep || !win::alive(g) {
-            if self.held {
-                self.release(t);
-            }
-            self.game = 0;
-            self.filled.retain(|f| win::alive(HWND(f.h as *mut _)));
-            return None;
-        }
-        if fg == g {
-            self.left_at = None;
-            self.tries = 0;
-            self.let_go = false;
-            self.back = false;
-            if self.is_filled(g) {
-                self.confine();
-            }
-            return None;
-        }
-        // the focus is nowhere for a moment while windows change places
-        if fg.is_invalid() && self.left_at.is_none() {
-            return None;
-        }
-        let left = *self.left_at.get_or_insert(t);
-        if games_hold(t - left, !fg.is_invalid() && !middle_on(&window_rect(fg), &self.rc)) {
-            self.release(t);
-        }
-        if !win::minimized(g) {
-            // coming back put it in front of everything
-            if std::mem::take(&mut self.back) {
-                put_behind(g, fg);
-            }
-            return None;
-        }
-        if self.let_go {
-            return None;
-        }
-        if t - left > 3.0 || minimized_on_purpose(g) || self.tries >= 2 {
-            self.let_go = true;
-            return None;
-        }
-        if self.exclusive {
-            self.let_go = true;
-            let exe = base(&win::proc_info(win::pid_of(g)).0);
-            if self.told.contains(&exe) {
-                return None;
-            }
-            self.told.push(exe.clone());
-            let name = win::title(g);
-            return Some(if name.is_empty() { exe } else { name });
-        }
-        if !self.back {
-            self.back = true;
-            self.back_at = t;
-            self.tries += 1;
-            unsafe {
-                let _ = ShowWindowAsync(g, SW_SHOWNOACTIVATE);
-            }
-            put_behind(g, fg);
-        } else if t - self.back_at > 0.5 {
-            self.back = false; // it did not come, or went down again: once more
-        }
-        None
-    }
-
-    fn confine(&mut self) {
-        if self.no_clip {
-            return;
-        }
-        unsafe {
-            let mut c = RECT::default();
-            if GetClipCursor(&mut c).is_err() {
-                return;
-            }
-            match pointer(win::pointer_hidden(), self.held, inside(&c, &self.rc)) {
-                Pointer::Keep => self.held = ClipCursor(Some(&self.rc)).is_ok(),
-                Pointer::Free => {
-                    let _ = ClipCursor(None);
-                    self.held = false;
-                }
-                Pointer::Leave => {}
-            }
-        }
-    }
-
-    /// Let the pointer off the game's display; some games lock it again without the focus.
-    fn release(&mut self, t: f64) {
-        self.held = false;
-        if self.no_clip {
-            return;
-        }
-        unsafe {
-            let mut c = RECT::default();
-            if GetClipCursor(&mut c).is_ok() && inside(&c, &self.rc) {
-                let _ = ClipCursor(None);
-                self.clip_at = t;
-            }
-        }
-    }
-
-    /// The Windows key in the game: the mouse is free, and the app in front on another
-    /// display has the focus (the desktop if there is none).
-    pub fn leave(&mut self) {
-        let g = HWND(self.game as *mut _);
-        let pid = win::pid_of(g);
-        let to = win::list_app_windows().into_iter().find(|w| w.pid != pid && !w.minimized && !middle_on(&window_rect(w.hwnd), &self.rc));
-        let to = to.map(|w| w.hwnd).or_else(|| unsafe { FindWindowW(windows::core::w!("Progman"), windows::core::PCWSTR::null()).ok() });
-        if let Some(h) = to {
-            win::focus(h);
-        }
-        self.release(now());
-    }
-
-    /// Quitting: the pointer is nobody's prisoner.
-    pub fn stop(&mut self) {
-        if self.held {
-            self.release(now());
-        }
     }
 }
 
@@ -407,34 +230,14 @@ mod tests {
     #[test]
     fn knows_games() {
         assert!(in_library(r"C:\Program Files (x86)\Steam\steamapps\common\Resident Evil 5\re5dx9.exe"));
+        assert!(!in_library(r"C:\Steam\steamapps\common\Blender\blender.exe"));
+        assert!(!in_library(r"C:\Steam\steamapps\common\Lossless Scaling\LosslessScaling.exe"));
         assert!(!in_library(r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
         assert!(!in_library(r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe"));
         assert!(!in_library(r"C:\Program Files\Epic Games\UE_5.6\Engine\Binaries\Win64\UnrealEditor.exe"));
         assert!(!in_library(r"C:\Program Files (x86)\Steam\steamapps\common\Resident Evil 5\Launcher.exe"));
         assert!(in_library(r"D:\SteamLibrary\steamapps\common\Some Game\SomeGame\Binaries\Win64\SomeGame-Win64-Shipping.exe"));
-        // 2560x1440 asked for, cut by the frame and Windows' limit; a 1080p window; maximized-like
-        assert!(meant_to_fill(2560, 1440, 2560, 1440) && meant_to_fill(2560, 1421, 2560, 1440));
-        assert!(!meant_to_fill(1920, 1080, 2560, 1440) && !meant_to_fill(2560, 1300, 2560, 1440));
-    }
-
-    #[test]
-    fn holds_only_a_hidden_pointer() {
-        assert_eq!(pointer(true, false, false), Pointer::Keep); // playing, nobody holds it
-        assert_eq!(pointer(true, true, true), Pointer::Leave); // already held
-        assert_eq!(pointer(true, true, false), Pointer::Keep); // the game let it go
-        assert_eq!(pointer(false, true, true), Pointer::Free); // a menu came up
-        assert_eq!(pointer(false, false, true), Pointer::Leave); // the game's own hold
-        assert_eq!(pointer(false, false, false), Pointer::Leave);
-    }
-
-    #[test]
-    fn leaves_other_programs_their_pointer() {
-        let left = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
-        let beside = |r: &RECT| !middle_on(r, &left);
-        let editor = RECT { left: 472, top: 253, right: 2088, bottom: 1192 };
-        let chat = RECT { left: 2560, top: 28, right: 5120, bottom: 1440 };
-        assert!(games_hold(0.1, beside(&editor)) && !games_hold(5.0, beside(&editor)));
-        assert!(games_hold(0.1, beside(&chat)) && games_hold(60.0, beside(&chat)));
+        assert!(in_library(r"C:\Program Files (x86)\Steam\steamapps\common\RESIDENT EVIL 2  BIOHAZARD RE2\re2.exe"));
     }
 
     unsafe extern "system" fn wp(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -476,19 +279,11 @@ mod tests {
             });
             let game = HWND(rx.recv().unwrap() as *mut _);
             let other = mk(Default::default(), w!("Other"), 300, 200);
-            let top = mk(WS_EX_TOPMOST, w!("Dock"), 200, 100);
-            // `b` is the next visible window below `a`
-            let behind = |a: HWND, b: HWND| {
-                let mut n = GetWindow(a, GW_HWNDNEXT).unwrap_or_default();
-                while !n.is_invalid() && !IsWindowVisible(n).as_bool() {
-                    n = GetWindow(n, GW_HWNDNEXT).unwrap_or_default();
-                }
-                n == b
-            };
+            let top = mk(WS_EX_TOPMOST | WS_EX_NOACTIVATE, w!("Dock"), 200, 100);
             let topmost = |h| GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
             let rc = RECT { left: 0, top: 0, right: 800, bottom: 600 };
             let me = base(&win::proc_info(std::process::id()).0);
-            let mut g = Games { keep: true, no_clip: true, ..Default::default() };
+            let mut g = Games { keep: true, ..Default::default() };
             // the size of the display, but no game: left alone
             g.dress(game, rc);
             pump(150);
@@ -499,49 +294,42 @@ mod tests {
             pump(300);
             assert!(GetWindowLongPtrW(game, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0);
             assert_eq!(window_rect(game), rc);
-            g.playing(game, rc);
-            assert_eq!(g.game(), game.0 as isize);
-            g.exclusive = false;
-            // another window gets the focus and the game minimizes itself: it comes back
+            assert!(g.is_filled(game));
             let t = now();
-            assert!(g.tick(t, game).is_none());
+            // The Dock opens only by request. A native game that minimizes on
+            // losing focus must never be dragged back on screen.
+            let mut native = GameDock::new(game, top, false);
             let _ = ShowWindow(game, SW_MINIMIZE);
-            assert!(g.tick(t + 0.1, other).is_none() && g.busy(t + 0.1));
-            pump(200);
-            assert!(!win::minimized(game));
-            assert_eq!(window_rect(game), rc);
-            g.tick(t + 0.4, other);
+            assert!(native.update(t, top));
             pump(100);
-            assert!(behind(other, game));
-            // the same with the Dock in use: back, and not always on top like it
-            g.tick(t + 0.5, game);
+            assert!(win::minimized(game));
+            assert!(!native.update(t, other));
+            let _ = ShowWindow(game, SW_RESTORE);
+
+            // With explicit borderless mode, keep the game up only on opening
+            // the Dock. A later minimize wins even inside the grace period.
+            let mut dock = GameDock::new(game, top, g.keep && g.is_filled(game));
             let _ = ShowWindow(game, SW_MINIMIZE);
-            g.tick(t + 0.6, top);
-            pump(200);
-            g.tick(t + 0.9, top);
-            pump(100);
+            assert!(dock.update(now(), top));
+            pump(120);
             assert!(!win::minimized(game) && !topmost(game));
-            // back in the game, then minimized from the Dock: it stays down
-            g.tick(t + 1.0, game);
-            win::window_op(other, "minimize"); // another window's button says nothing about it
-            assert!(!minimized_on_purpose(game));
-            win_combo(0x09); // nor does Win+Tab
+            assert_eq!(window_rect(game), rc);
+            let _ = ShowWindow(game, SW_MINIMIZE);
+            assert!(dock.update(now(), top));
+            pump(100);
+            assert!(win::minimized(game));
+            let _ = ShowWindow(game, SW_RESTORE);
+
+            let mut dock = GameDock::new(game, top, true);
+            win::window_op(other, "minimize");
+            win_combo(0x09);
             assert!(!minimized_on_purpose(game));
             win::window_op(game, "minimize");
-            g.tick(t + 1.1, other);
-            pump(200);
-            assert!(win::minimized(game));
-            let _ = ShowWindow(game, SW_RESTORE);
-            // one in exclusive full screen is not brought back; its name comes once
-            DOWN_AT.store(0, Ordering::Relaxed);
-            g.tick(t + 2.0, game);
-            g.exclusive = true;
-            let _ = ShowWindow(game, SW_MINIMIZE);
-            assert_eq!(g.tick(t + 3.0, other).as_deref(), Some("Fake Game"));
-            assert!(g.tick(t + 3.1, other).is_none());
+            assert!(dock.update(now(), top));
             pump(100);
             assert!(win::minimized(game));
             let _ = ShowWindow(game, SW_RESTORE);
+            DOWN_AT.store(0, Ordering::Relaxed);
             // off the list: the window as it was
             assert!(g.toggle(game, rc).is_empty());
             pump(300);
@@ -555,8 +343,8 @@ mod tests {
             assert_eq!(window_rect(game), rc);
             // closed: forgotten
             let _ = SendMessageW(game, WM_CLOSE, None, None);
-            g.tick(t + 4.0, other);
-            assert_eq!(g.game(), 0);
+            assert_eq!(dock.target(), None);
+            assert!(!dock.update(now(), top));
             let _ = DestroyWindow(other);
             let _ = DestroyWindow(top);
             drop(th);

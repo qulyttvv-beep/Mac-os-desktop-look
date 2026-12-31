@@ -2,7 +2,7 @@
 // icons, drawn on a thread and GPU device of its own (a busy UI never costs it a frame).
 // Renders below native resolution and lets the compositor scale it up; keeps going behind
 // windows (it shows through see-through ones and comes back without a stall when they move
-// away), pauses only while the session is locked; drops to 30 fps beside a fullscreen game;
+// away), pauses for games and session locks, drops to 30 fps beside other fullscreen apps;
 // sends a small copy of each picture to the UI ~20x a second for the Liquid Glass.
 pub mod audio;
 pub mod dance;
@@ -72,7 +72,8 @@ pub fn known_scene(id: &str) -> bool {
 pub enum Cmd {
     Config(Config),
     Locked(bool),
-    Displays,
+    /// Leave the last frame on screen while the user is playing.
+    Gaming(bool),
     /// The idle screen: the wallpaper over every window on every display (true), or back
     /// behind the desktop icons.
     Spotlight(bool),
@@ -505,7 +506,10 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
         let cls = WStr::new("MacDesktopWallpaper");
         let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: cls.pcwstr(), hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0), ..Default::default() };
         RegisterClassExW(&wc);
+        // These are session state, not properties of a particular swap chain.
         let mut spotlight = false;
+        let mut locked = false;
+        let mut gaming = false;
         'outer: loop {
             let v = virtual_rect();
             let mons = monitors();
@@ -592,7 +596,6 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
             let t0 = qpc();
             let mut last = t0;
             let mut sim_t = 0.0f64;
-            let mut locked = false;
             let mut fullscreen = false;
             let mut next_check = 0.0;
             let mut last_mouse = POINT { x: i32::MIN, y: 0 };
@@ -620,7 +623,13 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                             locked = l;
                             need_frame = true;
                         }
-                        Cmd::Displays => rebuild = true,
+                        Cmd::Gaming(on) => {
+                            gaming = on;
+                            if !on {
+                                next_check = 0.0;
+                                need_frame = true;
+                            }
+                        }
                         Cmd::Spotlight(on) => {
                             if on != spotlight {
                                 spotlight = on;
@@ -649,13 +658,16 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                 let now = qpc() - t0;
                 if now > next_check {
                     next_check = now + 1.0;
-                    fullscreen = occlusion(&mons).1;
+                    fullscreen = !gaming && occlusion(&mons).1;
                     // Explorer restarted, or the window was pushed around: rebuild
                     if !parent.is_invalid() && !IsWindow(Some(parent)).as_bool() {
                         rebuild = true;
                     }
                     let nv = virtual_rect();
-                    if nv != v || monitors().len() != mons.len() {
+                    // Display mode changes are broadcast once to every shell window.
+                    // A refresh-rate switch alone needs no new buffers. While playing,
+                    // defer even real resizes until the wallpaper is visible again.
+                    if !gaming && (nv != v || monitors() != mons) {
                         rebuild = true;
                     }
                     if shared.mode.load(Ordering::Relaxed) != mode_now {
@@ -675,7 +687,7 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                 if spotlight || hidden {
                     fullscreen = false;
                 }
-                let paused = (locked && !need_frame) || shared.diag_pause.load(Ordering::Relaxed);
+                let paused = ((locked || gaming) && !need_frame) || shared.diag_pause.load(Ordering::Relaxed);
                 let bits = shared.diag_bits.load(Ordering::Relaxed);
                 levels.on.store(cfg.audio && !paused && bits & 1 == 0, Ordering::Relaxed);
                 if paused {
@@ -1134,5 +1146,42 @@ pub fn read_tex(g: &gpu::G, t: &gpu::Tex) -> Vec<u8> {
             g.ctx.Unmap(&st, 0);
         }
         px
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    #[ignore = "runs the real GPU loop in a hidden window"]
+    fn game_pauses_and_resumes_wallpaper() {
+        HIDDEN.store(true, Ordering::Relaxed);
+        let cfg = Config {
+            scene: "flux".into(), quality: "low".into(), fps: 30,
+            audio: false, mouse: false, kind: None, music: Music::default(),
+        };
+        let mut wall = Wallpaper::start(cfg, HWND::default());
+        let frames = || wall.shared.frames.load(Ordering::Relaxed);
+        let wait_for_frames = |start| {
+            let at = Instant::now();
+            while frames() < start + 3 && at.elapsed() < Duration::from_secs(8) {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!(frames() >= start + 3);
+        };
+        wait_for_frames(0);
+        wall.send(Cmd::Gaming(true));
+        std::thread::sleep(Duration::from_millis(500));
+        let stopped = frames();
+        std::thread::sleep(Duration::from_millis(750));
+        assert_eq!(frames(), stopped);
+        wall.send(Cmd::Gaming(false));
+        wait_for_frames(stopped);
+        println!("Frames before pause: {stopped}, after resuming: {}", frames());
+        wall.send(Cmd::Stop);
+        wall.thread.take().unwrap().join().unwrap();
+        HIDDEN.store(false, Ordering::Relaxed);
     }
 }

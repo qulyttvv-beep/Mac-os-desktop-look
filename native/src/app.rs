@@ -21,7 +21,7 @@ use crate::settings::Settings;
 use crate::sys::apps::{self, Apps, DockItem, IndexApp};
 use crate::sys::icons::Icons;
 use crate::sys::{audio, games, info, win};
-use crate::ui::dock::Dock;
+use crate::ui::dock::{Dock, Mode as DockMode};
 use crate::ui::launchpad::Launchpad;
 use crate::ui::menubar::{self, MenuBar};
 use crate::ui::popup::{Kind, Popup};
@@ -249,6 +249,27 @@ fn on_display(w: &RECT, m: &RECT) -> bool {
     x >= m.left && x < m.right && y >= m.top && y < m.bottom
 }
 
+/// A refresh-rate switch or our own app bar changing the work area is not a new layout.
+fn layout_changed(before: &[Mon], after: &[Mon]) -> bool {
+    before.len() != after.len() || before.iter().zip(after).any(|(a, b)| {
+        a.rc != b.rc || a.primary != b.primary || a.scale != b.scale
+    })
+}
+
+/// A game can still have a frame or use the previous resolution during a mode
+/// switch. Ordinary maximized windows with a title bar are not fullscreen.
+fn screen_mode(window: &RECT, display: &RECT, game: bool, caption: bool) -> DockMode {
+    let covers = window.left <= display.left && window.top <= display.top
+        && window.right >= display.right && window.bottom >= display.bottom;
+    if game && (on_display(window, display) || covers) {
+        DockMode::Game
+    } else if covers && !caption {
+        DockMode::Fullscreen
+    } else {
+        DockMode::Desktop
+    }
+}
+
 /// The displays an app runs full screen on, per display: `fs` it does and has the focus;
 /// `away` the focus is elsewhere; `front` the full-screen window in front there (0 = none);
 /// `held` the one that had the focus last, kept up to date here. Without this the menu bar
@@ -295,6 +316,31 @@ mod tests {
         // a maximized window hangs 8 px over the edge of the next display
         let w = RECT { left: 2552, top: -8, right: 5128, bottom: 1448 };
         assert!(!on_display(&w, &m[0]) && on_display(&w, &m[1]));
+    }
+
+    #[test]
+    fn game_switching_resolution_only_protects_its_own_display() {
+        let left = RECT { left: -2560, top: 0, right: 0, bottom: 1440 };
+        let right = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let transition = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        assert_eq!(screen_mode(&transition, &right, true, true), DockMode::Game);
+        assert_eq!(screen_mode(&transition, &left, true, true), DockMode::Desktop);
+        assert_eq!(screen_mode(&transition, &right, false, false), DockMode::Desktop);
+        assert_eq!(screen_mode(&left, &left, false, false), DockMode::Fullscreen);
+        assert_eq!(screen_mode(&left, &left, false, true), DockMode::Desktop);
+        assert_eq!(screen_mode(&left, &left, true, false), DockMode::Game);
+    }
+
+    #[test]
+    fn display_broadcasts_do_not_rebuild_an_unchanged_layout() {
+        let rc = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let m = Mon { rc, work: rc, primary: true, scale: 1.0 };
+        let reserved = Mon { work: RECT { top: 28, ..rc }, ..m };
+        assert!(!layout_changed(&[m], &[m]));
+        assert!(!layout_changed(&[m], &[reserved]));
+        assert!(layout_changed(&[m], &[Mon { scale: 1.25, ..m }]));
+        assert!(layout_changed(&[m], &[Mon { rc: RECT { right: 1920, ..rc }, ..m }]));
+        assert!(layout_changed(&[m], &[m, reserved]));
     }
 
     /// `cargo test --release live_fullscreen -- --ignored --nocapture`: only looks.
@@ -366,7 +412,9 @@ pub struct App {
     icons_hidden: bool,
     idle: Idle,
     static_wall: Option<String>,
-    laid_out: bool,
+    layout_due: Option<f64>,
+    game_dock: Option<games::GameDock>,
+    gaming: bool,
     t_music: f64,
 }
 
@@ -499,12 +547,13 @@ impl App {
             icons_hidden: false,
             idle: Idle::default(),
             static_wall: None,
-            laid_out: false,
+            layout_due: None,
+            game_dock: None,
+            gaming: false,
             t_music: 0.0,
         };
         app.apply_settings(true);
         app.layout();
-        app.laid_out = true;
         unsafe {
             let _ = WTSRegisterSessionNotification(msg, NOTIFY_FOR_THIS_SESSION);
             SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(fg_hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -572,7 +621,9 @@ impl App {
         if on {
             match &self.wall {
                 None => {
-                    self.wall = Some(Wallpaper::start(cfg.clone(), self.msg));
+                    let w = Wallpaper::start(cfg.clone(), self.msg);
+                    w.send(wall::Cmd::Gaming(self.gaming));
+                    self.wall = Some(w);
                     self.static_wall = None;
                 }
                 Some(w) => {
@@ -611,7 +662,7 @@ impl App {
 
     fn set(&mut self, path: &str, v: Value) {
         self.settings.set(path, v);
-        let relayout = path.starts_with("menubar.") || path.starts_with("dock.size");
+        let relayout = path.starts_with("menubar.") || path.starts_with("dock.size") || path == "dock.allDisplays";
         self.apply_settings(false);
         if relayout {
             self.layout();
@@ -664,10 +715,14 @@ impl App {
 
     // ---------------------------------------------------------------- layout
     fn layout(&mut self) {
-        self.mons = ui::monitors();
-        if self.mons.is_empty() {
+        self.layout_monitors(ui::monitors());
+    }
+
+    fn layout_monitors(&mut self, monitors: Vec<Mon>) {
+        if monitors.is_empty() {
             return;
         }
+        self.mons = monitors;
         let all = self.settings.bool("menubar.allDisplays");
         let want = if all { self.mons.len() } else { 1 };
         while self.bars.len() > want {
@@ -681,7 +736,6 @@ impl App {
             self.bars.push(MenuBar::new(&self.gpu));
         }
         let reserve = self.settings.get("menubar.reserve").as_bool().unwrap_or(true);
-        self.fullscreen_mon = vec![false; self.mons.len()];
         self.fullscreen_win.resize(self.mons.len(), 0);
         for (i, b) in self.bars.iter_mut().enumerate() {
             let m = self.mons[i];
@@ -711,10 +765,8 @@ impl App {
             d.place(&self.gpu, &self.mons[i]);
         }
         self.widgets.configure(&self.gpu, &self.st, &self.mons);
-        // (the wallpaper thread notices display changes itself; this only hurries it)
-        if let (Some(w), true) = (&self.wall, self.laid_out) {
-            w.send(wall::Cmd::Displays);
-        }
+        // Never show a bar unconditionally during a game mode switch.
+        self.check_fullscreen();
     }
 
     // ---------------------------------------------------------------- tray
@@ -778,10 +830,12 @@ impl App {
     fn next_timeout(&self) -> u32 {
         // the pointer is polled for the Dock (reveal at the screen edge, hover)
         let (cx, cy) = win::cursor();
-        let near = self.mons.iter().take(self.docks.len()).any(|m| cy > m.rc.bottom - 260 && cx >= m.rc.left && cx < m.rc.right);
+        let near = self.mons.iter().zip(&self.docks).any(|(m, d)| {
+            !d.blocked() && cy > m.rc.bottom - 260 && cy < m.rc.bottom && cx >= m.rc.left && cx < m.rc.right
+        });
         if near || self.docks.iter().any(|d| d.menu_open) {
             16
-        } else if self.games.busy(now()) {
+        } else if self.game_dock.is_some() {
             16
         } else if self.popup.is_open() && matches!(self.popup.kind, Some(Kind::Music)) {
             33 // the Music panel's live spectrum
@@ -795,7 +849,6 @@ impl App {
         if let Some(w) = self.wall.take() {
             w.stop();
         }
-        self.games.stop();
         win::appbar_remove_all();
         win::taskbar_keep_hidden(false);
         if self.icons_hidden {
@@ -852,10 +905,7 @@ impl App {
                 return;
             }
             Ev::App(M_WINKEY, ..) => {
-                // in a game the key lets go of the mouse; from there it opens Launchpad again
-                let fg = unsafe { GetForegroundWindow() };
-                if !fg.is_invalid() && self.games.game() == fg.0 as isize {
-                    self.games.leave();
+                if self.game_key() {
                     return;
                 }
                 acts.push(Act::Open("launchpad".into()));
@@ -869,7 +919,9 @@ impl App {
                 return;
             }
             Ev::Display | Ev::Dpi(..) => {
-                self.layout();
+                // All top-level windows receive the same broadcast. Let Windows finish
+                // the mode switch, then compare the actual layout once.
+                self.layout_due = Some(now() + 0.12);
                 return;
             }
             Ev::Setting => {
@@ -881,6 +933,14 @@ impl App {
                 if self.wall.is_none() {
                     self.load_static_backdrop();
                     self.dirty_all();
+                }
+                return;
+            }
+            Ev::Key(h, key, true) if self.game_dock.is_some_and(|s| s.dock == *h) && win::is_foreground(*h) => {
+                match *key {
+                    0x1b => self.finish_game_dock(false), // Escape
+                    0x28 => self.finish_game_dock(true),  // Down
+                    _ => {}
                 }
                 return;
             }
@@ -1082,19 +1142,14 @@ impl App {
             let w = win::describe(h);
             if w.base == "explorer.exe" {
                 self.last_app = h;
-                self.apps.last_fg = Some(h);
                 ("Finder".to_string(), true)
             } else if w.exe.is_empty() && w.title.is_empty() {
                 return;
             } else {
                 self.last_app = h;
-                self.apps.last_fg = Some(h);
                 (self.apps.app_name(&w), false)
             }
         };
-        if finder && !matches!(cls.as_str(), "CabinetWClass" | "ExploreWClass") {
-            self.apps.last_fg = None;
-        }
         if name != self.st.fg_name || finder != self.st.fg_finder {
             self.st.fg_name = name;
             self.st.fg_finder = finder;
@@ -1261,6 +1316,14 @@ impl App {
             }
             Act::DockClick(id) => {
                 self.close_popup();
+                if let Some(game) = self.game_dock.and_then(|s| s.target()) {
+                    let is_game_icon = self.apps.find_item(&self.pinned(), &id)
+                        .is_some_and(|(_, groups)| groups.iter().any(|g| g.windows.iter().any(|w| w.hwnd == game)));
+                    if is_game_icon {
+                        self.finish_game_dock(!win::minimized(game));
+                        return;
+                    }
+                }
                 match id.as_str() {
                     "downloads" => win::explorer(&format!("\"{}\"", win::folder("downloads"))),
                     "trash" => win::explorer("shell:RecycleBinFolder"),
@@ -1295,6 +1358,18 @@ impl App {
                     defs.push(("Open Downloads".into(), String::new(), Some(Act::Folder("downloads".into()))));
                 } else if let Some((item, rs)) = self.apps.find_item(&pinned, &id) {
                     let n: usize = rs.iter().map(|r| r.windows.len()).sum();
+                    // The menu bar is deliberately hidden in a game. Keep the
+                    // manual borderless command accessible from its Dock icon.
+                    if let Some(game) = self.game_dock.and_then(|s| s.target()) {
+                        if self.last_app == game && rs.iter().any(|g| g.windows.iter().any(|w| w.hwnd == game)) {
+                            let label = if self.games.listed(game) { "✓ Fill Screen Without Borders" } else { "Fill Screen Without Borders" };
+                            defs.push((label.into(), String::new(), Some(Act::WinOp("fill".into()))));
+                            if !win::minimized(game) {
+                                defs.push(("Minimize Game".into(), String::new(), Some(Act::WinOp("minimize".into()))));
+                            }
+                            defs.push(("-".into(), String::new(), None));
+                        }
+                    }
                     for r in &rs {
                         for w in r.windows.iter().take(8) {
                             let t = if w.title.is_empty() { r.name.clone() } else { w.title.clone() };
@@ -1640,9 +1715,18 @@ impl App {
                 win::send_keys(&k);
             }
         }
-        if let Some(name) = self.games.tick(t, unsafe { GetForegroundWindow() }) {
-            self.check_fullscreen(); // it is gone from its display: banners may show again
-            self.banner(&name, "It cannot stay on screen yet", "It uses exclusive full screen. Choose Windowed or Borderless in its display settings, and it will.");
+        if self.layout_due.is_some_and(|due| t >= due) {
+            self.layout_due = None;
+            let monitors = ui::monitors();
+            if layout_changed(&self.mons, &monitors) {
+                self.layout_monitors(monitors);
+            }
+        }
+        if let Some(session) = &mut self.game_dock {
+            if !session.update(t, unsafe { GetForegroundWindow() }) {
+                self.game_dock = None;
+                self.check_fullscreen();
+            }
         }
         // the pointer, for the Dock
         let (cx, cy) = win::cursor();
@@ -1956,7 +2040,7 @@ impl App {
             let h = (menubar::H * m.scale).round() as i32;
             let cur = now_mons.iter().find(|x| x.rc.left == m.rc.left && x.rc.top == m.rc.top);
             if let Some(c) = cur {
-                if c.work.top < m.rc.top + h - 1 {
+                if !self.fullscreen_mon[b.mon] && c.work.top < m.rc.top + h - 1 {
                     win::appbar_set(b.win.hwnd, RECT { left: m.rc.left, top: m.rc.top, right: m.rc.right, bottom: m.rc.top + h });
                 }
             }
@@ -1972,70 +2056,131 @@ impl App {
         self.mons.iter().find(|m| on_display(&r, &m.rc)).map(|m| m.rc).unwrap_or_default()
     }
 
-    /// Hide the menu bar on a display where an app runs full screen. The Docks stay, above
-    /// the app: one that keeps itself top-most would cover them, so they go back on top.
+    /// Only a deliberate Win press can put the Dock in front of a game. The Dock
+    /// itself takes keyboard focus, so the game lets go of its pointer naturally.
+    fn game_key(&mut self) -> bool {
+        let fg = unsafe { GetForegroundWindow() };
+        if self.game_dock.is_some_and(|s| s.dock == fg) {
+            self.finish_game_dock(false);
+            return true;
+        }
+        if !self.game_window(fg) || self.docks.is_empty() {
+            return false;
+        }
+        if self.apps.poll_running() {
+            self.update_dock_model();
+        }
+        // The player may have switched apps while the running list was refreshed.
+        if !win::is_foreground(fg) {
+            return true;
+        }
+        let rc = self.display_of(fg);
+        let i = self.mons.iter().position(|m| m.rc == rc).filter(|&i| i < self.docks.len()).unwrap_or(0);
+        let dock = &mut self.docks[i];
+        let h = dock.win.hwnd;
+        let keep = self.games.keep && self.games.is_filled(fg)
+            && unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s != QUNS_RUNNING_D3D_FULL_SCREEN);
+        self.game_dock = Some(games::GameDock::new(fg, h, keep));
+        dock.set_mode(DockMode::Invoked);
+        if win::focus(h) {
+            unsafe { let _ = SetFocus(Some(h)); }
+        }
+        self.check_fullscreen();
+        true
+    }
+
+    fn finish_game_dock(&mut self, minimize: bool) {
+        if let Some(game) = self.game_dock.take().and_then(|s| s.target()) {
+            if minimize {
+                if !win::minimized(game) {
+                    win::window_op(game, "minimize");
+                }
+            } else {
+                win::focus(game);
+            }
+        }
+        self.check_fullscreen();
+    }
+
+    fn game_window(&mut self, h: HWND) -> bool {
+        if self.ours(h) || win::minimized(h) || !unsafe { IsWindowVisible(h) }.as_bool() {
+            return false;
+        }
+        let ex = unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32;
+        ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0
+            && win::class_name(h) != "#32770" && self.games.is_game(h)
+    }
+
     fn check_fullscreen(&mut self) {
         let fg = unsafe { GetForegroundWindow() };
         let mut fs = vec![false; self.mons.len()];
-        let mut fg_topmost = false;
-        // where the focus is; None on the desktop itself (it spans every display) or nowhere
+        let mut playing = vec![false; self.mons.len()];
         let mut fg_rc = None;
-        if !fg.is_invalid() && !matches!(win::class_name(fg).as_str(), "Progman" | "WorkerW") {
+        let session = self.game_dock.filter(|s| s.dock == fg || fg.is_invalid());
+        if !self.ours(fg) && !win::minimized(fg)
+            && !matches!(win::class_name(fg).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+        {
             let mut r = RECT::default();
             if unsafe { GetWindowRect(fg, &mut r) }.is_ok() {
                 fg_rc = Some(r);
-            }
-        }
-        if !fg.is_invalid() && !self.ours(fg) {
-            let cls = win::class_name(fg);
-            if !matches!(cls.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
-                let rc = self.display_of(fg);
-                self.games.dress(fg, rc);
-                let mut r = RECT::default();
-                unsafe {
-                    let _ = GetWindowRect(fg, &mut r);
+                if !self.games.list.is_empty() {
+                    self.games.dress(fg, self.display_of(fg));
                 }
+                let game = self.game_window(fg);
+                let style = unsafe { GetWindowLongW(fg, GWL_STYLE) } as u32;
                 for (i, m) in self.mons.iter().enumerate() {
-                    if r.left <= m.rc.left && r.top <= m.rc.top && r.right >= m.rc.right && r.bottom >= m.rc.bottom {
-                        let style = unsafe { GetWindowLongW(fg, GWL_STYLE) } as u32;
-                        if style & WS_CAPTION.0 != WS_CAPTION.0 {
-                            fs[i] = true;
-                            self.games.playing(fg, m.rc);
-                            fg_topmost = unsafe { GetWindowLongW(fg, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
-                        }
-                    }
+                    let mode = screen_mode(&r, &m.rc, game, style & WS_CAPTION.0 == WS_CAPTION.0);
+                    playing[i] = mode == DockMode::Game;
+                    fs[i] = mode != DockMode::Desktop;
                 }
             }
         }
-        // a game keeps its display to itself while you use a window on another one
         let away: Vec<bool> = self.mons.iter().map(|m| fg_rc.map(|r| !on_display(&r, &m.rc)).unwrap_or(true)).collect();
-        let game = self.games.game();
-        let held = (0..fs.len()).any(|i| !fs[i] && (self.fullscreen_win[i] != 0 || game != 0));
+        let held = (0..fs.len()).any(|i| !fs[i] && self.fullscreen_win[i] != 0);
         let front = if held {
             let rcs: Vec<RECT> = self.mons.iter().map(|m| m.rc).collect();
             wall::fullscreen_windows(&rcs)
         } else {
             vec![0; fs.len()]
         };
-        // a game that came back by itself after it was minimized
-        for i in 0..fs.len() {
-            if game != 0 && front[i] == game {
-                self.fullscreen_win[i] = game;
+        let mut full = hold_fullscreen(&fs, &away, &front, fg.0 as isize, &mut self.fullscreen_win);
+        for i in 0..full.len() {
+            if full[i] && !fs[i] {
+                playing[i] = self.game_window(HWND(front[i] as *mut _));
+            }
+            if self.docks.get(i).is_some_and(|d| session.is_some_and(|s| s.dock == d.win.hwnd)) {
+                full[i] = true;
             }
         }
-        let full = hold_fullscreen(&fs, &away, &front, fg.0 as isize, &mut self.fullscreen_win);
-        if full != self.fullscreen_mon {
-            for (i, b) in self.bars.iter_mut().enumerate() {
-                b.win.show(!full.get(i).copied().unwrap_or(false));
+        let gaming = session.is_some() || playing.iter().any(|&p| p);
+        if self.gaming != gaming {
+            self.gaming = gaming;
+            if gaming && self.idle.on {
+                self.set_idle(false);
             }
-            self.fullscreen_mon = full;
+            if let Some(w) = &self.wall {
+                w.send(wall::Cmd::Gaming(gaming));
+            }
+        }
+        for (i, b) in self.bars.iter_mut().enumerate() {
+            b.win.show(!full[i]);
+        }
+        if full.first() == Some(&true) {
+            self.banners.dismiss_all();
         }
         for (i, d) in self.docks.iter_mut().enumerate() {
-            d.set_game(fs.get(i).copied().unwrap_or(false), self.games.is_filled(fg));
-            if fg_topmost && d.win.shown {
-                d.win.raise();
-            }
+            let mode = if session.is_some_and(|s| s.dock == d.win.hwnd) {
+                DockMode::Invoked
+            } else if playing[i] {
+                DockMode::Game
+            } else if full[i] {
+                DockMode::Fullscreen
+            } else {
+                DockMode::Desktop
+            };
+            d.set_mode(mode);
         }
+        self.fullscreen_mon = full;
     }
 
     fn paint(&mut self) -> bool {

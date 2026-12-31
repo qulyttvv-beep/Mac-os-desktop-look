@@ -29,7 +29,7 @@ impl MenuBar {
 
     pub fn place(&mut self, gpu: &Gpu, m: &Mon) {
         self.win.place(gpu, m.rc.left, m.rc.top, (m.rc.right - m.rc.left) as f32 / m.scale, H, m.scale);
-        self.win.show(true);
+        // App::check_fullscreen decides visibility after all displays are placed.
     }
 
     /// The anchor (screen px) under a menu: its left edge, or right edge for the right side.

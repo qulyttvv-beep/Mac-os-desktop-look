@@ -257,13 +257,12 @@ pub struct Apps {
     names_dirty: bool,
     alias: HashMap<String, Option<String>>,
     pub trash_full: bool,
-    pub last_fg: Option<HWND>,
 }
 
 impl Apps {
     pub fn new() -> Apps {
         let names: HashMap<String, String> = std::fs::read_to_string(crate::util::data_dir().join("names.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        Apps { index: vec![], by_appid: HashMap::new(), by_exe: HashMap::new(), running: vec![], running_sig: String::new(), names, names_dirty: false, alias: HashMap::new(), trash_full: false, last_fg: None }
+        Apps { index: vec![], by_appid: HashMap::new(), by_exe: HashMap::new(), running: vec![], running_sig: String::new(), names, names_dirty: false, alias: HashMap::new(), trash_full: false }
     }
 
     pub fn set_index(&mut self, idx: Vec<IndexApp>) {
@@ -478,12 +477,13 @@ impl Apps {
         let Some((item, rs)) = self.find_item(pinned, id) else { return (false, None) };
         let wins: Vec<HWND> = rs.iter().flat_map(|r| r.windows.iter().map(|w| w.hwnd)).filter(|&h| win::alive(h)).collect();
         if !wins.is_empty() {
-            let all_min = wins.iter().all(|&h| win::minimized(h));
-            if !all_min && self.last_fg.map(|f| wins.contains(&f)).unwrap_or(false) {
+            // The foreground notification may still be queued after Alt+Tab.
+            // A stale foreground handle must not minimize the window we are trying to enter.
+            let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+            if wins.contains(&fg) && !win::minimized(fg) {
                 for &h in &wins {
                     win::window_op(h, "minimize");
                 }
-                self.last_fg = None;
                 return (false, None);
             }
             // (focus restores the first one itself)
