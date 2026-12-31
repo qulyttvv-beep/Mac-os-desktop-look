@@ -187,6 +187,61 @@ impl Pic {
     }
 }
 
+/// An old small picture, `k` times enlarged by place(): smooth but soft. Its edges are drawn
+/// together again: every pixel moves towards the nearer one of the two extremes around it.
+fn crisp(p: &mut Pic, k: f32) {
+    let (w, h) = (p.w, p.h);
+    // (steps of single pixels are rounded off first)
+    for c in 0..4 {
+        let mut v: Vec<f32> = p.px.iter().map(|q| q[c]).collect();
+        blur(&mut v, w, h, 0.34 * k);
+        for (q, v) in p.px.iter_mut().zip(v) {
+            q[c] = v;
+        }
+    }
+    let src = p.clone();
+    let l: Vec<f32> = (0..w * h).map(|i| lum(src.col(i))).collect();
+    let r = (0.95 * k).round().max(1.0) as i32;
+    let ways: Vec<(i32, i32)> = (-r..=r).flat_map(|y| (-r..=r).map(move |x| (x, y))).filter(|(x, y)| x * x + y * y <= r * r + 1).collect();
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let i = (y * w as i32 + x) as usize;
+            if src.px[i][3] < 0.004 {
+                continue;
+            }
+            let (mut a0, mut a1) = (1f32, 0f32);
+            let (mut lo, mut hi) = (i, i);
+            for (dx, dy) in &ways {
+                let (xx, yy) = (x + dx, y + dy);
+                if xx < 0 || yy < 0 || xx >= w as i32 || yy >= h as i32 {
+                    continue;
+                }
+                let j = (yy * w as i32 + xx) as usize;
+                let a = src.px[j][3];
+                a0 = a0.min(a);
+                a1 = a1.max(a);
+                if a > 0.4 {
+                    if l[j] < l[lo] { lo = j; }
+                    if l[j] > l[hi] { hi = j; }
+                }
+            }
+            let steep = |t: f32| smooth(0.24, 0.76, t);
+            let a = if a1 - a0 > 0.02 { mix(a0, a1, steep((src.px[i][3] - a0) / (a1 - a0))) } else { src.px[i][3] };
+            let (c, c0, c1) = (src.col(i), src.col(lo), src.col(hi));
+            let d = sub(c1, c0);
+            let ll = dot(d, d);
+            let c = if ll > 0.002 {
+                let t = (dot(sub(c, c0), d) / ll).clamp(0.0, 1.0);
+                let m = steep(t) - t;
+                [(c[0] + d[0] * m).clamp(0.0, 1.0), (c[1] + d[1] * m).clamp(0.0, 1.0), (c[2] + d[2] * m).clamp(0.0, 1.0)]
+            } else {
+                c
+            };
+            p.px[i] = [c[0] * a, c[1] * a, c[2] * a, a];
+        }
+    }
+}
+
 /// Catmull-Rom: sharp, hardly any ringing.
 fn cubic(x: f32) -> f32 {
     let x = x.abs();
@@ -710,8 +765,9 @@ struct Studio {
     key: Vec<f32>,
     walls: Vec<f32>,
     shine: Vec<f32>,
-    /// key and walls on a surface that looks straight at us
+    /// key and walls on a surface that looks straight at us, and what that one mirrors
     face: f32,
+    flat: f32,
 }
 const LUT: usize = 49;
 const KEY_P: V3 = [-0.9, 4.2, 3.4];
@@ -770,7 +826,7 @@ fn studio() -> &'static Studio {
         let spots = lamp_spots(6);
         // evenly spread over the unit disc
         let disc: Vec<(f32, f32)> = (0..96).map(|i| (((i as f32 + 0.5) / 96.0).sqrt(), i as f32 * 2.399_963)).collect();
-        let mut s = Studio { key: vec![0.0; LUT * LUT], walls: vec![0.0; LUT * LUT], shine: vec![0.0; LUT * LUT], face: 1.0 };
+        let mut s = Studio { key: vec![0.0; LUT * LUT], walls: vec![0.0; LUT * LUT], shine: vec![0.0; LUT * LUT], face: 1.0, flat: 0.0 };
         for j in 0..LUT {
             for i in 0..LUT {
                 let (mut x, mut y) = (i as f32 / (LUT - 1) as f32 * 2.0 - 1.0, j as f32 / (LUT - 1) as f32 * 2.0 - 1.0);
@@ -802,11 +858,13 @@ fn studio() -> &'static Studio {
         }
         let c = LUT * LUT / 2;
         s.face = s.key[c] + s.walls[c];
+        s.flat = s.shine[c];
         s
     })
 }
 impl Studio {
-    /// (lamp, walls, shine) for a surface normal; y points up.
+    /// (lamp, walls, shine) for a surface normal; y points up. The shine is what a surface
+    /// mirrors beyond a flat one: flat faces keep the very colour they have in the picture.
     fn at(&self, x: f32, y: f32) -> (f32, f32, f32) {
         let f = |v: f32| ((v.clamp(-1.0, 1.0) + 1.0) / 2.0 * (LUT - 1) as f32).min(LUT as f32 - 1.001);
         let (fx, fy) = (f(x), f(y));
@@ -814,7 +872,7 @@ impl Studio {
         let (tx, ty) = (fx - i as f32, fy - j as f32);
         let o = j * LUT + i;
         let g = |t: &[f32]| mix(mix(t[o], t[o + 1], tx), mix(t[o + LUT], t[o + LUT + 1], tx), ty);
-        (g(&self.key), g(&self.walls), g(&self.shine))
+        (g(&self.key), g(&self.walls), (g(&self.shine) - self.flat).max(0.0))
     }
 }
 
@@ -928,6 +986,13 @@ struct Scene {
     high: f32,
     round: f32,
     bold: f32,
+    /// how far its face bulges, px
+    pillow: f32,
+}
+
+/// The side away from the light, `k` as dark as it really would be.
+fn shade(l: f32, k: f32) -> f32 {
+    if l < 1.0 { 1.0 - (1.0 - l) * k } else { l }
 }
 
 fn render(s: &Scene) -> Vec<u8> {
@@ -948,11 +1013,15 @@ fn render(s: &Scene) -> Vec<u8> {
             *m = ((p[3] - 0.25) / 0.5).clamp(0.0, 1.0);
         }
         z.copy_from_slice(&edge);
+        // (its face is a little convex, or it would look like a print with a rim)
+        let mut face = edge.clone();
+        blur(&mut face, N, N, s.round * 1.7);
         blur(&mut edge, N, N, s.round * 0.42);
         for i in 0..N * N {
             let t = ((edge[i] - 0.33) / 0.65).clamp(0.0, 1.0);
+            let f = ((face[i] - 0.3) / 0.7).clamp(0.0, 1.0);
             let sink = smooth(-1.0, 12.0, -plate[i].0);
-            edge[i] = s.round * (1.0 - (1.0 - t) * (1.0 - t)).sqrt() * sink;
+            edge[i] = (s.round * (1.0 - (1.0 - t) * (1.0 - t)).sqrt() + s.pillow * f * (2.0 - f)) * sink;
             z[i] *= s.high * sink;
         }
     }
@@ -982,7 +1051,12 @@ fn render(s: &Scene) -> Vec<u8> {
             // the plate: a little convex, its edge rounded
             let mut c = match &s.plate {
                 Plate::Fade(a, b) => mix3(*a, *b, smooth(0.0, 1.0, 0.5 - py / 2.0)),
-                Plate::Ground(g, k) => g.at((x as f32 + 0.5 - MID) / k, (y as f32 + 0.5 - MID) / k),
+                Plate::Ground(g, k) => {
+                    // (a black plate has to be seen on a dark Dock)
+                    let c = g.at((x as f32 + 0.5 - MID) / k, (y as f32 + 0.5 - MID) / k);
+                    let low = mix3(hex(0x141416), hex(0x2a2a2f), 0.5 - py / 2.0);
+                    [c[0].max(low[0]), c[1].max(low[1]), c[2].max(low[2])]
+                }
                 Plate::Art(p) => p.col(i),
             };
             if let Some(p) = &s.print {
@@ -995,7 +1069,7 @@ fn render(s: &Scene) -> Vec<u8> {
             let (nx, ny) = (gx * t + 0.03 * px, -gy * t - 0.03 * py);
             let (k, w, shine) = st.at(nx, ny);
             let fall = 1.0 - 0.13 * py;
-            let l = (k * key[i] + w * sky[i]) / st.face * fall * expose;
+            let l = shade((k * key[i] + w * sky[i]) / st.face * expose, 0.80) * fall;
             let c = lin(c);
             let sh = shine * (0.35 + 0.65 * key[i]);
             let mut o = develop([c[0] * l + sh, c[1] * l + sh, c[2] * l + sh]);
@@ -1008,7 +1082,7 @@ fn render(s: &Scene) -> Vec<u8> {
                 // (never quite sideways: an edge seen along its side would mirror like glass)
                 let l = 0.9 / (dx * dx + dy * dy + 0.81).sqrt();
                 let (k, w, shine) = st.at(dx * l, dy * l);
-                let l = (k + w) / st.face * (1.0 - 0.05 * py);
+                let l = shade((k + w) / st.face, 0.74) * (1.0 - 0.05 * py);
                 let e = develop([c[0] * l + shine, c[1] * l + shine, c[2] * l + shine]);
                 for k in 0..3 {
                     o[k] = mix(o[k], e[k], q[3]);
@@ -1055,9 +1129,11 @@ fn make(w: usize, h: usize, px: &[u8]) -> Option<(Vec<u8>, Notes)> {
             let k = if square { k } else { (HALF + 0.5) / (side / 2.0 - s.inset) };
             let f = bounds(w, h, |i| s.top.px[i][3] > 0.5)?;
             let m = f.w().max(f.h()) as f32 * k / (2.0 * HALF);
+            // (a tiny symbol on a big plate, as Windows' own tiles have it, grows to a Mac's size)
+            let grow = if m < 0.5 && s.touches == 0.0 && s.print.is_none() { (0.56 / m).min(1.6) } else { 1.0 };
             note += &format!(" split inset {:.0} top {:.2} touches {:.2} rms {:.3} share {:.2} printed {:.3}", s.inset, m, s.touches, s.seen.rms, s.seen.share, s.seen.printed);
             // a symbol that runs into the rim of a disc runs on to the rim of the plate
-            let lay = |p: Pic| if shape == Outline::Disc && s.touches > 0.0 { p.place(N, cx, cy, k).stretch() } else { p.place(N, cx, cy, k) };
+            let lay = |p: Pic| if shape == Outline::Disc && s.touches > 0.0 { p.place(N, cx, cy, k).stretch() } else { p.place(N, cx, cy, k * grow) };
             let scene = Scene {
                 plate: Plate::Ground(s.ground, k * bw / 2.0),
                 print: s.print.map(lay),
@@ -1065,6 +1141,7 @@ fn make(w: usize, h: usize, px: &[u8]) -> Option<(Vec<u8>, Notes)> {
                 high: 13.0,
                 round: 6.0,
                 bold: 0.8,
+                pillow: 6.0,
             };
             return Some((render(&scene), Notes(note)));
         }
@@ -1072,7 +1149,7 @@ fn make(w: usize, h: usize, px: &[u8]) -> Option<(Vec<u8>, Notes)> {
     if square && !small && !matches!(shape, Outline::Free | Outline::Disc) {
         let k = (2.0 * HALF + 2.0) / bw.min(bh);
         note += " art";
-        return Some((render(&Scene { plate: Plate::Art(p.place(N, cx, cy, k)), print: None, top: empty(), high: 0.0, round: 1.0, bold: 0.0 }), Notes(note)));
+        return Some((render(&Scene { plate: Plate::Art(p.place(N, cx, cy, k)), print: None, top: empty(), high: 0.0, round: 1.0, bold: 0.0, pillow: 0.0 }), Notes(note)));
     }
     let (mut l, mut n) = (0.0, 0.0);
     for i in 0..w * h {
@@ -1084,16 +1161,21 @@ fn make(w: usize, h: usize, px: &[u8]) -> Option<(Vec<u8>, Notes)> {
     let light = n > 0.0 && l / n > 0.82;
     let mut k = N as f32 * 0.66 / side;
     if small {
-        k = k.min(3.0);
+        k = k.min(3.2);
+    }
+    let mut top = p.place(N, cx, cy, k);
+    if small && k > 1.3 {
+        crisp(&mut top, k);
     }
     note += if light { " on dark" } else { " on light" };
     let scene = Scene {
         plate: if light { Plate::Fade(hex(0x232328), hex(0x56565f)) } else { Plate::Fade(hex(0xe2e4eb), hex(0xffffff)) },
         print: None,
-        top: p.place(N, cx, cy, k),
+        top,
         high: 12.0,
         round: 5.0,
         bold: 0.8,
+        pillow: 6.0,
     };
     Some((render(&scene), Notes(note)))
 }
