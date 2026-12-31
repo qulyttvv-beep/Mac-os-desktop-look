@@ -610,6 +610,25 @@ fn split(p: &Pic, full: &[bool], b: &Bounds) -> Option<Split> {
     None
 }
 
+/// The largest value within `d` px to every side.
+fn most_near(v: &[f32], w: usize, h: usize, d: usize) -> Vec<f32> {
+    let mut a = vec![0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            a[y * w + x] = v[y * w + x.saturating_sub(d)..=y * w + (x + d).min(w - 1)].iter().cloned().fold(0.0, f32::max);
+        }
+    }
+    let mut b = a.clone();
+    for y in 0..h {
+        for yy in y.saturating_sub(d)..=(y + d).min(h - 1) {
+            for x in 0..w {
+                b[y * w + x] = b[y * w + x].max(a[yy * w + x]);
+            }
+        }
+    }
+    b
+}
+
 /// What stands on the ground `g`, cut out with soft edges: a pixel on the edge is a mix of the
 /// ground and of a colour near by, and which mix it is says how much of it belongs to what.
 fn take_off(p: &Pic, deep: &[f32], inset: f32, ground: Ground, rms: f32, area: f32, ring: &[usize], at: &dyn Fn(usize) -> (f32, f32)) -> Option<Split> {
@@ -662,6 +681,7 @@ fn take_off(p: &Pic, deep: &[f32], inset: f32, ground: Ground, rms: f32, area: f
     }
     // a hole shows the ground: its edge is sharp all around. Where a smooth shade only passes
     // the colour of the ground, it is part of what stands there.
+    let soon = most_near(&r, w, h, 3);
     let mut seen = vec![false; w * h];
     let mut stack = vec![];
     for s0 in 0..w * h {
@@ -680,14 +700,15 @@ fn take_off(p: &Pic, deep: &[f32], inset: f32, ground: Ground, rms: f32, area: f
                     open = true;
                 } else if top.px[j][3] >= 0.5 {
                     rim += 1;
-                    weak += (r[j] < low * 1.6) as u32;
+                    weak += (soon[j] < 0.2) as u32;
                 } else if !seen[j] {
                     seen[j] = true;
                     stack.push(j);
                 }
             }
         }
-        if !open && weak * 9 > rim {
+        // (a cell of a faint grid is closed by faint lines all around: that is ground too)
+        if !open && weak * 9 > rim && weak * 5 < rim * 3 {
             for i in part {
                 let c = p.col(i);
                 top.px[i] = [c[0], c[1], c[2], 1.0];
@@ -735,6 +756,35 @@ fn take_off(p: &Pic, deep: &[f32], inset: f32, ground: Ground, rms: f32, area: f
     if !(0.012..0.86).contains(&share) {
         return None;
     }
+    // a faint part in the middle of solid ones belongs to them
+    seen.iter_mut().for_each(|s| *s = false);
+    for s0 in 0..w * h {
+        if seen[s0] || keep[s0] || top.px[s0][3] < 0.5 {
+            continue;
+        }
+        let (mut part, mut solid, mut bare) = (vec![], 0u32, 0u32);
+        stack.push(s0);
+        seen[s0] = true;
+        while let Some(i) = stack.pop() {
+            part.push(i);
+            let (x, y) = (i % w, i / w);
+            for (ok, j) in [(x > 0, i.wrapping_sub(1)), (x + 1 < w, i + 1), (y > 0, i.wrapping_sub(w)), (y + 1 < h, i + w)] {
+                if !ok || top.px[j][3] < 0.5 {
+                    bare += 1;
+                } else if keep[j] {
+                    solid += 1;
+                } else if !seen[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        if solid > bare * 3 {
+            for i in part {
+                keep[i] = true;
+            }
+        }
+    }
     // (with the soft edge around what is kept)
     let mut near: Vec<f32> = keep.iter().map(|k| *k as u32 as f32).collect();
     near = distance(&near, w, h);
@@ -749,8 +799,8 @@ fn take_off(p: &Pic, deep: &[f32], inset: f32, ground: Ground, rms: f32, area: f
             top.px[i] = [0.0; 4];
         }
     }
-    // a ground that is full of faint things is a picture
-    if printed > area * 0.09 {
+    // a ground that is full of faint things, or a restless one, is a picture
+    if printed > area * if rms > 0.015 { 0.045 } else if rms > 0.006 { 0.09 } else { 0.18 } {
         return None;
     }
     let touches = ring.iter().filter(|&&i| top.px[i][3] > 0.5).count() as f32 / ring.len() as f32;
@@ -1102,6 +1152,99 @@ fn render(s: &Scene) -> Vec<u8> {
 #[derive(Default, Clone, Debug)]
 pub struct Notes(pub String);
 
+/// Is this hardly more than a coloured tile (a Store app's icon can be a tiny sign on one), or
+/// a very small picture?
+pub fn meagre(w: usize, h: usize, px: &[u8]) -> bool {
+    let p = Pic::from_bgra(w, h, px);
+    let Some(b) = bounds(w, h, |i| p.px[i][3] >= 0.5) else { return true };
+    let side = b.w().max(b.h());
+    if side <= 64 {
+        return true;
+    }
+    // the colour of the rim, and how far what differs from it reaches
+    let rim: Vec<usize> = (b.x0 + 4..=b.x1 - 4).flat_map(|x| [(b.y0 + 3) * w + x, (b.y1 - 3) * w + x]).filter(|&i| p.px[i][3] > 0.9).collect();
+    let mut c = [0.0; 3];
+    for &i in &rim {
+        let q = p.col(i);
+        for k in 0..3 {
+            c[k] += q[k] / rim.len() as f32;
+        }
+    }
+    if rim.len() < side || rim.iter().any(|&i| far_off(p.col(i), c) > 0.12) {
+        return false;
+    }
+    let inner = bounds(w, h, |i| p.px[i][3] < 0.9 && i % w > b.x0 + 24 && i % w + 24 < b.x1 && i / w > b.y0 + 24 && i / w + 24 < b.y1 || p.px[i][3] > 0.9 && far_off(p.col(i), c) > 0.2);
+    inner.is_none_or(|i| i.w().max(i.h()) * 5 < side * 2)
+}
+
+/// The plate for a white symbol with a little of one strong colour in it: that colour, darker
+/// towards the bottom. None if there are several, or hardly any.
+fn accent(p: &Pic) -> Option<(V3, V3)> {
+    let (mut all, mut n, mut hues) = (0.0, 0.0, [0f32; 24]);
+    let mut sums = [[0f32; 3]; 24];
+    for i in 0..p.w * p.h {
+        if p.px[i][3] < 0.8 {
+            continue;
+        }
+        n += 1.0;
+        let c = p.col(i);
+        let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+        let d = hi - lo;
+        if d < 0.35 {
+            continue;
+        }
+        let hue = if hi == c[0] { (c[1] - c[2]) / d } else if hi == c[1] { 2.0 + (c[2] - c[0]) / d } else { 4.0 + (c[0] - c[1]) / d };
+        let b = ((hue + 6.0) * 4.0) as usize % 24;
+        hues[b] += d;
+        all += d;
+        for k in 0..3 {
+            sums[b][k] += c[k] * d;
+        }
+    }
+    // (a colour spreads over five of the bins; what lies between orange and lime makes an ugly plate)
+    let near = |b: usize| (22..27).map(move |k| (b + k) % 24);
+    let b = (0..24).filter(|b| !(1..7).contains(b)).max_by(|a, b| near(*a).map(|i| hues[i]).sum::<f32>().total_cmp(&near(*b).map(|i| hues[i]).sum()))?;
+    let w: f32 = near(b).map(|i| hues[i]).sum();
+    if all < n * 0.02 || w < all * 0.44 {
+        return None;
+    }
+    let mut c = [0.0; 3];
+    for i in near(b) {
+        for k in 0..3 {
+            c[k] += sums[i][k] / w;
+        }
+    }
+    // (dark enough for white to stand out)
+    let k = (0.42 / lum(c)).min(1.0);
+    let c = [c[0] * k, c[1] * k, c[2] * k];
+    Some(([c[0] * 0.72, c[1] * 0.72, c[2] * 0.78], mix3(c, [1.0; 3], 0.12)))
+}
+
+/// A letter (its coverage, `w` x `h`) standing on a plate, for apps without an icon of their
+/// own. `name` picks the colour, the same one ui::generic_icon() has for it.
+pub fn letter(name: &str, w: usize, h: usize, cover: &[u8]) -> Vec<u8> {
+    const TILES: [(u32, u32); 10] = [
+        (0x6ac4ff, 0x0a7aff),
+        (0x8d8bff, 0x5856d6),
+        (0xd58cff, 0xa64fd8),
+        (0xff7aa0, 0xff2d55),
+        (0xff8a7a, 0xf2382d),
+        (0xffbe55, 0xff9500),
+        (0x6be38a, 0x26b14c),
+        (0x5fd8d2, 0x1fa6bb),
+        (0xb3b3bb, 0x62626d),
+        (0xcfae88, 0x9b7a55),
+    ];
+    let hash = name.trim().to_lowercase().encode_utf16().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
+    let (top, bottom) = TILES[hash as usize % TILES.len()];
+    let mut p = Pic::new(w, h);
+    for (q, a) in p.px.iter_mut().zip(cover) {
+        *q = [*a as f32 / 255.0; 4];
+    }
+    let top = Scene { plate: Plate::Fade(hex(bottom), hex(top)), print: None, top: p.place(N, w as f32 / 2.0, h as f32 / 2.0, 1.0), high: 13.0, round: 6.0, bold: 0.8, pillow: 6.0 };
+    render(&top)
+}
+
 /// Any icon (straight-alpha BGRA) as a finished one: N x N, premultiplied BGRA.
 pub fn normalize(w: usize, h: usize, px: &[u8]) -> Option<Vec<u8>> {
     make(w, h, px).map(|x| x.0)
@@ -1129,8 +1272,14 @@ fn make(w: usize, h: usize, px: &[u8]) -> Option<(Vec<u8>, Notes)> {
             let k = if square { k } else { (HALF + 0.5) / (side / 2.0 - s.inset) };
             let f = bounds(w, h, |i| s.top.px[i][3] > 0.5)?;
             let m = f.w().max(f.h()) as f32 * k / (2.0 * HALF);
-            // (a tiny symbol on a big plate, as Windows' own tiles have it, grows to a Mac's size)
-            let grow = if m < 0.5 && s.touches == 0.0 && s.print.is_none() { (0.56 / m).min(1.6) } else { 1.0 };
+            // (a tiny symbol on a big plate, as Windows' own tiles have it, grows to a Mac's size,
+            // one that nearly fills it keeps clear of the rounded edge)
+            let grow = match m {
+                _ if s.touches > 0.0 || s.seen.printed > 0.05 => 1.0,
+                m if m < 0.5 => (0.56 / m).min(1.6),
+                m if m > 0.8 => (0.8 + (m - 0.8) * 0.3) / m,
+                _ => 1.0,
+            };
             note += &format!(" split inset {:.0} top {:.2} touches {:.2} rms {:.3} share {:.2} printed {:.3}", s.inset, m, s.touches, s.seen.rms, s.seen.share, s.seen.printed);
             // a symbol that runs into the rim of a disc runs on to the rim of the plate
             let lay = |p: Pic| if shape == Outline::Disc && s.touches > 0.0 { p.place(N, cx, cy, k).stretch() } else { p.place(N, cx, cy, k * grow) };
@@ -1159,6 +1308,7 @@ fn make(w: usize, h: usize, px: &[u8]) -> Option<(Vec<u8>, Notes)> {
         }
     }
     let light = n > 0.0 && l / n > 0.82;
+    let accent = if light { accent(&p) } else { None };
     let mut k = N as f32 * 0.66 / side;
     if small {
         k = k.min(3.2);
@@ -1167,9 +1317,13 @@ fn make(w: usize, h: usize, px: &[u8]) -> Option<(Vec<u8>, Notes)> {
     if small && k > 1.3 {
         crisp(&mut top, k);
     }
-    note += if light { " on dark" } else { " on light" };
+    note += if accent.is_some() { " on its accent" } else if light { " on dark" } else { " on light" };
     let scene = Scene {
-        plate: if light { Plate::Fade(hex(0x232328), hex(0x56565f)) } else { Plate::Fade(hex(0xe2e4eb), hex(0xffffff)) },
+        plate: match accent {
+            Some((a, b)) => Plate::Fade(a, b),
+            _ if light => Plate::Fade(hex(0x232328), hex(0x56565f)),
+            _ => Plate::Fade(hex(0xe2e4eb), hex(0xffffff)),
+        },
         print: None,
         top,
         high: 12.0,
@@ -1233,13 +1387,14 @@ fn preview(out: &std::path::Path, only: Option<&str>) {
     use crate::gfx::{Align, C, R};
     let _ = std::fs::create_dir_all(out);
     let Ok(gpu) = crate::gfx::Gpu::new() else { return };
-    let mut list: Vec<(String, usize, usize, Vec<u8>)> = vec![];
+    let mut list: Vec<(String, usize, usize, Vec<u8>, super::icons::Raw)> = vec![];
     for (n, a) in super::apps::read_index().iter().enumerate() {
         if only.is_some_and(|o| !o.split(',').any(|x| a.name.to_lowercase().contains(&x.to_lowercase()))) {
             continue;
         }
-        if let Some((w, h, px)) = unsafe { super::icons::jumbo(&a.icon_src) } {
-            list.push((format!("{n} {}", a.name), w as usize, h as usize, px));
+        let (old, new) = unsafe { (super::icons::jumbo(&a.icon_src), super::icons::Raw::of(&a.icon_src)) };
+        if let (Some((w, h, px)), Some(raw)) = (old, new) {
+            list.push((format!("{n} {}", a.name), w as usize, h as usize, px, raw));
         }
     }
     let _ = studio();
@@ -1251,10 +1406,13 @@ fn preview(out: &std::path::Path, only: Option<&str>) {
             .map(|part| {
                 s.spawn(move || {
                     part.iter()
-                        .map(|(_, w, h, px)| {
+                        .map(|(_, w, h, px, raw)| {
                             let old = before(*w, *h, px);
                             let t = std::time::Instant::now();
-                            let new = make(*w, *h, px);
+                            let new = match raw {
+                                super::icons::Raw::Picture(w, h, px) => make(*w as usize, *h as usize, px),
+                                r => r.finish().map(|p| (p, Notes("letter".into()))),
+                            };
                             (old, new, t.elapsed().as_secs_f32() * 1000.0)
                         })
                         .collect::<Vec<_>>()
