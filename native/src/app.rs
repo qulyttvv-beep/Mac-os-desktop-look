@@ -2,6 +2,7 @@
 // something to do (input, a timer, an animation frame), and the glue between the shell
 // pieces (menu bar, Dock, popups, Spotlight, Launchpad, widgets), the system and the
 // live wallpaper running on its own thread.
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use serde_json::{json, Value};
@@ -199,12 +200,20 @@ impl Worker {
 // ------------------------------------------------------------------ Win key hook
 static mut HOOK: HHOOK = HHOOK(std::ptr::null_mut());
 static mut HOOK_NOTIFY: isize = 0;
-static HOOK_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static mut WIN_DOWN: bool = false;
-static mut COMBO: bool = false;
+static HOOK_ON: AtomicBool = AtomicBool::new(false);
+static WIN_DOWN: AtomicBool = AtomicBool::new(false);
+static COMBO: AtomicBool = AtomicBool::new(false); // another key went down with it
 /// Keys that do something here together with the Windows key, a bit for each.
-static HOT: [std::sync::atomic::AtomicU32; 8] = [const { std::sync::atomic::AtomicU32::new(0) }; 8];
-static mut HOT_DOWN: u32 = 0;
+static HOT: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+static HOT_DOWN: AtomicU32 = AtomicU32::new(0);
+
+/// A key let go where the hook cannot see it (the lock screen above all) must not count as
+/// held afterwards: "1" typed after Win+L is a 1.
+fn forget_keys() {
+    WIN_DOWN.store(false, Relaxed);
+    COMBO.store(false, Relaxed);
+    HOT_DOWN.store(0, Relaxed);
+}
 
 /// Take these keys (with the Windows key held, alone or with Shift) instead of Windows.
 fn set_hot(keys: &[u32]) {
@@ -213,11 +222,11 @@ fn set_hot(keys: &[u32]) {
         v[(k >> 5) as usize & 7] |= 1 << (k & 31);
     }
     for (a, b) in HOT.iter().zip(v) {
-        a.store(b, std::sync::atomic::Ordering::Relaxed);
+        a.store(b, Relaxed);
     }
 }
 fn is_hot(vk: u32) -> bool {
-    vk < 256 && HOT[(vk >> 5) as usize].load(std::sync::atomic::Ordering::Relaxed) >> (vk & 31) & 1 != 0
+    vk < 256 && HOT[(vk >> 5) as usize].load(Relaxed) >> (vk & 31) & 1 != 0
 }
 
 unsafe extern "system" fn kb_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -226,15 +235,15 @@ unsafe extern "system" fn kb_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if k.flags.0 & 0x10 == 0 {
             let m = w.0 as u32;
             let down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+            let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
             if k.vkCode == 0x5b || k.vkCode == 0x5c {
                 if down {
-                    if !WIN_DOWN {
-                        WIN_DOWN = true;
-                        COMBO = false;
+                    // (its repeats say so again; the state from before this press does not)
+                    if !WIN_DOWN.swap(true, Relaxed) || !(held(VK_LWIN) || held(VK_RWIN)) {
+                        COMBO.store(false, Relaxed);
                     }
                 } else {
-                    let lone = WIN_DOWN && !COMBO && HOOK_ON.load(std::sync::atomic::Ordering::Relaxed);
-                    WIN_DOWN = false;
+                    let lone = WIN_DOWN.swap(false, Relaxed) && !COMBO.load(Relaxed) && HOOK_ON.load(Relaxed);
                     if lone {
                         keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0);
                         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
@@ -243,25 +252,25 @@ unsafe extern "system" fn kb_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         return LRESULT(1);
                     }
                 }
-            } else if down && WIN_DOWN {
-                COMBO = true;
+            } else if down && WIN_DOWN.load(Relaxed) && !(held(VK_LWIN) || held(VK_RWIN)) {
+                // it was let go over a window of an administrator's program
+                WIN_DOWN.store(false, Relaxed);
+            } else if down && WIN_DOWN.load(Relaxed) {
+                COMBO.store(true, Relaxed);
                 games::win_combo(k.vkCode);
-                let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                 if is_hot(k.vkCode) && !held(VK_CONTROL) && !held(VK_MENU) {
-                    let again = HOT_DOWN == k.vkCode;
+                    let again = HOT_DOWN.swap(k.vkCode, Relaxed) == k.vkCode;
                     if !again {
                         // or Windows takes its key for pressed alone, and opens Start
                         keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0);
                         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
                     }
-                    HOT_DOWN = k.vkCode;
                     let how = held(VK_SHIFT) as isize | (again as isize) << 1;
                     let _ = PostMessageW(Some(HWND(HOOK_NOTIFY as *mut _)), WM_APP + M_HOT, WPARAM(k.vkCode as usize), LPARAM(how));
                     return LRESULT(1);
                 }
-            } else if !down && k.vkCode == HOT_DOWN {
+            } else if !down && HOT_DOWN.compare_exchange(k.vkCode, 0, Relaxed, Relaxed).is_ok() {
                 // Windows never saw it go down
-                HOT_DOWN = 0;
                 return LRESULT(1);
             }
         }
@@ -709,7 +718,7 @@ impl App {
         self.games.keep = s.get("games.keep").as_bool().unwrap_or(true);
         self.games.list = s.get("games.fill").as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_lowercase())).collect()).unwrap_or_default();
         self.st.wall_kind = s.get("wallpaper.fluxKind").as_u64().map(|k| k as u32);
-        HOOK_ON.store(s.get("startMenu.winKey").as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
+        HOOK_ON.store(s.get("startMenu.winKey").as_bool().unwrap_or(true), Relaxed);
         self.sync_hot();
         let on = s.get("wallpaper.on").as_bool().unwrap_or(true);
         let scene = s.str("wallpaper.scene");
@@ -1144,6 +1153,7 @@ impl App {
             Ev::Session(code) => {
                 // 7 lock, 8 unlock
                 if *code == 7 || *code == 8 {
+                    forget_keys();
                     self.locked = *code == 7;
                     if let Some(w) = &self.wall {
                         w.send(wall::Cmd::Locked(self.locked));
