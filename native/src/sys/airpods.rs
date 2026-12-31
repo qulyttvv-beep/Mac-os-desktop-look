@@ -145,8 +145,14 @@ pub struct Advert {
     pub worn: Pair,
     /// lying in the case
     pub cased: Pair,
+    /// who speaks: one of the buds, or both when it is a headset
+    pub speaks: Pair,
+    /// who it knows anything about: the other bud only while the two are in touch
+    pub knows: Pair,
     /// lid open? Known only while a bud in the case speaks
     pub lid: Option<bool>,
+    /// counts the lid's openings and closings, 0 to 7
+    pub lids: u8,
     pub colour: u8,
     /// 0 not connected to anything, 4 idle, 5 music, 6 call, 7 ringing, 9 hanging up
     pub link: u8,
@@ -180,7 +186,10 @@ pub fn parse(d: &[u8]) -> Option<Advert> {
         one: Cell::default(),
         worn: Pair::default(),
         cased: Pair::default(),
+        speaks: Pair { left: true, right: true },
+        knows: Pair { left: true, right: true },
         lid: None,
+        lids: b[6] & 7,
         colour: b[7],
         link: b[8],
     };
@@ -211,49 +220,80 @@ pub fn parse(d: &[u8]) -> Option<Advert> {
     // stands, and the two buds do not even agree whose it is
     a.left.charging &= a.cased.left;
     a.right.charging &= a.cased.right;
+    a.speaks = Pair { left, right: !left };
+    // "not worn" about a bud with an unknown battery means only that nothing is known
+    let other = if left { a.right.pct.is_some() || a.worn.right || a.cased.right } else { a.left.pct.is_some() || a.worn.left || a.cased.left };
+    a.knows = Pair { left: left || other, right: !left || other };
     a.lid = (in_case || bit(2)).then(|| b[6] >> 3 & 1 == 0);
     Some(a)
 }
 
 // ------------------------------------------------------------------ following one pair
-/// Weaker than this (dBm) is another desk or another room.
-const FLOOR: i16 = -76;
+/// Weaker than this (dBm) is another room or another flat. A PC under a desk hears a case on
+/// the desk at about -60, across the room at -65 to -75, next door at -85.
+const FLOOR: i16 = -82;
 /// ...while it plays sound for this PC its owner may walk around.
-const FLOOR_IN_USE: i16 = -90;
-/// The case was opened next to the PC.
-const NEAR: i16 = -64;
+const FLOOR_IN_USE: i16 = -92;
+/// The case was opened near the PC.
+const NEAR: i16 = -72;
 /// Windows says this when the radio has not measured the message.
 const NO_SIGNAL: i16 = -127;
-/// Buds in a closed case fall silent: so many seconds without a word mean that it was shut.
-const SHUT: f64 = 12.0;
-/// ...and after this many they are gone.
+/// So many seconds without a word: gone. (Buds in a closed case fall silent.)
 const GONE: f64 = 45.0;
+/// A headset without a case speaks whenever it moves: it is news only after a real absence.
+const GONE_ONE: f64 = 300.0;
 /// How long an address is believed: they change every quarter of an hour or so.
 const KNOWN: f64 = 60.0;
+/// What a bud says about itself outweighs what the other one says for this long.
+const OWN: f64 = 2.5;
+/// The second bud may tell of the same opening this much later.
+const AGAIN: f64 = 20.0;
 
 struct Source {
     addr: u64,
     at: f64,
     rssi: f32,
-    ad: Advert,
 }
+/// A battery and when it was read. Nobody tells everything: a bud knows its own and, while
+/// the two are in touch, the other's; the case only speaks through a bud lying in it.
 #[derive(Clone, Copy, Default)]
 struct Kept {
     cell: Cell,
     at: f64,
 }
 impl Kept {
-    /// A bud knows its own side for certain and the rest from hearsay: an unknown value
-    /// leaves the last one standing for a while.
-    fn hear(&mut self, new: Cell, t: f64, keep: f64) {
+    fn hear(&mut self, new: Cell, t: f64) {
         if new.pct.is_some() {
             *self = Kept { cell: new, at: t };
-        } else if t - self.at > keep {
-            self.cell = Cell::default();
-        } else {
-            self.cell.charging = false;
         }
     }
+    fn fade(&mut self, t: f64, keep: f64) {
+        if t - self.at > keep {
+            self.cell = Cell::default();
+        }
+    }
+    /// Could the battery have come from here to there since? Buds lose ten percent in half
+    /// an hour and win them back in five minutes. After a while nobody can tell.
+    fn fits(&self, c: Cell, t: f64) -> Option<bool> {
+        let age = t - self.at;
+        let (a, b) = (self.cell.pct?, c.pct?);
+        (age < 1800.0).then(|| a.abs_diff(b) as f64 <= 10.0 + 10.0 * (age / 300.0).floor())
+    }
+}
+/// One bud. It speaks for itself from an address of its own.
+#[derive(Clone, Copy, Default)]
+struct Bud {
+    bat: Kept,
+    worn: Option<bool>,
+    /// said once about the ear, not believed yet
+    said: Option<bool>,
+    cased: Option<bool>,
+    /// anything known of it at
+    at: f64,
+    /// spoke for itself at
+    own: Option<f64>,
+    /// what it said about the lid last: open, and its count of openings and closings
+    lids: Option<(bool, u8)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -264,40 +304,41 @@ enum Step {
     Ear(Pair, Pair),
 }
 
-/// One pair, followed through its messages. Each bud speaks from a random address of its own
-/// that changes now and then, and other people have the same model: a new address is believed
-/// when it tells the same story from about the same distance.
+/// One pair, followed through its messages. The addresses are random and change now and then,
+/// and other people have the same model: a new address is believed when it tells the same
+/// story, from not too far away.
 #[derive(Default)]
 struct Follow {
     src: Vec<Source>,
-    last: Option<(Advert, f64)>,
-    left: Kept,
-    right: Kept,
+    /// heard last at
+    last: Option<f64>,
+    bud: [Bud; 2],
     case: Kept,
     one: Kept,
+    /// as the buds in the case say; None when nobody is in there
     lid: Option<bool>,
-    cased: Pair,
-    worn: Option<Pair>,
-    /// what the message before said about the ears, if it said something new
-    said: Option<Pair>,
     colour: u8,
-    /// the lid is open, or the buds are out: the next opening is not news
-    open: bool,
     /// opened at this time, but too far away so far
     opened: Option<f64>,
+    /// the last opening
+    open_at: Option<f64>,
     here: bool,
 }
 
-/// The same pair a moment apart: colour, and batteries within one step of ten.
-fn alike(a: &Advert, b: &Advert) -> bool {
-    let step = |x: Cell, y: Cell| match (x.pct, y.pct) {
-        (Some(x), Some(y)) => x.abs_diff(y) <= 10,
-        _ => true,
-    };
-    a.model == b.model && a.colour == b.colour && step(a.left, b.left) && step(a.right, b.right) && step(a.case, b.case) && step(a.one, b.one)
-}
-
 impl Follow {
+    fn worn(&self) -> Pair {
+        Pair { left: self.bud[0].worn == Some(true), right: self.bud[1].worn == Some(true) }
+    }
+    fn cased(&self) -> Pair {
+        Pair { left: self.bud[0].cased == Some(true), right: self.bud[1].cased == Some(true) }
+    }
+
+    /// Is this message from the pair as it was when it was last heard? None: can't tell.
+    fn fits(&self, ad: &Advert, t: f64) -> Option<bool> {
+        let known = [self.bud[0].bat.fits(ad.left, t), self.bud[1].bat.fits(ad.right, t), self.case.fits(ad.case, t), self.one.fits(ad.one, t), (self.last.is_some() && self.colour != ad.colour).then_some(false)];
+        known.into_iter().flatten().reduce(|a, b| a && b)
+    }
+
     /// Is this message from the pair we follow?
     fn ours(&mut self, addr: u64, rssi: i16, ad: &Advert, in_use: bool, t: f64) -> bool {
         self.src.retain(|s| t - s.at < KNOWN);
@@ -306,30 +347,32 @@ impl Follow {
             if rssi != NO_SIGNAL {
                 s.rssi += (rssi as f32 - s.rssi) * 0.3;
             }
-            (s.at, s.ad) = (t, *ad);
+            s.at = t;
             return true;
         }
         if rssi == NO_SIGNAL {
             return false;
         }
-        let known = self.src.iter().max_by(|a, b| a.at.total_cmp(&b.at));
-        let same = match known {
-            Some(s) => alike(&s.ad, ad),
-            None => self.last.is_none_or(|(l, at)| t - at < 1800.0 && alike(&l, ad)),
+        let fits = self.fits(ad, t);
+        let floor = if in_use { FLOOR_IN_USE } else { FLOOR };
+        let ok = match self.src.iter().max_by(|a, b| a.at.total_cmp(&b.at)) {
+            // the other bud, or the same one with its next address
+            Some(_) if fits != Some(false) => rssi >= floor,
+            // another story while ours speaks: somebody else's. It takes over only when ours
+            // has been quiet for a while and this one is much closer
+            Some(s) => !in_use && t - s.at > 10.0 && rssi >= NEAR && rssi as f32 > s.rssi + 10.0,
+            // nothing for a minute: ours when the story goes on, or when it is close (a long
+            // charge changes the story)
+            None if in_use => rssi >= if fits == Some(false) { FLOOR } else { floor },
+            None => rssi >= if fits == Some(true) { floor } else { NEAR },
         };
-        if !same {
-            // somebody else's, or ours after a long charge: believed only close by, and never
-            // over a pair that is still speaking
-            let quiet = known.is_none_or(|s| t - s.at > 10.0 && rssi as f32 > s.rssi + 10.0);
-            if in_use || !quiet || rssi < NEAR {
-                return false;
+        if ok {
+            if fits == Some(false) {
+                *self = Follow::default();
             }
-            self.src.clear();
-        } else if rssi < if in_use { FLOOR_IN_USE } else { FLOOR } {
-            return false;
+            self.src.push(Source { addr, at: t, rssi: rssi as f32 });
         }
-        self.src.push(Source { addr, at: t, rssi: rssi as f32, ad: *ad });
-        true
+        ok
     }
 
     fn hear(&mut self, addr: u64, rssi: i16, ad: &Advert, in_use: bool, t: f64) -> Vec<Step> {
@@ -337,34 +380,34 @@ impl Follow {
             return vec![];
         }
         let before = self.view();
-        let fresh = self.last.is_none_or(|(_, at)| t - at > GONE);
-        self.last = Some((*ad, t));
+        let single = ad.speaks == Pair { left: true, right: true };
+        let fresh = self.last.is_none_or(|at| t - at > if single { GONE_ONE } else { GONE });
+        self.last = Some(t);
         self.colour = ad.colour;
-        self.left.hear(ad.left, t, 20.0);
-        self.right.hear(ad.right, t, 20.0);
-        self.case.hear(ad.case, t, 900.0);
-        self.one.hear(ad.one, t, 60.0);
-        self.cased = ad.cased;
-        self.lid = ad.lid;
+        self.here = true;
+        self.case.hear(ad.case, t);
+        self.one.hear(ad.one, t);
         let mut out = vec![];
-        // the lid: open after closed, or after a silence
-        let single = model(ad.model).is_some_and(|m| m.one);
-        match ad.lid {
-            _ if single => {
-                // no lid to speak of: the headset itself appeared
-                if fresh {
-                    self.opened = Some(t);
-                }
+
+        // the lid, from a bud in the case. A lid that opens is news; a bud that is put back
+        // into the open case is not
+        if single {
+            if fresh {
+                self.opened = Some(t);
             }
-            Some(true) => {
-                if !self.open {
-                    self.opened = Some(t);
-                }
-                self.open = true;
+        } else if let Some(open) = ad.lid {
+            let b = &mut self.bud[ad.speaks.right as usize];
+            let put_back = b.cased == Some(false) && t - b.at < GONE;
+            // it closed and opened again, and we missed the first half
+            let moved = b.lids.replace((open, ad.lids)).is_some_and(|(o, n)| o && n != ad.lids) && self.open_at.is_none_or(|at| t - at > AGAIN);
+            if !open {
+                self.opened = None;
+            } else if put_back {
+                self.open_at = Some(t);
+            } else if fresh || self.lid != Some(true) || moved {
+                (self.opened, self.open_at) = (Some(t), Some(t));
             }
-            Some(false) => (self.open, self.opened) = (false, None),
-            // out of the case: putting them back must not count as opening it
-            None => self.open = true,
+            self.lid = Some(open);
         }
         if let Some(at) = self.opened {
             if rssi >= NEAR && rssi != NO_SIGNAL {
@@ -374,17 +417,39 @@ impl Follow {
                 self.opened = None;
             }
         }
-        // the ears: two messages in a row have to agree
-        match self.worn {
-            None => self.worn = Some(ad.worn),
-            Some(w) if w == ad.worn => self.said = None,
-            Some(w) if self.said == Some(ad.worn) => {
-                (self.worn, self.said) = (Some(ad.worn), None);
-                out.push(Step::Ear(w, ad.worn));
+
+        // the buds. What one says about the ear has to be said twice in a row
+        let (mut was, mut changed) = (self.worn(), false);
+        for (i, (cell, own, known, in_ear, cased)) in [(ad.left, ad.speaks.left, ad.knows.left, ad.worn.left, ad.cased.left), (ad.right, ad.speaks.right, ad.knows.right, ad.worn.right, ad.cased.right)].into_iter().enumerate() {
+            let b = &mut self.bud[i];
+            if own {
+                b.own = Some(t);
+            } else if !known || b.own.is_some_and(|at| t - at < OWN) {
+                continue;
             }
-            Some(_) => self.said = Some(ad.worn),
+            b.at = t;
+            b.bat.hear(cell, t);
+            b.cased = Some(cased);
+            if !cased {
+                (b.bat.cell.charging, b.lids) = (false, None);
+            }
+            match b.worn {
+                None => {
+                    b.worn = Some(in_ear);
+                    *(if i == 0 { &mut was.left } else { &mut was.right }) = in_ear;
+                }
+                Some(w) if w == in_ear => b.said = None,
+                Some(_) if b.said == Some(in_ear) => (b.worn, b.said, changed) = (Some(in_ear), None, true),
+                Some(_) => b.said = Some(in_ear),
+            }
         }
-        self.here = true;
+        if self.bud.iter().all(|b| b.cased == Some(false)) {
+            // nobody is left to say how the lid is
+            self.lid = None;
+        }
+        if changed {
+            out.push(Step::Ear(was, self.worn()));
+        }
         if before != self.view() && !out.contains(&Step::Near) {
             out.insert(0, Step::Update);
         }
@@ -392,34 +457,34 @@ impl Follow {
     }
 
     /// What can be seen of the pair.
-    fn view(&self) -> (Cell, Cell, Cell, Cell, Option<bool>, Pair, Option<Pair>) {
-        (self.left.cell, self.right.cell, self.case.cell, self.one.cell, self.lid, self.cased, self.worn)
+    fn view(&self) -> (Cell, Cell, Cell, Cell, Option<bool>, Pair, Pair) {
+        (self.bud[0].bat.cell, self.bud[1].bat.cell, self.case.cell, self.one.cell, self.lid, self.cased(), self.worn())
     }
 
     /// Time passes without a message.
     fn quiet(&mut self, t: f64) -> Vec<Step> {
-        let Some((_, at)) = self.last.filter(|_| self.here) else { return vec![] };
-        let mut out = vec![];
-        if t - at >= SHUT && (self.open || self.lid == Some(true)) && self.cased.count() > 0 {
-            (self.open, self.opened) = (false, None);
-            if self.lid == Some(true) {
-                self.lid = Some(false);
-                out.push(Step::Update);
-            }
+        if !self.here || self.last.is_none_or(|at| t - at < GONE) {
+            return vec![];
         }
-        if t - at >= GONE {
-            // the batteries stay as the last word; the ears are not known any more
-            (self.here, self.open, self.lid, self.worn, self.said) = (false, false, None, None, None);
-            out.push(Step::Gone);
+        // the batteries stay as the last word; ears and lid are not known any more
+        for b in &mut self.bud {
+            *b = Bud { bat: b.bat, ..Default::default() };
+            b.bat.cell.charging = false;
         }
-        out
+        (self.here, self.lid, self.opened) = (false, None, None);
+        vec![Step::Gone]
+    }
+
+    /// Old numbers are worse than none.
+    fn fade(&mut self, t: f64) {
+        self.bud.iter_mut().for_each(|b| b.bat.fade(t, 1800.0));
+        self.case.fade(t, 7200.0);
+        self.one.fade(t, 1800.0);
     }
 
     /// When `quiet` has something to say next.
     fn due(&self) -> Option<f64> {
-        let (_, at) = self.last.filter(|_| self.here)?;
-        let shut = (self.open || self.lid == Some(true)) && self.cased.count() > 0;
-        Some(at + if shut { SHUT } else { GONE })
+        self.last.filter(|_| self.here).map(|at| at + GONE)
     }
 }
 
@@ -500,6 +565,8 @@ pub struct Pods {
     pub one: Cell,
     pub lid: Option<bool>,
     pub worn: Pair,
+    /// lying in the case
+    pub cased: Pair,
     /// plays sound for this PC (Windows' audio connection, not only Bluetooth)
     pub connected: bool,
     /// heard from in the last seconds
@@ -586,8 +653,8 @@ impl Unit {
         let mut p = Pods { id: h.id, name: h.name.clone(), model: if h.apple { h.product } else { 0 }, shape: h.shape, connected: h.connected, ..Default::default() };
         let f = &self.f;
         if f.last.is_some() {
-            (p.left, p.right, p.case, p.one) = (f.left.cell, f.right.cell, f.case.cell, f.one.cell);
-            (p.lid, p.worn, p.colour, p.near) = (f.lid, f.worn.unwrap_or_default(), f.colour, f.here);
+            (p.left, p.right, p.case, p.one, p.lid, p.cased, p.worn) = f.view();
+            (p.colour, p.near) = (f.colour, f.here);
         }
         // other brands, and Apple's before the first announcement: what Windows was told
         if p.left.pct.is_none() && p.right.pct.is_none() && p.one.pct.is_none() && h.connected {
@@ -613,7 +680,13 @@ struct Core {
     /// connected by a click: the sound should go there
     make_default: Option<GUID>,
     pause: EarPause,
+    /// listening since: what is heard first was there before
+    since: f64,
+    /// ears of the pair in use, before and after
+    ear: Option<(GUID, Pair, Pair)>,
 }
+/// So long after the start of a scan an open case is no news.
+const SETTLE: f64 = 5.0;
 impl Core {
     fn heads(&mut self, new: Vec<Head>, t: f64) -> Vec<PodsEvent> {
         let mut out = vec![];
@@ -651,7 +724,10 @@ impl Core {
     fn advert(&mut self, addr: u64, rssi: i16, ad: &Advert, t: f64) -> Vec<PodsEvent> {
         // the units are sorted: of two pairs of the same model the one in use answers
         let Some(u) = self.units.iter_mut().find(|u| u.head.apple && u.head.product == ad.model) else { return vec![] };
-        let steps = u.f.hear(addr, rssi, ad, u.head.connected, t);
+        let mut steps = u.f.hear(addr, rssi, ad, u.head.connected, t);
+        if t - self.since < SETTLE {
+            steps.iter_mut().filter(|s| **s == Step::Near).for_each(|s| *s = Step::Update);
+        }
         self.steps(ad.model, steps)
     }
 
@@ -664,11 +740,14 @@ impl Core {
                 Step::Near if self.o.card => out.push(PodsEvent::Near(p.clone())),
                 Step::Near | Step::Update => out.push(PodsEvent::Update(p.clone())),
                 Step::Gone => out.push(PodsEvent::Gone(p.id)),
-                Step::Ear(was, is) if p.connected => match is.count().cmp(&was.count()) {
-                    std::cmp::Ordering::Less => out.push(PodsEvent::EarOut(p.clone())),
-                    std::cmp::Ordering::Greater => out.push(PodsEvent::EarIn(p.clone())),
-                    _ => {}
-                },
+                Step::Ear(was, is) if p.connected => {
+                    self.ear = Some((p.id, was, is));
+                    match is.count().cmp(&was.count()) {
+                        std::cmp::Ordering::Less => out.push(PodsEvent::EarOut(p.clone())),
+                        std::cmp::Ordering::Greater => out.push(PodsEvent::EarIn(p.clone())),
+                        _ => {}
+                    }
+                }
                 Step::Ear(..) => {}
             }
         }
@@ -692,6 +771,7 @@ impl Core {
 
     fn tick(&mut self, t: f64) -> Vec<PodsEvent> {
         let mut out = vec![];
+        self.units.iter_mut().for_each(|u| u.f.fade(t));
         let quiet: Vec<(u16, Vec<Step>)> = self.units.iter_mut().filter(|u| u.head.apple).map(|u| (u.head.product, u.f.quiet(t))).filter(|q| !q.1.is_empty()).collect();
         for (m, s) in quiet {
             out.extend(self.steps(m, s));
@@ -1231,7 +1311,7 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, out: Arc<Out>, o: Opts) {
                 if scan.is_none() {
                     let _ = tx.send(Msg::Stopped);
                 }
-                scan_at = f64::INFINITY;
+                (scan_at, core.since) = (f64::INFINITY, t);
             }
         } else {
             scan = None;
@@ -1267,16 +1347,11 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, out: Arc<Out>, o: Opts) {
         match msg {
             Some(Msg::Advert(addr, rssi, ad)) => {
                 fails = 0;
-                let was = core.units.iter().find(|u| u.head.product == ad.model).and_then(|u| u.f.worn).unwrap_or_default();
                 ev = core.advert(addr, rssi, &ad, t);
                 if let Some(PodsEvent::Near(p)) = ev.iter().find(|e| matches!(e, PodsEvent::Near(_))) {
                     *LAST.lock().unwrap() = Some(p.id);
                 }
-                let ear = ev.iter().find_map(|e| match e {
-                    PodsEvent::EarOut(p) | PodsEvent::EarIn(p) => Some((p.id, p.worn)),
-                    _ => None,
-                });
-                if let Some((id, is)) = ear.filter(|_| core.o.ear_pause) {
+                if let Some((id, was, is)) = core.ear.take().filter(|_| core.o.ear_pause) {
                     // asked only now: these take a few milliseconds
                     let (playing, output) = (session(|_, on| on).is_some(), is_output(id));
                     ev.extend(core.pause.ear(was, is, playing, output, t).map(PodsEvent::Press));
@@ -1351,6 +1426,36 @@ pub fn cli(args: &[String]) -> bool {
 
 fn scan_test(secs: f64) {
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    let _ = (|| -> Result<()> {
+        let a = windows::Devices::Bluetooth::BluetoothAdapter::GetDefaultAsync()?.join()?;
+        println!("radio on: {:?}; low energy {}, can listen {}, filters in the radio {}", crate::sys::info::bluetooth(), a.IsLowEnergySupported()?, a.IsCentralRoleSupported()?, a.IsAdvertisementOffloadSupported()?);
+        let show = |n: &str, p: Result<BluetoothLEAdvertisementScanParameters>| match p {
+            Ok(p) => println!("  {n}: listens {:.1} ms of every {:.1} ms", p.ScanWindow().unwrap_or(0) as f32 * 0.625, p.ScanInterval().unwrap_or(0) as f32 * 0.625),
+            Err(e) => println!("  {n}: {:08x}", e.code().0),
+        };
+        show("a new watcher", BluetoothLEAdvertisementWatcher::new()?.ScanParameters());
+        show("beside other radio traffic", BluetoothLEAdvertisementScanParameters::CoexistenceOptimized());
+        show("low latency", BluetoothLEAdvertisementScanParameters::LowLatency());
+        // the same few seconds with both: is anything missed?
+        for low in [false, true] {
+            let n = Arc::new(AtomicU32::new(0));
+            let (n2, w) = (n.clone(), BluetoothLEAdvertisementWatcher::new()?);
+            w.SetScanningMode(BluetoothLEScanningMode::Passive)?;
+            if low {
+                w.SetScanParameters(&BluetoothLEAdvertisementScanParameters::LowLatency()?)?;
+            }
+            w.Received(&TypedEventHandler::new(move |_, _: Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
+                n2.fetch_add(1, Relaxed);
+                Ok(())
+            }))?;
+            w.Start()?;
+            std::thread::sleep(Duration::from_secs_f64((secs / 4.0).max(1.0)));
+            w.Stop()?;
+            println!("  {}: {} messages in {:.1} s", if low { "low latency" } else { "as it comes" }, n.load(Relaxed), (secs / 4.0).max(1.0));
+        }
+        Ok(())
+    })();
+    let secs = secs / 2.0;
     let (tx, rx) = channel::<Option<(u64, i16, u16, Vec<u8>)>>();
     let end = tx.clone();
     let t0 = now();
@@ -1395,6 +1500,8 @@ fn scan_test(secs: f64) {
     let mut kinds = std::collections::BTreeMap::<u8, u32>::new();
     let mut companies = std::collections::BTreeMap::<u16, u32>::new();
     let mut pods: Vec<(u64, Advert, u32, i32, i16)> = vec![];
+    // what each speaker said, without the encrypted part: who, status bytes, first at, count
+    let mut said: Vec<(usize, Vec<u8>, f64, f64, u32)> = vec![];
     let (mut n, mut pairing) = (0, 0);
     while now() - t0 < secs {
         if check.is_none() {
@@ -1425,6 +1532,12 @@ fn scan_test(secs: f64) {
                         Some(p) => (p.1, p.2, p.3, p.4) = (ad, p.2 + 1, p.3 + r as i32, p.4.max(r)),
                         None => pods.push((a, ad, 1, r as i32, r)),
                     }
+                    let who = pods.iter().position(|p| p.0 == a).unwrap_or(0) + 1;
+                    let (b, t) = (d[3..11].to_vec(), now() - t0);
+                    match said.iter_mut().rev().find(|s| s.0 == who) {
+                        Some(s) if s.1 == b => (s.3, s.4) = (t, s.4 + 1),
+                        _ => said.push((who, b, t, t, 1)),
+                    }
                 }
             }
             Ok(None) => {
@@ -1444,6 +1557,9 @@ fn scan_test(secs: f64) {
     let mine: Vec<u16> = look().iter().filter(|h| h.apple).map(|h| h.product).collect();
     for (_, ad, n, sum, max) in &pods {
         println!("  {n} x, {} dBm on average, {max} at best, paired model: {}, {ad:?}", sum / *n as i32, mine.contains(&ad.model));
+    }
+    for (who, b, first, last, n) in &said {
+        println!("  speaker {who}, {first:.1} to {last:.1} s, {n} x: {}", b.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" "));
     }
 }
 
@@ -1615,6 +1731,55 @@ mod tests {
         assert_eq!(shape_of("Something", 6), Shape::Buds);
     }
 
+    /// Recorded next to this PC (AirPods Pro): the left bud leaves the ear and goes into the
+    /// case, where the right one is. Neither knows the other's battery, and the right one
+    /// knows nothing at all about the left one until both lie in the case.
+    #[test]
+    fn a_real_evening() {
+        let mut f = Follow::default();
+        let near = |s: &[Step]| s.contains(&Step::Near);
+        let (l, r) = (0x11, 0x22);
+        // the right one speaks from the closed case, the left one from the ear, in turns
+        let shut = ad("0E 20 40 FA 99 38 00 00");
+        assert_eq!((shut.right, shut.case, shut.lid, shut.cased, shut.knows), (ch(100), pc(90), Some(false), R, R));
+        let ear = ad("0E 20 22 F9 8F 02 00 04");
+        assert_eq!((ear.left, ear.right, ear.case, ear.worn, ear.knows, ear.lid), (pc(90), pc(255), pc(255), L, L, None));
+        let mut ears = 0;
+        for i in 0..20 {
+            let t = i as f64 * 0.7;
+            let s = if i % 3 == 0 { f.hear(l, -67, &ear, true, t) } else { f.hear(r, -64, &shut, true, t) };
+            assert!(!near(&s), "{i}: nothing was opened");
+            ears += s.iter().filter(|s| matches!(s, Step::Ear(..))).count();
+            assert!(i < 2 || s.is_empty(), "{i}: {s:?}, but nothing is new");
+        }
+        assert_eq!(ears, 0, "the bud in the case does not take the other one out of the ear");
+        assert_eq!(f.view(), (pc(90), ch(100), pc(90), Cell::default(), Some(false), R, L));
+        // out of the ear: believed the second time
+        let out = ad("0E 20 20 F9 8F 02 00 04");
+        assert!(f.hear(l, -65, &out, true, 15.4).is_empty());
+        assert_eq!(f.hear(l, -64, &out, true, 16.0), vec![Step::Update, Step::Ear(L, NONE)]);
+        // the case is open and both are in it, as the right one says first...
+        let s = f.hear(r, -62, &ad("0E 20 04 FA 99 31 00 00"), true, 17.6);
+        assert_eq!(s, vec![Step::Near]);
+        // ...and the left one after it
+        assert_eq!(f.hear(l, -65, &ad("0E 20 24 F9 9F 42 00 04"), true, 18.4), vec![Step::Update]);
+        assert_eq!(f.view(), (ch(90), ch(100), pc(90), Cell::default(), Some(true), BOTH, NONE));
+    }
+
+    #[test]
+    fn a_missed_closing() {
+        let mut f = Follow::default();
+        let near = |s: Vec<Step>| s.contains(&Step::Near);
+        let (open1, open3) = (ad("0E 20 54 AA B5 31 00 00"), ad("0E 20 54 AA B5 33 00 00"));
+        assert!(near(f.hear(1, -50, &open1, false, 0.0)));
+        // the other bud counts for itself, and tells of the same opening
+        let other = ad("0E 20 74 AA B5 45 00 00");
+        assert!(!near(f.hear(2, -50, &other, false, 1.0)) && !near(f.hear(2, -50, &ad("0E 20 74 AA B5 47 00 00"), false, 9.0)));
+        assert!(!near(f.hear(1, -50, &open1, false, 30.0)));
+        assert!(near(f.hear(1, -50, &open3, false, 31.0)), "closed and opened again unheard");
+        assert!(!near(f.hear(2, -50, &ad("0E 20 74 AA B5 41 00 00"), false, 32.0)), "the same opening again");
+    }
+
     const OPEN: &str = "0E 20 54 AA B5 31 00 00";
     const CLOSED: &str = "0E 20 54 AA B5 39 00 00";
     const WORN: &str = "0E 20 2B AA 8F 01 00 05";
@@ -1631,26 +1796,32 @@ mod tests {
         // shut and opened again
         assert!(!near(f.hear(1, -50, &ad(CLOSED), false, 16.0)));
         assert!(near(f.hear(1, -50, &ad(OPEN), false, 17.0)));
-        // silence counts as shutting it
-        assert_eq!(f.due(), Some(29.0));
+        // quiet for a while in the open case: no news either
+        assert_eq!(f.due(), Some(17.0 + GONE));
         assert!(f.quiet(20.0).is_empty());
-        assert_eq!(f.quiet(29.1), vec![Step::Update]);
-        assert_eq!(f.lid, Some(false));
-        assert!(near(f.hear(1, -50, &ad(OPEN), false, 30.0)));
+        assert!(!near(f.hear(1, -50, &ad(OPEN), false, 45.0)));
         // taken out, worn, and put back into the open case: no news
-        assert!(!near(f.hear(1, -50, &ad(WORN), false, 33.0)));
-        assert!(!near(f.hear(1, -50, &ad("0E 20 53 AA 95 33 00 05"), false, 34.0)));
-        assert!(!near(f.hear(1, -50, &ad(OPEN), false, 35.0)));
+        assert!(!near(f.hear(1, -50, &ad(WORN), false, 48.0)));
+        assert_eq!(f.lid, None, "both are out: nobody knows");
+        assert!(!near(f.hear(1, -50, &ad("0E 20 53 AA 95 33 00 05"), false, 49.0)));
+        assert!(!near(f.hear(1, -50, &ad(OPEN), false, 50.0)));
         // gone, and back in a pocket that opens far away: only close by counts
-        assert_eq!(f.quiet(90.0), vec![Step::Update, Step::Gone]);
-        assert_eq!(f.due(), None);
-        assert!(!near(f.hear(3, -72, &ad(OPEN), false, 100.0)));
-        assert!(near(f.hear(3, -55, &ad(OPEN), false, 103.0)));
+        assert_eq!(f.quiet(100.0), vec![Step::Gone]);
+        assert_eq!((f.due(), f.lid, f.worn()), (None, None, NONE));
+        assert!(!near(f.hear(3, -80, &ad(OPEN), false, 110.0)));
+        assert!(near(f.hear(3, -55, &ad(OPEN), false, 113.0)));
         // opened far away and carried here half a minute later: too late
-        f.hear(3, -72, &ad(CLOSED), false, 110.0);
-        assert!(!near(f.hear(3, -72, &ad(OPEN), false, 111.0)));
-        assert!(!near(f.hear(3, -72, &ad(OPEN), false, 121.0)));
-        assert!(!near(f.hear(3, -50, &ad(OPEN), false, 122.0)));
+        f.hear(3, -80, &ad(CLOSED), false, 120.0);
+        assert!(!near(f.hear(3, -80, &ad(OPEN), false, 121.0)));
+        assert!(!near(f.hear(3, -80, &ad(OPEN), false, 131.0)));
+        assert!(!near(f.hear(3, -50, &ad(OPEN), false, 132.0)));
+        // a headset has no lid: it is news when it was away for real
+        let mut f = Follow::default();
+        let max = ad("0A 20 02 05 80 04 0F 44");
+        assert!(near(f.hear(1, -50, &max, false, 0.0)) && !near(f.hear(1, -50, &max, false, 1.0)));
+        f.quiet(60.0);
+        assert!(!near(f.hear(1, -50, &max, false, 100.0)), "it only lay still");
+        assert!(near(f.hear(1, -50, &max, false, 500.0)));
     }
 
     #[test]
@@ -1663,7 +1834,7 @@ mod tests {
         // the same model with other batteries, stronger, while ours still speaks
         let other = ad("0E 20 2B 33 8F 01 00 05");
         assert!(f.hear(2, -40, &other, false, 2.0).is_empty());
-        assert_eq!(f.left.cell.pct, Some(100));
+        assert_eq!(f.bud[0].bat.cell.pct, Some(100));
         // our own other bud, and ours after its address changed, one step emptier
         assert!(f.ours(3, -58, &ad(WORN), false, 3.0));
         assert!(f.ours(4, -58, &ad("0E 20 2B A9 8F 01 00 05"), false, 4.0));
@@ -1672,6 +1843,7 @@ mod tests {
         // ours has been quiet for a while, a much stronger other pair takes over...
         assert!(!f.ours(2, -60, &other, false, 20.0), "not much stronger");
         assert!(f.ours(2, -30, &other, false, 21.0));
+        assert_eq!(f.bud[0].bat.cell.pct, None, "nothing of the old pair is left");
         // ...but never over a pair that plays for this PC
         let mut f = Follow::default();
         f.hear(1, -50, &ad(WORN), true, 1.0);
@@ -1679,39 +1851,57 @@ mod tests {
         assert!(f.ours(5, -88, &ad(WORN), true, 31.0), "its owner went to the kitchen");
         // another colour is another pair
         assert!(!f.ours(6, -40, &ad("0E 20 2B AA 8F 01 01 05"), true, 32.0));
+        // ours again after hours of silence, with other batteries: believed from close by,
+        // and from the whole flat while it is in use
+        assert!(!f.ours(7, -85, &other, true, 700.0) && f.ours(7, -80, &other, true, 701.0));
+        assert!(f.ours(8, -90, &ad(WORN), true, 9000.0));
+        let mut f = Follow::default();
+        f.hear(1, -50, &ad(WORN), false, 1.0);
+        assert!(!f.ours(7, -80, &other, false, 700.0) && f.ours(7, -70, &other, false, 701.0));
+        assert!(!f.ours(8, -80, &ad(WORN), false, 9000.0) && f.ours(8, -70, &ad(WORN), false, 9001.0));
+        // charged for ten minutes in between: still the same story, also from further away
+        let mut f = Follow::default();
+        f.hear(1, -50, &other, false, 1.0);
+        assert!(f.ours(8, -80, &ad("0E 20 2B 55 8F 01 00 05"), false, 640.0));
     }
 
     #[test]
     fn batteries_are_kept() {
         let mut f = Follow::default();
         f.hear(1, -50, &ad(OPEN), false, 0.0);
-        assert_eq!((f.case.cell, f.left.cell), (pc(50), ch(100)));
-        // out of the case nobody knows its battery: the last word stands, without the bolt
+        assert_eq!((f.case.cell, f.bud[0].bat.cell), (pc(50), ch(100)));
+        // out of the case nobody knows its battery: the last word stands, and the buds lose
+        // their bolts
         assert!(f.hear(1, -50, &ad(WORN), false, 5.0).contains(&Step::Update));
-        assert_eq!((f.case.cell, f.left.cell), (pc(50), pc(100)));
-        // the left one fell silent
+        assert_eq!((f.case.cell, f.bud[0].bat.cell), (pc(50), pc(100)));
+        // the left one fell silent: its last word stands, for half an hour
         let r = ad("0E 20 00 FA 8F 02 00 04");
         f.hear(1, -50, &r, false, 10.0);
-        assert_eq!(f.left.cell, pc(100));
-        for i in 0..5 {
-            f.hear(1, -50, &r, false, 20.0 + i as f64 * 3.0);
-        }
-        assert_eq!((f.left.cell, f.right.cell), (Cell::default(), pc(100)));
+        f.fade(1500.0);
+        assert_eq!(f.bud[0].bat.cell, pc(100));
+        f.hear(1, -50, &r, false, 1800.0);
+        f.fade(1810.0);
+        assert_eq!((f.bud[0].bat.cell, f.bud[1].bat.cell, f.case.cell), (Cell::default(), pc(100), pc(50)));
         // nothing new: nothing said
-        assert!(f.hear(1, -50, &r, false, 40.0).is_empty());
+        assert!(f.hear(1, -50, &r, false, 1811.0).is_empty());
     }
 
     #[test]
     fn ears_need_two_messages() {
         let mut f = Follow::default();
         f.hear(1, -50, &ad(WORN), true, 0.0);
-        assert!(f.hear(1, -50, &ad(LEFT_OUT), true, 1.0).is_empty(), "one message is not enough");
-        assert!(f.hear(2, -50, &ad(WORN), true, 1.1).is_empty(), "the other bud does not know yet");
-        assert!(f.hear(1, -50, &ad(LEFT_OUT), true, 1.2).is_empty());
-        assert_eq!(f.hear(2, -50, &ad(LEFT_OUT), true, 1.3), vec![Step::Update, Step::Ear(BOTH, R)]);
-        assert!(f.hear(1, -50, &ad(LEFT_OUT), true, 1.4).is_empty());
-        f.hear(1, -50, &ad(WORN), true, 2.0);
-        assert_eq!(f.hear(1, -50, &ad(WORN), true, 2.1), vec![Step::Update, Step::Ear(R, BOTH)]);
+        // the right bud says that the left one is out
+        assert!(f.hear(2, -50, &ad(LEFT_OUT), true, 4.0).is_empty(), "one message is not enough");
+        assert!(f.hear(1, -50, &ad(WORN), true, 4.1).is_empty(), "the left one says it is not");
+        assert!(f.hear(2, -50, &ad(LEFT_OUT), true, 4.2).is_empty(), "and it should know");
+        assert!(f.hear(2, -50, &ad(LEFT_OUT), true, 4.3).is_empty());
+        // the left one fell silent: now the right one's word counts, said twice
+        assert!(f.hear(2, -50, &ad(LEFT_OUT), true, 7.0).is_empty());
+        assert_eq!(f.hear(2, -50, &ad(LEFT_OUT), true, 7.1), vec![Step::Update, Step::Ear(BOTH, R)]);
+        assert!(f.hear(2, -50, &ad(LEFT_OUT), true, 7.2).is_empty());
+        // back in, by its own words
+        f.hear(1, -50, &ad(WORN), true, 8.0);
+        assert_eq!(f.hear(1, -50, &ad(WORN), true, 8.1), vec![Step::Update, Step::Ear(R, BOTH)]);
     }
 
     #[test]
@@ -1769,7 +1959,7 @@ mod tests {
         Head { id: GUID::from_u128(n), name: format!("Test {n}"), apple, product, shape: Shape::Tips, connected, last, battery: None }
     }
     fn core(o: Opts, h: Vec<Head>) -> Core {
-        let mut c = Core { o, ..Default::default() };
+        let mut c = Core { o, since: -100.0, ..Default::default() };
         assert!(c.heads(h, 0.0).is_empty(), "the first look tells nothing");
         c
     }
@@ -1788,6 +1978,10 @@ mod tests {
         assert_eq!(names(&ev), ["Near"]);
         let PodsEvent::Near(p) = &ev[0] else { unreachable!() };
         assert_eq!((p.left, p.case, p.lid, p.near, p.connected, p.model), (ch(100), pc(50), Some(true), true, false, 0x200e));
+        // it stood open before the shell started to listen
+        let mut c = Core { since: 1.0, ..core(ALL, vec![head(2, true, 0x200e, false, 2)]) };
+        assert_eq!(names(&c.advert(1, -50, &ad(OPEN), 2.0)), ["Update"]);
+        assert!(!names(&c.advert(1, -50, &ad(OPEN), 9.0)).contains(&"Near".into()));
         // the card is off: nobody has to know, and without a connected pair nobody listens
         let mut c = core(Opts { card: false, ..ALL }, vec![head(2, true, 0x200e, false, 2)]);
         assert!(!c.wants_scan());
