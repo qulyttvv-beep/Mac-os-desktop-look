@@ -1,89 +1,1154 @@
-// App icons in relief: what icons.rs normalizes, lit and shaded as solid objects.
-use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::Shell::*;
-use crate::util::WStr;
+// App icons in relief: what Windows has for an app (a flat picture on a tile, on a disc or on
+// nothing) becomes a solid object, lit by the same studio the shell's own icons were rendered
+// in (tools/icons/common.hlsl). First the picture is taken apart: which plate it stands on,
+// and what stands on the plate. Then both get a height, and light, shadow and shine follow
+// from that. Everything on the CPU, on the icon thread.
+use std::sync::OnceLock;
 
-unsafe fn bitmap_pixels(hb: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
-    let mut bm = BITMAP::default();
-    GetObjectW(hb.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as _));
-    let (w, h) = (bm.bmWidth.max(1) as u32, bm.bmHeight.abs().max(1) as u32);
-    let hdc = GetDC(None);
-    let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w as i32, biHeight: -(h as i32), biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
-    let mut px = vec![0u8; (w * h * 4) as usize];
-    let ok = GetDIBits(hdc, hb, 0, h, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS) != 0;
-    ReleaseDC(None, hdc);
-    ok.then_some((w, h, px))
+/// The size of the picture, and the plate's share of it.
+pub const N: usize = 256;
+pub const SHAPE: f32 = 0.92;
+/// Half the plate, px.
+const HALF: f32 = N as f32 * SHAPE / 2.0;
+const MID: f32 = N as f32 / 2.0;
+
+type V3 = [f32; 3];
+
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+fn mix3(a: V3, b: V3, t: f32) -> V3 {
+    [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)]
+}
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn unit(a: V3) -> V3 {
+    let l = dot(a, a).sqrt().max(1e-9);
+    [a[0] / l, a[1] / l, a[2] / l]
+}
+fn lum(c: V3) -> f32 {
+    c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
+}
+fn hex(c: u32) -> V3 {
+    [((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0]
 }
 
-unsafe fn factory(name: &str, size: i32, flags: SIIGBF) -> Option<(u32, u32, Vec<u8>)> {
-    let n = WStr::new(name);
-    let f: IShellItemImageFactory = SHCreateItemFromParsingName(n.pcwstr(), None).ok()?;
-    let hb = f.GetImage(SIZE { cx: size, cy: size }, flags).ok()?;
-    let r = bitmap_pixels(hb);
-    let _ = DeleteObject(hb.into());
-    r
+/// sRGB -> light and light -> what the screen shows: as it is up to 0.8, then a soft shoulder,
+/// so that a white symbol has room for a highlight.
+struct Curves {
+    lin: Vec<f32>,
+    dev: Vec<f32>,
+}
+const LIGHT_MAX: f32 = 2.0;
+fn curves() -> &'static Curves {
+    static C: OnceLock<Curves> = OnceLock::new();
+    C.get_or_init(|| Curves {
+        lin: (0..=1024).map(|i| (i as f32 / 1024.0).powf(2.2)).collect(),
+        dev: (0..=2048)
+            .map(|i| {
+                let x = i as f32 / 2048.0 * LIGHT_MAX;
+                let y = if x < 0.8 { x } else { 0.8 + 0.2 * (1.0 - (-(x - 0.8) / 0.2).exp()) };
+                y.powf(1.0 / 2.2)
+            })
+            .collect(),
+    })
+}
+fn look_up(t: &[f32], x: f32) -> f32 {
+    let f = x.clamp(0.0, 1.0) * (t.len() - 1) as f32;
+    let i = (f as usize).min(t.len() - 2);
+    mix(t[i], t[i + 1], f - i as f32)
+}
+fn lin(c: V3) -> V3 {
+    let t = &curves().lin;
+    [look_up(t, c[0]), look_up(t, c[1]), look_up(t, c[2])]
+}
+/// A highlight keeps some of its hue instead of clipping channel by channel.
+fn develop(c: V3) -> V3 {
+    let t = &curves().dev;
+    let m = c[0].max(c[1]).max(c[2]).max(1e-5);
+    // (0.8 is where the shoulder begins)
+    if m < 0.8 {
+        return [look_up(t, c[0] / LIGHT_MAX), look_up(t, c[1] / LIGHT_MAX), look_up(t, c[2] / LIGHT_MAX)];
+    }
+    let top = look_up(t, m / LIGHT_MAX).powf(2.2) / m;
+    let f = |x: f32| mix(look_up(t, x / LIGHT_MAX), look_up(t, x * top / LIGHT_MAX), 0.45);
+    [f(c[0]), f(c[1]), f(c[2])]
 }
 
-pub fn cli(args: &[String]) -> bool {
-    if let Some(i) = args.iter().position(|a| a == "--icons-dump") {
-        let out = std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_else(|| ".".into()));
-        let _ = std::fs::create_dir_all(&out);
-        let gpu = crate::gfx::Gpu::new().unwrap();
-        let idx = super::apps::read_index();
-        let mut list = String::new();
-        let mut raws: Vec<(String, Option<crate::gfx::Image>)> = vec![];
-        for (n, a) in idx.iter().enumerate() {
-            let store = a.icon_src.starts_with("shell:");
-            unsafe {
-                let j = super::icons::jumbo(&a.icon_src);
-                let f = factory(&a.icon_src, 256, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK);
-                let g = factory(&a.icon_src, 256, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK | SIIGBF_ICONBACKGROUND);
-                let d = |x: &Option<(u32, u32, Vec<u8>)>| {
-                    x.as_ref().map(|(w, h, p)| {
-                        let (mut x0, mut y0, mut x1, mut y1, mut semi, mut over) = (*w, *h, 0, 0, 0, 0);
-                        for y in 0..*h { for x in 0..*w { let i = ((y * w + x) * 4) as usize; let a = p[i + 3]; if a > 8 { x0 = x0.min(x); x1 = x1.max(x); y0 = y0.min(y); y1 = y1.max(y); if a < 250 { semi += 1; if p[i].max(p[i + 1]).max(p[i + 2]) > a { over += 1; } } } } }
-                        format!("{w}x{h} box {x0},{y0}..{x1},{y1} semi {semi} over {over}")
-                    }).unwrap_or("-".into())
-                };
-                list += &format!("{n:03} {} store {store}\n     jumbo {}\n     fact {}\n     bg {}\n", a.name, d(&j), d(&f), d(&g));
-                raws.push((format!("{n} {}", a.name), j.as_ref().and_then(|(w, h, p)| {
-                    // cropped to what is there, premultiplied
-                    let (mut x0, mut y0, mut x1, mut y1) = (*w, *h, 0, 0);
-                    for y in 0..*h { for x in 0..*w { if p[((y * w + x) * 4 + 3) as usize] > 8 { x0 = x0.min(x); x1 = x1.max(x); y0 = y0.min(y); y1 = y1.max(y); } } }
-                    if x1 < x0 { return None; }
-                    let (cw, ch) = (x1 - x0 + 1, y1 - y0 + 1);
-                    let mut q = vec![0u8; (cw * ch * 4) as usize];
-                    for y in 0..ch { for x in 0..cw { let i = (((y + y0) * w + x + x0) * 4) as usize; let o = ((y * cw + x) * 4) as usize; let a = p[i + 3] as u32; for k in 0..3 { q[o + k] = ((p[i + k] as u32 * a + 127) / 255) as u8; } q[o + 3] = a as u8; } }
-                    gpu.image_from_pixels(cw, ch, &q)
-                })));
-                for (k, v) in [("j", &j), ("f", &f), ("g", &g)] {
-                    if let Some((w, h, p)) = v {
-                        let _ = crate::gfx::save_png(&gpu.wic, &out.join(format!("{n:03}{k}.png")), *w, *h, p, k != "j");
+// ------------------------------------------------------------------ pictures
+/// Premultiplied, 0..1.
+#[derive(Clone)]
+struct Pic {
+    w: usize,
+    h: usize,
+    px: Vec<[f32; 4]>,
+}
+impl Pic {
+    fn new(w: usize, h: usize) -> Pic {
+        Pic { w, h, px: vec![[0.0; 4]; w * h] }
+    }
+    fn from_bgra(w: usize, h: usize, px: &[u8]) -> Pic {
+        let px = px
+            .chunks_exact(4)
+            .take(w * h)
+            .map(|p| {
+                let a = p[3] as f32 / 255.0;
+                [p[2] as f32 / 255.0 * a, p[1] as f32 / 255.0 * a, p[0] as f32 / 255.0 * a, a]
+            })
+            .collect();
+        Pic { w, h, px }
+    }
+    /// The colour of a pixel, not premultiplied.
+    fn col(&self, i: usize) -> V3 {
+        let p = self.px[i];
+        let a = p[3].max(1e-4);
+        [(p[0] / a).min(1.0), (p[1] / a).min(1.0), (p[2] / a).min(1.0)]
+    }
+    /// The picture at `n`x`n`, spot (x, y) of it in the middle, `k` times as big. The filter
+    /// widens when it shrinks, so nothing is skipped.
+    fn place(&self, n: usize, x: f32, y: f32, k: f32) -> Pic {
+        let wide = (1.0 / k).max(1.0);
+        let weights = |len: usize, at: f32| -> Vec<(usize, Vec<f32>)> {
+            (0..n)
+                .map(|i| {
+                    let c = at + (i as f32 + 0.5 - n as f32 / 2.0) / k;
+                    let (a, b) = ((c - 2.0 * wide - 0.5).ceil().max(0.0), (c + 2.0 * wide - 0.5).floor().min(len as f32 - 1.0));
+                    if b < a {
+                        return (0, vec![]);
+                    }
+                    // (what lies outside counts as see-through: the sum is over all of the filter)
+                    let v: Vec<f32> = (a as usize..=b as usize).map(|j| cubic((j as f32 + 0.5 - c) / wide) / wide).collect();
+                    (a as usize, v)
+                })
+                .collect()
+        };
+        let (wx, wy) = (weights(self.w, x), weights(self.h, y));
+        let mut rows = vec![[0f32; 4]; n * self.h];
+        for j in 0..self.h {
+            let src = &self.px[j * self.w..(j + 1) * self.w];
+            for (i, (a, v)) in wx.iter().enumerate() {
+                let mut s = [0f32; 4];
+                for (q, w) in src[*a..].iter().zip(v) {
+                    for c in 0..4 {
+                        s[c] += q[c] * w;
+                    }
+                }
+                rows[j * n + i] = s;
+            }
+        }
+        let mut o = Pic::new(n, n);
+        for (j, (a, v)) in wy.iter().enumerate() {
+            for (m, w) in v.iter().enumerate() {
+                let r = &rows[(a + m) * n..(a + m + 1) * n];
+                for (d, s) in o.px[j * n..(j + 1) * n].iter_mut().zip(r) {
+                    for c in 0..4 {
+                        d[c] += s[c] * w;
                     }
                 }
             }
         }
-        let _ = std::fs::write(out.join("list.txt"), list);
-        use crate::gfx::{Align, C, R};
-        for (k, part) in raws.chunks(60).enumerate() {
-            let (w, h) = (1560u32, 1020u32);
-            let Ok(off) = gpu.offscreen(w, h) else { continue };
-            gpu.paint(&off.rt, w, h, (0.0, 0.0), 1.0, false, &mut |p| {
-                p.fill(R::new(0.0, 0.0, w as f32, h as f32), C::hex("#8f98a6"));
-                for (i, (name, img)) in part.iter().enumerate() {
-                    let (x, y) = ((i % 10) as f32 * 156.0 + 14.0, (i / 10) as f32 * 170.0 + 8.0);
-                    if let Some(img) = img {
-                        let k = (128.0 / img.w.max(img.h) as f32).min(1.0);
-                        let (iw, ih) = (img.w as f32 * k, img.h as f32 * k);
-                        p.image(img, R::new(x + 64.0 - iw / 2.0, y + 64.0 - ih / 2.0, iw, ih), 1.0);
-                    }
-                    p.text_al(name, x - 10.0, y + 134.0, 11.5, 500, C::black(0.95), 148.0, Align::Center);
-                }
-            });
-            let px = off.read(&gpu);
-            let _ = crate::gfx::save_png(&gpu.wic, &out.join(format!("raw{k}.png")), w, h, &px, true);
+        for p in &mut o.px {
+            p[3] = p[3].clamp(0.0, 1.0);
+            for c in 0..3 {
+                p[c] = p[c].clamp(0.0, p[3]);
+            }
         }
+        o
+    }
+}
+
+/// Catmull-Rom: sharp, hardly any ringing.
+fn cubic(x: f32) -> f32 {
+    let x = x.abs();
+    if x < 1.0 {
+        1.5 * x * x * x - 2.5 * x * x + 1.0
+    } else if x < 2.0 {
+        -0.5 * x * x * x + 2.5 * x * x - 4.0 * x + 2.0
+    } else {
+        0.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bounds {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+}
+impl Bounds {
+    fn w(&self) -> usize {
+        self.x1 - self.x0 + 1
+    }
+    fn h(&self) -> usize {
+        self.y1 - self.y0 + 1
+    }
+}
+fn bounds(w: usize, h: usize, on: impl Fn(usize) -> bool) -> Option<Bounds> {
+    let mut b = Bounds { x0: w, y0: h, x1: 0, y1: 0 };
+    for y in 0..h {
+        for x in 0..w {
+            if on(y * w + x) {
+                b = Bounds { x0: b.x0.min(x), y0: b.y0.min(y), x1: b.x1.max(x), y1: b.y1.max(y) };
+            }
+        }
+    }
+    (b.x0 <= b.x1 && b.y0 <= b.y1).then_some(b)
+}
+
+/// Distance to the edge of a soft mask in px, below 0 inside, good to a fraction of a pixel:
+/// a pixel half covered lies on the edge (Felzenszwalb and Huttenlocher's transform).
+fn distance(m: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let far = 1e10f32;
+    let run = |init: &dyn Fn(f32) -> f32| -> Vec<f32> {
+        let mut g: Vec<f32> = m.iter().map(|&a| init(a)).collect();
+        let n = w.max(h);
+        let (mut f, mut v, mut z) = (vec![0f32; n], vec![0usize; n], vec![0f32; n + 1]);
+        let mut line = |g: &mut [f32], from: usize, step: usize, len: usize| {
+            for i in 0..len {
+                f[i] = g[from + i * step];
+            }
+            let mut k = 0usize;
+            v[0] = 0;
+            z[0] = -far;
+            z[1] = far;
+            for q in 1..len {
+                loop {
+                    let r = v[k];
+                    let s = ((f[q] + (q * q) as f32) - (f[r] + (r * r) as f32)) / (2 * q - 2 * r) as f32;
+                    if s <= z[k] && k > 0 {
+                        k -= 1;
+                        continue;
+                    }
+                    if s <= z[k] {
+                        v[0] = q;
+                        z[1] = far;
+                    } else {
+                        k += 1;
+                        v[k] = q;
+                        z[k] = s;
+                        z[k + 1] = far;
+                    }
+                    break;
+                }
+            }
+            k = 0;
+            for q in 0..len {
+                while z[k + 1] < q as f32 {
+                    k += 1;
+                }
+                let d = q as f32 - v[k] as f32;
+                g[from + q * step] = d * d + f[v[k]];
+            }
+        };
+        for x in 0..w {
+            line(&mut g, x, w, h);
+        }
+        for y in 0..h {
+            line(&mut g, y * w, 1, w);
+        }
+        g
+    };
+    let out = run(&|a| if a >= 0.996 { 0.0 } else if a <= 0.004 { far } else { (0.5 - a).max(0.0).powi(2) });
+    let ins = run(&|a| if a <= 0.004 { 0.0 } else if a >= 0.996 { far } else { (a - 0.5).max(0.0).powi(2) });
+    out.iter().zip(&ins).map(|(o, i)| o.max(0.0).sqrt().min(1e4) - i.max(0.0).sqrt().min(1e4)).collect()
+}
+
+/// Three box blurs: near enough to a Gaussian of deviation `s`.
+fn blur(v: &mut [f32], w: usize, h: usize, s: f32) {
+    let r = (((4.0 * s * s + 1.0).sqrt() - 1.0) / 2.0).max(0.0);
+    let (ri, edge) = (r.floor() as i32, r.fract());
+    let k = 1.0 / (2.0 * r + 1.0);
+    let mut tmp = vec![0f32; w.max(h)];
+    for _ in 0..3 {
+        for vertical in [false, true] {
+            let (lines, len, step) = if vertical { (w, h, w) } else { (h, w, 1) };
+            for l in 0..lines {
+                let from = if vertical { l } else { l * w };
+                let at = |v: &[f32], i: i32| v[from + i.clamp(0, len as i32 - 1) as usize * step];
+                let mut sum: f32 = (-ri..=ri).map(|i| at(v, i)).sum();
+                for (i, t) in tmp.iter_mut().enumerate().take(len) {
+                    let i = i as i32;
+                    *t = (sum + edge * (at(v, i - ri - 1) + at(v, i + ri + 1))) * k;
+                    sum += at(v, i + ri + 1) - at(v, i - ri);
+                }
+                for (i, t) in tmp.iter().enumerate().take(len) {
+                    v[from + i * step] = *t;
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ taking the picture apart
+/// A smooth colour over a tile: a polynomial in x and y (-1..1 across it), kept to the range
+/// of colours that were really there.
+#[derive(Clone, Debug)]
+struct Ground {
+    c: [[f32; 6]; 3],
+    lo: V3,
+    hi: V3,
+}
+fn terms(x: f32, y: f32) -> [f32; 6] {
+    [1.0, x, y, x * x, x * y, y * y]
+}
+impl Ground {
+    fn at(&self, x: f32, y: f32) -> V3 {
+        let t = terms(x, y);
+        let mut o = [0.0; 3];
+        for i in 0..3 {
+            let v: f32 = self.c[i].iter().zip(&t).map(|(a, b)| a * b).sum();
+            o[i] = v.clamp(self.lo[i], self.hi[i]);
+        }
+        o
+    }
+    /// Least squares over (x, y, colour, weight) with the first `n` terms.
+    fn fit(pts: &[(f32, f32, V3, f32)], n: usize) -> Option<Ground> {
+        let mut m = [[0f64; 9]; 6];
+        for (x, y, c, w) in pts {
+            let t = terms(*x, *y);
+            for i in 0..n {
+                for j in 0..n {
+                    m[i][j] += (t[i] * t[j] * w) as f64;
+                }
+                for k in 0..3 {
+                    m[i][6 + k] += (t[i] * c[k] * w) as f64;
+                }
+            }
+        }
+        for i in 0..n {
+            m[i][i] += 1e-4;
+            let p = (i..n).max_by(|a, b| m[*a][i].abs().total_cmp(&m[*b][i].abs()))?;
+            m.swap(i, p);
+            if m[i][i].abs() < 1e-9 {
+                return None;
+            }
+            for r in 0..n {
+                if r != i {
+                    let f = m[r][i] / m[i][i];
+                    for c in i..9 {
+                        m[r][c] -= f * m[i][c];
+                    }
+                }
+            }
+        }
+        let mut g = Ground { c: [[0.0; 6]; 3], lo: [1.0; 3], hi: [0.0; 3] };
+        for i in 0..n {
+            for k in 0..3 {
+                g.c[k][i] = (m[i][6 + k] / m[i][i]) as f32;
+            }
+        }
+        for (_, _, c, w) in pts {
+            if *w > 0.5 {
+                for k in 0..3 {
+                    g.lo[k] = g.lo[k].min(c[k]);
+                    g.hi[k] = g.hi[k].max(c[k]);
+                }
+            }
+        }
+        Some(g)
+    }
+}
+
+/// The outline of a picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Outline {
+    /// square, its corners rounded by this share of its width
+    Tile(f32),
+    Disc,
+    Free,
+}
+
+/// What a tile or a disc is made of.
+struct Split {
+    ground: Ground,
+    /// the outline that was left away, px
+    inset: f32,
+    /// what stands on it, premultiplied
+    top: Pic,
+    /// what is only printed on it: faint patterns
+    print: Option<Pic>,
+    /// share of the rim it covers
+    touches: f32,
+}
+
+fn outline(p: &Pic, b: &Bounds) -> (Outline, Vec<bool>) {
+    let (w, h) = (p.w, p.h);
+    // the silhouette without its holes
+    let mut out = vec![false; w * h];
+    let mut stack: Vec<usize> = vec![];
+    let open = |i: usize| p.px[i][3] < 0.5;
+    for x in 0..w {
+        stack.extend([x, (h - 1) * w + x]);
+    }
+    for y in 0..h {
+        stack.extend([y * w, y * w + w - 1]);
+    }
+    while let Some(i) = stack.pop() {
+        if out[i] || !open(i) {
+            continue;
+        }
+        out[i] = true;
+        let (x, y) = (i % w, i / w);
+        if x > 0 { stack.push(i - 1); }
+        if x + 1 < w { stack.push(i + 1); }
+        if y > 0 { stack.push(i - w); }
+        if y + 1 < h { stack.push(i + w); }
+    }
+    let full: Vec<bool> = out.iter().map(|o| !o).collect();
+    let (bw, bh) = (b.w() as f32, b.h() as f32);
+    let (cx, cy) = (b.x0 as f32 + bw / 2.0, b.y0 as f32 + bh / 2.0);
+    let mut miss = [0f32; 4];
+    for y in b.y0..=b.y1 {
+        for x in b.x0..=b.x1 {
+            if !full[y * w + x] {
+                miss[(x as f32 + 0.5 > cx) as usize + 2 * (y as f32 + 0.5 > cy) as usize] += 1.0;
+            }
+        }
+    }
+    // a corner rounded by r misses (1 - pi/4) r^2
+    let r = miss.map(|m| (m / 0.2146).sqrt());
+    let (lo, hi) = (r.iter().cloned().fold(f32::MAX, f32::min), r.iter().cloned().fold(0.0, f32::max));
+    let mean = r.iter().sum::<f32>() / 4.0;
+    let side = bw.min(bh);
+    if hi - lo > side * 0.12 {
+        return (Outline::Free, full);
+    }
+    let r = mean.min(side / 2.0);
+    let (mut both, mut any) = (0f32, 0f32);
+    for y in b.y0..=b.y1 {
+        for x in b.x0..=b.x1 {
+            let (dx, dy) = ((x as f32 + 0.5 - cx).abs() - (bw / 2.0 - r), (y as f32 + 0.5 - cy).abs() - (bh / 2.0 - r));
+            let i = dx <= 0.0 || dy <= 0.0 || dx * dx + dy * dy <= r * r;
+            let f = full[y * w + x];
+            both += (i && f) as u32 as f32;
+            any += (i || f) as u32 as f32;
+        }
+    }
+    let o = if both < any * 0.975 {
+        Outline::Free
+    } else if r > side * 0.455 && bw.max(bh) < side * 1.06 {
+        Outline::Disc
+    } else {
+        Outline::Tile(r / side)
+    };
+    (o, full)
+}
+
+fn far_off(a: V3, b: V3) -> f32 {
+    let d = sub(a, b);
+    dot(d, d).sqrt()
+}
+
+/// Take a tile or a disc apart, if that can be done without a trace: its ground has to be one
+/// smooth colour all around the rim, and what is not ground has to be clear of it.
+fn split(p: &Pic, full: &[bool], b: &Bounds) -> Option<Split> {
+    let (w, h) = (p.w, p.h);
+    let side = b.w().max(b.h()) as f32;
+    let u = side / 256.0;
+    let mask: Vec<f32> = full.iter().map(|f| *f as u32 as f32).collect();
+    let deep: Vec<f32> = {
+        // (a frame of nothing around it, or a tile that fills the picture has no edge)
+        let (pw, ph) = (w + 2, h + 2);
+        let mut m = vec![0f32; pw * ph];
+        for y in 0..h {
+            m[(y + 1) * pw + 1..(y + 1) * pw + 1 + w].copy_from_slice(&mask[y * w..(y + 1) * w]);
+        }
+        let d = distance(&m, pw, ph);
+        (0..w * h).map(|i| -d[(i / w + 1) * pw + i % w + 1]).collect()
+    };
+    let (cx, cy) = (b.x0 as f32 + b.w() as f32 / 2.0, b.y0 as f32 + b.h() as f32 / 2.0);
+    let at = |i: usize| (((i % w) as f32 + 0.5 - cx) / (b.w() as f32 / 2.0), ((i / w) as f32 + 0.5 - cy) / (b.h() as f32 / 2.0));
+    for inset in [1.6f32, 5.0, 9.0, 13.0, 17.0] {
+        let inset = (inset * u).max(1.0);
+        let ring: Vec<usize> = (0..w * h).filter(|&i| deep[i] >= inset && deep[i] < inset + (4.0 * u).max(1.5) && p.px[i][3] > 0.9).collect();
+        if ring.len() < 40 {
+            continue;
+        }
+        // the colour along the rim, whatever crosses it left out step by step
+        let mut pts: Vec<(f32, f32, V3, f32)> = ring.iter().map(|&i| { let (x, y) = at(i); (x, y, p.col(i), 1.0) }).collect();
+        let mut g = Ground::fit(&pts, 3)?;
+        for s in [0.4f32, 0.25, 0.16, 0.1, 0.07, 0.05, 0.05] {
+            for q in &mut pts {
+                let r = far_off(q.2, g.at(q.0, q.1)) / s;
+                q.3 = if r < 1.0 { (1.0 - r * r) * (1.0 - r * r) } else { 0.0 };
+            }
+            g = Ground::fit(&pts, 3)?;
+            g.lo = [0.0; 3];
+            g.hi = [1.0; 3];
+        }
+        let inl = pts.iter().filter(|q| q.3 > 0.0).count() as f32 / pts.len() as f32;
+        if inl < 0.62 {
+            continue;
+        }
+        // everything the same smooth colour runs on into
+        let mut on = vec![false; w * h];
+        let mut rms = 0.0;
+        for (step, near) in [(0.030f32, 0.14f32), (0.030, 0.07), (0.035, 0.05)] {
+            on.iter_mut().for_each(|o| *o = false);
+            let mut stack: Vec<usize> = ring.iter().zip(&pts).filter(|(_, q)| q.3 > 0.0).map(|(i, _)| *i).collect();
+            for &i in &stack {
+                on[i] = true;
+            }
+            while let Some(i) = stack.pop() {
+                let (x, y, c) = (i % w, i / w, p.col(i));
+                for (ok, j) in [(x > 0, i.wrapping_sub(1)), (x + 1 < w, i + 1), (y > 0, i.wrapping_sub(w)), (y + 1 < h, i + w)] {
+                    if !ok || on[j] || deep[j] < inset || p.px[j][3] < 0.9 {
+                        continue;
+                    }
+                    let (d, (qx, qy)) = (p.col(j), at(j));
+                    if (0..3).all(|k| (d[k] - c[k]).abs() < step) && far_off(d, g.at(qx, qy)) < near {
+                        on[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+            let all: Vec<(f32, f32, V3, f32)> = (0..w * h).filter(|&i| on[i]).step_by(2).map(|i| { let (x, y) = at(i); (x, y, p.col(i), 1.0) }).collect();
+            g = Ground::fit(&all, 6)?;
+            rms = (all.iter().map(|q| far_off(q.2, g.at(q.0, q.1)).powi(2)).sum::<f32>() / all.len().max(1) as f32).sqrt();
+        }
+        let area = deep.iter().filter(|d| **d >= inset).count() as f32;
+        let cover = on.iter().filter(|o| **o).count() as f32 / area;
+        if cover < 0.17 || rms > 0.03 {
+            continue;
+        }
+        return take_off(p, &deep, inset, g, rms, area, &ring, &at);
+    }
+    None
+}
+
+/// What stands on the ground `g`, cut out with soft edges: a pixel on the edge is a mix of the
+/// ground and of a colour near by, and which mix it is says how much of it belongs to what.
+fn take_off(p: &Pic, deep: &[f32], inset: f32, ground: Ground, rms: f32, area: f32, ring: &[usize], at: &dyn Fn(usize) -> (f32, f32)) -> Option<Split> {
+    let (w, h) = (p.w, p.h);
+    let low = (rms * 3.5).max(0.04);
+    let b: Vec<V3> = (0..w * h).map(|i| { let (x, y) = at(i); ground.at(x, y) }).collect();
+    let r: Vec<f32> = (0..w * h).map(|i| if deep[i] >= inset - 0.5 { far_off(p.col(i), b[i]) } else { 0.0 }).collect();
+    let mut top = Pic::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            if r[i] <= low {
+                continue;
+            }
+            let c = p.col(i);
+            let (mut edge, mut a, mut f, mut best) = (false, 1.0f32, c, 0.0f32);
+            for yy in y.saturating_sub(2)..=(y + 2).min(h - 1) {
+                for xx in x.saturating_sub(2)..=(x + 2).min(w - 1) {
+                    let j = yy * w + xx;
+                    if deep[j] < inset - 0.5 {
+                        continue;
+                    }
+                    if r[j] <= low {
+                        edge |= xx.abs_diff(x) + yy.abs_diff(y) < 3;
+                        continue;
+                    }
+                    if r[j] <= best || r[j] < r[i] {
+                        continue;
+                    }
+                    let (d, q) = (sub(p.col(j), b[i]), sub(c, b[i]));
+                    let k = (dot(q, d) / dot(d, d)).clamp(0.0, 1.0);
+                    if far_off(q, [d[0] * k, d[1] * k, d[2] * k]) < 0.035 {
+                        best = r[j];
+                        a = k;
+                        f = p.col(j);
+                    }
+                }
+            }
+            if !edge {
+                (a, f) = (1.0, c);
+            }
+            top.px[i] = [f[0] * a, f[1] * a, f[2] * a, a];
+        }
+    }
+    // faint or tiny things are printed on the ground, not standing on it
+    let strong: Vec<bool> = (0..w * h).map(|i| r[i] > 0.16 && top.px[i][3] > 0.5).collect();
+    let mut keep = vec![false; w * h];
+    let mut seen = vec![false; w * h];
+    let mut big = 0.0;
+    for s in 0..w * h {
+        if !strong[s] || seen[s] {
+            continue;
+        }
+        let (mut part, mut stack) = (vec![], vec![s]);
+        seen[s] = true;
+        while let Some(i) = stack.pop() {
+            part.push(i);
+            let (x, y) = (i % w, i / w);
+            for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    let j = yy * w + xx;
+                    if strong[j] && !seen[j] {
+                        seen[j] = true;
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+        if part.len() as f32 > area * 0.0007 {
+            big += part.len() as f32;
+            for i in part {
+                keep[i] = true;
+            }
+        }
+    }
+    let share = big / area;
+    if !(0.012..0.86).contains(&share) {
+        return None;
+    }
+    // (with the soft edge around what is kept)
+    let mut near = keep.iter().map(|k| *k as u32 as f32).collect::<Vec<f32>>();
+    near = distance(&near, w, h);
+    let mut print = Pic::new(w, h);
+    let mut printed = 0.0;
+    for i in 0..w * h {
+        if near[i] > 2.6 && top.px[i][3] > 0.0 {
+            print.px[i] = top.px[i];
+            printed += top.px[i][3];
+            top.px[i] = [0.0; 4];
+        }
+    }
+    let touches = ring.iter().filter(|&&i| top.px[i][3] > 0.5).count() as f32 / ring.len() as f32;
+    Some(Split { ground, inset, top, print: (printed > area * 0.004).then_some(print), touches })
+}
+
+// ------------------------------------------------------------------ light
+/// How bright a surface is that looks towards (x, y, z), for each x and y: by the big soft
+/// lamp above, by the walls of the studio, and by what its lacquer mirrors.
+struct Studio {
+    key: Vec<f32>,
+    walls: Vec<f32>,
+    shine: Vec<f32>,
+    /// key and walls on a surface that looks straight at us
+    face: f32,
+}
+const LUT: usize = 49;
+const KEY_P: V3 = [-0.9, 4.2, 3.4];
+const KEY_N: V3 = [0.1178, -0.7852, -0.6085];
+const KEY_U: f32 = 2.3;
+const KEY_V: V3 = [0.0, -0.7606, 0.9815];
+const KEY_L: f32 = 11.3;
+const KEY_A: f32 = 4.0 * 2.3 * 1.2417;
+
+/// What is seen in a direction (without the lamp): tools/icons/common.hlsl's studio().
+fn walls(d: V3) -> f32 {
+    let mut c = mix(0.135, 0.895, smooth(-0.7, 0.95, d[1]));
+    c *= mix(1.0, 0.6, smooth(0.2, 1.0, d[2]));
+    c *= mix(1.0, 0.22, smooth(0.12, -0.30, d[1]) * smooth(0.1, -0.6, d[2]));
+    c + 8.0 * smooth(0.16, 0.55, d[1]) * smooth(0.42, -0.10, d[2]) * smooth(1.0, 0.45, d[0].abs())
+}
+/// The lamp itself, seen in a direction from the middle of the plate.
+fn lamp(d: V3) -> f32 {
+    let dn = dot(d, KEY_N);
+    if dn >= 0.0 {
+        return 0.0;
+    }
+    let t = dot(KEY_P, KEY_N) / dn;
+    let q = [d[0] * t - KEY_P[0], d[1] * t - KEY_P[1], d[2] * t - KEY_P[2]];
+    let (u, v) = ((q[0] / KEY_U).abs(), (dot(q, KEY_V) / dot(KEY_V, KEY_V)).abs());
+    KEY_L * 1.25 * smooth(1.0, 0.82, u) * smooth(1.0, 0.82, v)
+}
+fn around(n: V3, v: V3) -> V3 {
+    let s = if n[2] >= 0.0 { 1.0 } else { -1.0 };
+    let a = -1.0 / (s + n[2]);
+    let b = n[0] * n[1] * a;
+    [
+        v[0] * (1.0 + s * n[0] * n[0] * a) + v[1] * b + v[2] * n[0],
+        v[0] * s * b + v[1] * (s + n[1] * n[1] * a) + v[2] * n[1],
+        -v[0] * s * n[0] - v[1] * n[1] + v[2] * n[2],
+    ]
+}
+/// Spots of the lamp, as directions from the middle of the plate and how much each gives.
+fn lamp_spots(n: usize) -> Vec<(V3, f32)> {
+    let mut v = vec![];
+    for i in 0..n {
+        for j in 0..n {
+            let (a, b) = ((i as f32 + 0.5) / n as f32 * 2.0 - 1.0, (j as f32 + 0.5) / n as f32 * 2.0 - 1.0);
+            let q = [KEY_P[0] + KEY_U * a, KEY_P[1] + KEY_V[1] * b, KEY_P[2] + KEY_V[2] * b];
+            let r2 = dot(q, q);
+            let l = unit(q);
+            v.push((l, KEY_L * dot(l, KEY_N).abs() * KEY_A / (std::f32::consts::PI * r2) / (n * n) as f32));
+        }
+    }
+    v
+}
+
+fn studio() -> &'static Studio {
+    static S: OnceLock<Studio> = OnceLock::new();
+    S.get_or_init(|| {
+        let spots = lamp_spots(6);
+        // evenly spread over the unit disc
+        let disc: Vec<(f32, f32)> = (0..96).map(|i| (((i as f32 + 0.5) / 96.0).sqrt(), i as f32 * 2.399_963)).collect();
+        let mut s = Studio { key: vec![0.0; LUT * LUT], walls: vec![0.0; LUT * LUT], shine: vec![0.0; LUT * LUT], face: 1.0 };
+        for j in 0..LUT {
+            for i in 0..LUT {
+                let (mut x, mut y) = (i as f32 / (LUT - 1) as f32 * 2.0 - 1.0, j as f32 / (LUT - 1) as f32 * 2.0 - 1.0);
+                let l = (x * x + y * y).sqrt();
+                if l > 0.985 {
+                    x *= 0.985 / l;
+                    y *= 0.985 / l;
+                }
+                let n = [x, y, (1.0 - x * x - y * y).sqrt()];
+                let o = j * LUT + i;
+                s.key[o] = spots.iter().map(|(l, k)| dot(n, *l).max(0.0) * k).sum();
+                let (mut w, mut m) = (0.0, 0.0);
+                for (r, a) in &disc {
+                    let d = around(n, [r * a.cos(), r * a.sin(), (1.0 - r * r).sqrt()]);
+                    w += walls(d);
+                    // a facet of the lacquer (roughness 0.27), and what it mirrors
+                    let t = 0.27f32 * 0.27 * (r * r / (1.0 - r * r * 0.985)).sqrt();
+                    let k = 1.0 / (1.0 + t * t).sqrt();
+                    let f = around(n, [t * k * a.cos(), t * k * a.sin(), k]);
+                    let e = [2.0 * f[2] * f[0], 2.0 * f[2] * f[1], 2.0 * f[2] * f[2] - 1.0];
+                    if dot(e, n) > 0.0 {
+                        let fresnel = 0.05 + 0.95 * (1.0 - f[2].clamp(0.0, 1.0)).powi(5);
+                        m += (walls(e) + lamp(e)) * fresnel;
+                    }
+                }
+                s.walls[o] = w / disc.len() as f32;
+                s.shine[o] = m / disc.len() as f32;
+            }
+        }
+        let c = LUT * LUT / 2;
+        s.face = s.key[c] + s.walls[c];
+        s
+    })
+}
+impl Studio {
+    /// (lamp, walls, shine) for a surface normal; y points up.
+    fn at(&self, x: f32, y: f32) -> (f32, f32, f32) {
+        let f = |v: f32| ((v.clamp(-1.0, 1.0) + 1.0) / 2.0 * (LUT - 1) as f32).min(LUT as f32 - 1.001);
+        let (fx, fy) = (f(x), f(y));
+        let (i, j) = (fx as usize, fy as usize);
+        let (tx, ty) = (fx - i as f32, fy - j as f32);
+        let o = j * LUT + i;
+        let g = |t: &[f32]| mix(mix(t[o], t[o + 1], tx), mix(t[o + LUT], t[o + LUT + 1], tx), ty);
+        (g(&self.key), g(&self.walls), g(&self.shine))
+    }
+}
+
+/// How much of the lamp and of the walls each spot of the plate still sees, with something of
+/// height `z` (px) standing around it. At half the size: shadows are soft.
+fn shadows(z: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    const M: usize = N / 2;
+    let mut s = vec![0f32; M * M];
+    let mut most = 0f32;
+    for y in 0..M {
+        for x in 0..M {
+            let i = y * 2 * N + x * 2;
+            s[y * M + x] = (z[i] + z[i + 1] + z[i + N] + z[i + N + 1]) / 8.0;
+            most = most.max(s[y * M + x]);
+        }
+    }
+    if most <= 0.0 {
+        return (vec![1.0; N * N], vec![1.0; N * N]);
+    }
+    let (mut key, mut sky) = (vec![1f32; M * M], vec![1f32; M * M]);
+    let spots = lamp_spots(5);
+    let total: f32 = spots.iter().map(|(l, k)| l[2] * k).sum();
+    // steps towards each spot of the lamp: (offset, height of the ray there)
+    let rays: Vec<(Vec<(f32, f32, f32)>, f32)> = spots
+        .iter()
+        .map(|(l, k)| {
+            let (dx, dy) = (l[0] / l[2], -l[1] / l[2]);
+            let n = 9;
+            ((0..n).map(|i| { let h = most * ((i as f32 + 0.6) / n as f32).powf(1.4); (dx * h, dy * h, h) }).collect(), l[2] * k / total)
+        })
+        .collect();
+    let ways: Vec<(f32, f32)> = (0..12).map(|i| { let a = (i as f32 + 0.5) / 12.0 * std::f32::consts::TAU; (a.cos(), a.sin()) }).collect();
+    let at = |x: f32, y: f32| -> f32 {
+        let (x, y) = (x.clamp(0.0, M as f32 - 1.001), y.clamp(0.0, M as f32 - 1.001));
+        let (i, j) = (x as usize, y as usize);
+        let (tx, ty) = (x - i as f32, y - j as f32);
+        let o = j * M + i;
+        mix(mix(s[o], s[o + 1], tx), mix(s[o + M], s[o + M + 1], tx), ty)
+    };
+    for y in 0..M {
+        for x in 0..M {
+            let (fx, fy, own) = (x as f32, y as f32, s[y * M + x]);
+            let mut v = 0.0;
+            for (r, k) in &rays {
+                let mut open = 1f32;
+                for (dx, dy, h) in r {
+                    if *h + own > most {
+                        break;
+                    }
+                    // (soft over a pixel's height, or 25 spots show as 25 edges)
+                    open = open.min(1.0 - ((at(fx + dx, fy + dy) - own - h) / 1.2 + 0.5).clamp(0.0, 1.0));
+                }
+                v += open * k;
+            }
+            key[y * M + x] = v;
+            let mut o = 0.0;
+            for (cx, cy) in &ways {
+                let mut t = 0f32;
+                for d in [1.5f32, 3.0, 5.0, 8.0, 12.0] {
+                    t = t.max((at(fx + cx * d, fy + cy * d) - own) / d);
+                }
+                // the part of the sky above the horizon, weighed by how straight it falls in
+                o += 1.0 / (1.0 + t * t);
+            }
+            sky[y * M + x] = o / ways.len() as f32;
+        }
+    }
+    blur(&mut key, M, M, 0.8);
+    blur(&mut sky, M, M, 0.8);
+    let big = |v: Vec<f32>| -> Vec<f32> {
+        (0..N * N)
+            .map(|i| {
+                let (x, y) = ((((i % N) as f32 - 0.5) / 2.0).max(0.0), (((i / N) as f32 - 0.5) / 2.0).max(0.0));
+                let (a, b) = ((x as usize).min(M - 2), (y as usize).min(M - 2));
+                let (tx, ty) = ((x - a as f32).min(1.0), (y - b as f32).min(1.0));
+                let o = b * M + a;
+                mix(mix(v[o], v[o + 1], tx), mix(v[o + M], v[o + M + 1], tx), ty)
+            })
+            .collect()
+    };
+    (big(key), big(sky))
+}
+
+// ------------------------------------------------------------------ the plate
+/// |x|^5 + |y|^5 = r^5, about how far away it is (px, below 0 inside), and which way is out.
+fn squircle(x: f32, y: f32) -> (f32, f32, f32) {
+    let (ax, ay) = (x.abs() / HALF, y.abs() / HALF);
+    let (a4, b4) = (ax * ax * ax * ax, ay * ay * ay * ay);
+    let k = (a4 * ax + b4 * ay).max(1e-9).powf(0.2);
+    let k4 = k * k * k * k;
+    let (gx, gy) = (a4 / k4, b4 / k4);
+    let l = (gx * gx + gy * gy).sqrt().max(1e-6);
+    ((k - 1.0) * HALF / l.max(0.6), gx / l * x.signum(), gy / l * y.signum())
+}
+
+/// The colour of the plate.
+enum Plate {
+    /// from the bottom to the top
+    Fade(V3, V3),
+    /// the ground of a tile, `k` px of the icon to one half of the tile
+    Ground(Ground, f32),
+    /// the picture is the plate
+    Art(Pic),
+}
+/// Everything render() needs: px are those of the finished picture.
+struct Scene {
+    plate: Plate,
+    print: Option<Pic>,
+    top: Pic,
+    /// how high it stands, how far its edge is rounded, how strongly that shows
+    high: f32,
+    round: f32,
+    bold: f32,
+}
+
+fn render(s: &Scene) -> Vec<u8> {
+    let st = studio();
+    let mask: Vec<f32> = s.top.px.iter().map(|p| ((p[3] - 0.3) / 0.4).clamp(0.0, 1.0)).collect();
+    let any = mask.iter().any(|m| *m > 0.5);
+    // the height of what stands on the plate; where the plate's own edge falls away it sinks in
+    let mut z = vec![0f32; N * N];
+    let mut plate = vec![(0f32, 0f32, 0f32); N * N];
+    for y in 0..N {
+        for x in 0..N {
+            plate[y * N + x] = squircle(x as f32 + 0.5 - MID, y as f32 + 0.5 - MID);
+        }
+    }
+    if any {
+        let d = distance(&mask, N, N);
+        for i in 0..N * N {
+            let t = (-d[i] / s.round).clamp(0.0, 1.0);
+            let f = (1.0 - (1.0 - t) * (1.0 - t)).sqrt();
+            let body = (s.high - s.round) * smooth(0.6, -0.6, d[i]) + s.round * f;
+            z[i] = body * smooth(-1.0, 12.0, -plate[i].0);
+        }
+    }
+    let (key, sky) = shadows(&z);
+    let mut soft = z.clone();
+    blur(&mut soft, N, N, 0.75);
+    let mut out = vec![0u8; N * N * 4];
+    const EDGE: f32 = 8.0;
+    for y in 0..N {
+        for x in 0..N {
+            let i = y * N + x;
+            let (d, gx, gy) = plate[i];
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            if cov <= 0.0 {
+                continue;
+            }
+            let (px, py) = ((x as f32 + 0.5 - MID) / HALF, (y as f32 + 0.5 - MID) / HALF);
+            // the plate: a little convex, its edge rounded
+            let mut c = match &s.plate {
+                Plate::Fade(a, b) => mix3(*a, *b, smooth(0.0, 1.0, 0.5 - py / 2.0)),
+                Plate::Ground(g, k) => g.at((x as f32 + 0.5 - MID) / k, (y as f32 + 0.5 - MID) / k),
+                Plate::Art(p) => p.col(i),
+            };
+            if let Some(p) = &s.print {
+                let q = p.px[i];
+                for k in 0..3 {
+                    c[k] = c[k] * (1.0 - q[3]) + q[k];
+                }
+            }
+            let t = (1.0 + d.min(0.0) / EDGE).clamp(0.0, 1.0);
+            let t = t.min(0.97);
+            let (nx, ny) = (gx * t + 0.03 * px, -gy * t - 0.03 * py);
+            let (k, w, shine) = st.at(nx, ny);
+            let fall = 1.0 - 0.13 * py;
+            let l = (k * key[i] + w * sky[i]) / st.face * fall;
+            let c = lin(c);
+            let sh = shine * (0.35 + 0.65 * key[i]);
+            let mut o = develop([c[0] * l + sh, c[1] * l + sh, c[2] * l + sh]);
+            let q = s.top.px[i];
+            if q[3] > 0.0 {
+                let c = lin(s.top.col(i));
+                let (xm, xp) = (soft[y * N + x.saturating_sub(1)], soft[y * N + (x + 1).min(N - 1)]);
+                let (ym, yp) = (soft[y.saturating_sub(1) * N + x], soft[(y + 1).min(N - 1) * N + x]);
+                let (dx, dy) = ((xm - xp) * 0.5 * s.bold, (yp - ym) * 0.5 * s.bold);
+                let l = 1.0 / (dx * dx + dy * dy + 1.0).sqrt();
+                let (k, w, shine) = st.at(dx * l, dy * l);
+                let l = (k + w) / st.face * (1.0 - 0.05 * py);
+                let e = develop([c[0] * l + shine, c[1] * l + shine, c[2] * l + shine]);
+                for k in 0..3 {
+                    o[k] = mix(o[k], e[k], q[3]);
+                }
+            }
+            for k in 0..3 {
+                out[i * 4 + 2 - k] = (o[k].clamp(0.0, 1.0) * cov * 255.0 + 0.5) as u8;
+            }
+            out[i * 4 + 3] = (cov * 255.0 + 0.5) as u8;
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ putting it together
+/// What a picture was taken for, for the contact sheets.
+#[derive(Default, Clone, Debug)]
+pub struct Notes(pub String);
+
+/// Any icon (straight-alpha BGRA) as a finished one: N x N, premultiplied BGRA.
+pub fn normalize(w: usize, h: usize, px: &[u8]) -> Option<Vec<u8>> {
+    make(w, h, px).map(|x| x.0)
+}
+
+fn make(w: usize, h: usize, px: &[u8]) -> Option<(Vec<u8>, Notes)> {
+    if w == 0 || h == 0 || px.len() < w * h * 4 {
+        return None;
+    }
+    let p = Pic::from_bgra(w, h, px);
+    let b = bounds(w, h, |i| p.px[i][3] >= 0.5).or_else(|| bounds(w, h, |i| p.px[i][3] > 0.03))?;
+    let (bw, bh) = (b.w() as f32, b.h() as f32);
+    let side = bw.max(bh);
+    let small = side <= 64.0;
+    let (cx, cy) = (b.x0 as f32 + bw / 2.0, b.y0 as f32 + bh / 2.0);
+    let (shape, full) = outline(&p, &b);
+    let square = side < bw.min(bh) * 1.12;
+    let empty = || Pic::new(N, N);
+    let mut note = format!("{bw}x{bh} {shape:?}");
+    if shape != Outline::Free && side < bw.min(bh) * 1.5 && !small {
+        if let Some(s) = split(&p, &full, &b) {
+            // the plate takes the ground over, what stands on it keeps its place
+            let k = (HALF + 0.5) / (bw.min(bh) / 2.0 - s.inset);
+            let k = if square { k } else { (HALF + 0.5) / (side / 2.0 - s.inset) };
+            let f = bounds(w, h, |i| s.top.px[i][3] > 0.5)?;
+            let m = f.w().max(f.h()) as f32 * k / (2.0 * HALF);
+            note += &format!(" split inset {:.0} top {:.2} touches {:.2}{}", s.inset, m, s.touches, if s.print.is_some() { " print" } else { "" });
+            let scene = Scene {
+                plate: Plate::Ground(s.ground, k * bw / 2.0),
+                print: s.print.map(|p| p.place(N, cx, cy, k)),
+                top: s.top.place(N, cx, cy, k),
+                high: 13.0,
+                round: 6.0,
+                bold: 0.8,
+            };
+            return Some((render(&scene), Notes(note)));
+        }
+    }
+    if square && !small && !matches!(shape, Outline::Free | Outline::Disc) {
+        let k = (2.0 * HALF + 2.0) / bw.min(bh);
+        note += " art";
+        return Some((render(&Scene { plate: Plate::Art(p.place(N, cx, cy, k)), print: None, top: empty(), high: 0.0, round: 1.0, bold: 0.0 }), Notes(note)));
+    }
+    let (mut l, mut n) = (0.0, 0.0);
+    for i in 0..w * h {
+        if p.px[i][3] > 0.8 {
+            l += lum(p.col(i));
+            n += 1.0;
+        }
+    }
+    let light = n > 0.0 && l / n > 0.82;
+    let mut k = N as f32 * 0.66 / side;
+    if small {
+        k = k.min(3.0);
+    }
+    note += if light { " on dark" } else { " on light" };
+    let scene = Scene {
+        plate: if light { Plate::Fade(hex(0x232328), hex(0x56565f)) } else { Plate::Fade(hex(0xe2e4eb), hex(0xffffff)) },
+        print: None,
+        top: p.place(N, cx, cy, k),
+        high: 12.0,
+        round: 5.0,
+        bold: 0.8,
+    };
+    Some((render(&scene), Notes(note)))
+}
+
+// ------------------------------------------------------------------ previews
+/// The flat look the icons had before, for the contact sheets.
+fn before(w: usize, h: usize, px: &[u8]) -> Option<Vec<u8>> {
+    let p = Pic::from_bgra(w, h, px);
+    let b = bounds(w, h, |i| p.px[i][3] > 0.03)?;
+    let (bw, bh) = (b.w() as f32, b.h() as f32);
+    let (mut l, mut n) = (0.0, 0.0);
+    for q in 0..w * h {
+        if p.px[q][3] > 0.78 {
+            l += lum(p.col(q));
+            n += 1.0;
+        }
+    }
+    let side = bw.max(bh);
+    let tile = side > 64.0 && n / (bw * bh) > 0.86 && bw / bh > 0.88 && bw / bh < 1.14;
+    let k = if tile { (2.0 * HALF + 2.0) / side } else if side <= 64.0 { (N as f32 * 0.62 / side).min(2.5) } else { N as f32 * 0.62 / side };
+    let (cx, cy) = (b.x0 as f32 + bw / 2.0, b.y0 as f32 + bh / 2.0);
+    let pic = p.place(N, cx, cy, k);
+    let (top, bottom) = if n > 0.0 && l / n > 0.82 { ([72.0, 72.0, 78.0], [36.0, 36.0, 40.0]) } else { ([255.0, 255.0, 255.0], [228.0, 228.0, 234.0]) };
+    let mut out = vec![0u8; N * N * 4];
+    for y in 0..N {
+        for x in 0..N {
+            let i = y * N + x;
+            let (d, _, _) = squircle(x as f32 + 0.5 - MID, y as f32 + 0.5 - MID);
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            let q = pic.px[i];
+            let t = ((y as f32 + 0.5 - (MID - HALF)) / (2.0 * HALF)).clamp(0.0, 1.0);
+            let mut o = [0f32; 4];
+            for c in 0..4 {
+                o[c] = if tile { q[c] * cov } else { q[c] + (1.0 - q[3]) * cov * if c < 3 { mix(top[c], bottom[c], t) / 255.0 } else { 1.0 } };
+            }
+            let rim = (1.0 - (d.abs() - 0.25).max(0.0) / 0.75).clamp(0.0, 1.0) * (46.0 / 255.0);
+            for c in 0..3 {
+                out[i * 4 + 2 - c] = (o[c].clamp(0.0, 1.0) * (1.0 - rim) * 255.0 + 0.5) as u8;
+            }
+            out[i * 4 + 3] = ((o[3] * (1.0 - rim) + rim).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+    }
+    Some(out)
+}
+
+struct Shown {
+    name: String,
+    notes: String,
+    old: Option<crate::gfx::Image>,
+    new: Option<crate::gfx::Image>,
+}
+
+/// `--icons-preview <dir> [part of a name,...]`: the installed apps' icons before and after.
+fn preview(out: &std::path::Path, only: Option<&str>) {
+    use crate::gfx::{Align, C, R};
+    let _ = std::fs::create_dir_all(out);
+    let Ok(gpu) = crate::gfx::Gpu::new() else { return };
+    let mut list: Vec<(String, usize, usize, Vec<u8>)> = vec![];
+    for (n, a) in super::apps::read_index().iter().enumerate() {
+        if only.is_some_and(|o| !o.split(',').any(|x| a.name.to_lowercase().contains(&x.to_lowercase()))) {
+            continue;
+        }
+        if let Some((w, h, px)) = unsafe { super::icons::jumbo(&a.icon_src) } {
+            list.push((format!("{n} {}", a.name), w as usize, h as usize, px));
+        }
+    }
+    let _ = studio();
+    let half = list.len().div_ceil(2).max(1);
+    let t0 = std::time::Instant::now();
+    let done: Vec<(Option<Vec<u8>>, Option<(Vec<u8>, Notes)>, f32)> = std::thread::scope(|s| {
+        let hs: Vec<_> = list
+            .chunks(half)
+            .map(|part| {
+                s.spawn(move || {
+                    part.iter()
+                        .map(|(_, w, h, px)| {
+                            let old = before(*w, *h, px);
+                            let t = std::time::Instant::now();
+                            let new = make(*w, *h, px);
+                            (old, new, t.elapsed().as_secs_f32() * 1000.0)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    });
+    let ms: Vec<f32> = done.iter().map(|d| d.2).collect();
+    crate::log!("[icons] {} icons, {:.0} ms each on average, longest {:.0} ms, {:.1} s in all", ms.len(), ms.iter().sum::<f32>() / ms.len().max(1) as f32, ms.iter().cloned().fold(0.0, f32::max), t0.elapsed().as_secs_f32());
+    let mut text = String::new();
+    let shown: Vec<Shown> = list
+        .iter()
+        .zip(&done)
+        .map(|((name, ..), (old, new, ms))| {
+            let notes = new.as_ref().map(|n| n.1 .0.clone()).unwrap_or_default();
+            text += &format!("{name}: {notes} ({ms:.0} ms)\n");
+            let img = |p: &Vec<u8>| gpu.image_from_pixels(N as u32, N as u32, p);
+            if only.is_some() {
+                if let Some(n) = new {
+                    let file: String = name.chars().filter(|c| c.is_alphanumeric()).collect();
+                    let _ = crate::gfx::save_png(&gpu.wic, &out.join(format!("one-{file}.png")), N as u32, N as u32, &n.0, true);
+                }
+            }
+            Shown { name: name.clone(), notes, old: old.as_ref().and_then(img), new: new.as_ref().and_then(|n| img(&n.0)) }
+        })
+        .collect();
+    let _ = std::fs::write(out.join("notes.txt"), text);
+    let save = |name: &str, w: u32, h: u32, f: &mut dyn FnMut(&mut crate::gfx::Paint)| {
+        let Ok(off) = gpu.offscreen(w, h) else { return };
+        gpu.paint(&off.rt, w, h, (0.0, 0.0), 1.0, false, f);
+        let _ = crate::gfx::save_png(&gpu.wic, &out.join(name), w, h, &off.read(&gpu), true);
+    };
+    // before | after at 128 on light, at 91 and 52 on dark
+    let (cw, ch) = (312.0, 262.0);
+    for (k, part) in shown.chunks(20).enumerate() {
+        let (cols, rows) = (part.len().min(5), part.len().div_ceil(5));
+        save(&format!("sheet{k:02}.png"), (cols as f32 * cw) as u32, (rows as f32 * ch) as u32, &mut |p| {
+            for (i, s) in part.iter().enumerate() {
+                let (x, y) = ((i % 5) as f32 * cw, (i / 5) as f32 * ch);
+                p.fill(R::new(x, y, cw - 2.0, 152.0), C::hex("#dfe3ea"));
+                p.fill(R::new(x, y + 152.0, cw - 2.0, ch - 154.0), C::hex("#1d1e24"));
+                p.text(&s.name, x + 8.0, y + 2.0, 11.0, 600, C::black(0.85), 296.0);
+                p.text(&s.notes, x + 8.0, y + 246.0, 9.0, 400, C::white(0.6), 296.0);
+                for (img, dx) in [(&s.old, 0.0), (&s.new, 1.0)] {
+                    let Some(img) = img else { continue };
+                    p.image(img, R::new(x + 16.0 + dx * 148.0, y + 20.0, 128.0, 128.0), 1.0);
+                    p.image(img, R::new(x + 6.0 + dx * 148.0, y + 153.0, 91.0, 91.0), 1.0);
+                    p.image(img, R::new(x + 99.0 + dx * 148.0, y + 172.0, 52.0, 52.0), 1.0);
+                }
+            }
+        });
+    }
+    // all of them the way Launchpad and the Dock show them
+    for (name, size, old) in [("all-before.png", 96.0f32, true), ("all-after.png", 96.0, false), ("dock-before.png", 52.0, true), ("dock-after.png", 52.0, false)] {
+        let step = size * 1.16;
+        let cols = (1560.0 / step) as usize;
+        let rows = shown.len().div_ceil(cols);
+        save(name, 1560, (rows as f32 * step + 12.0) as u32, &mut |p| {
+            let h = p.h;
+            p.fill(R::new(0.0, 0.0, 780.0, h), C::hex("#cdd6e4"));
+            p.fill(R::new(780.0, 0.0, 780.0, h), C::hex("#23262f"));
+            for (i, s) in shown.iter().enumerate() {
+                if let Some(img) = if old { &s.old } else { &s.new } {
+                    p.image(img, R::new(8.0 + (i % cols) as f32 * step, 8.0 + (i / cols) as f32 * step, size, size), 1.0);
+                }
+            }
+            let _ = Align::Left;
+        });
+    }
+}
+
+pub fn cli(args: &[String]) -> bool {
+    if let Some(i) = args.iter().position(|a| a == "--icons-preview") {
+        let out = std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_else(|| ".".into()));
+        preview(&out, args.get(i + 2).map(|s| s.as_str()));
         return true;
     }
     false
