@@ -352,3 +352,40 @@ impl Icons {
         ok
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_come_out_of_paths() {
+        for (src, name) in [("C:\\Tools\\swipl.exe", "swipl"), ("C:\\a.b\\Visual Studio 2022.lnk", "Visual Studio 2022"), ("shell:AppsFolder\\Some.App_x!App", "Some.App_x!App"), ("x", "x"), ("C:\\p\\.exe", ".exe")] {
+            assert_eq!(stem(src), name);
+        }
+        unsafe {
+            let (w, h, px) = glyph('A').unwrap();
+            assert!(w > 60 && h > 80 && px.len() == w * h && px.contains(&255) && px.contains(&0));
+            assert!(glyph(' ').is_none());
+        }
+    }
+
+    #[test]
+    fn stored_pictures_are_found_again() {
+        let key = format!("win:aumid:chrome._crx_test{}", std::process::id());
+        let mut icons = Icons::new(HWND::default());
+        // not there yet: no name the shell could be asked for, so nothing is queued or given up
+        assert!(icons.get(&key).is_none() && icons.queued.is_empty());
+        let px: Vec<u8> = [40u8, 80, 220, 255].repeat(32 * 32);
+        assert!(store(&key, 32, 32, &px));
+        let p = icons.get(&key).unwrap();
+        assert!(p.starts_with(dir()) && dir().ends_with("icons3"));
+        assert_eq!(&std::fs::read(&p).unwrap()[1..4], b"PNG");
+        assert!(icons.take_done().contains(&key));
+        assert!(icons.failed.is_empty() && icons.queued.is_empty());
+        // (again, over the file that is there)
+        assert!(store(&key, 32, 32, &px));
+        let _ = std::fs::remove_file(&p);
+        assert!(!store("win:x", 0, 0, &[]) && !store("win:x", 32, 32, &px[4..]) && !store("win:x", 32, 32, &vec![0; 4096]));
+        assert!(!std::fs::read_dir(dir()).unwrap().flatten().any(|f| f.path().extension().is_some_and(|e| e == "part")));
+    }
+}

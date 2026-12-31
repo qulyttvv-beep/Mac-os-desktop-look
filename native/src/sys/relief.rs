@@ -1181,6 +1181,9 @@ pub fn meagre(w: usize, h: usize, px: &[u8]) -> bool {
     if side <= 64 {
         return true;
     }
+    if b.w().min(b.h()) <= 64 {
+        return false;
+    }
     // the colour of the rim, and how far what differs from it reaches
     let rim: Vec<usize> = (b.x0 + 4..=b.x1 - 4).flat_map(|x| [(b.y0 + 3) * w + x, (b.y1 - 3) * w + x]).filter(|&i| p.px[i][3] > 0.9).collect();
     let mut c = [0.0; 3];
@@ -1525,4 +1528,204 @@ pub fn cli(args: &[String]) -> bool {
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A picture painted by a function of the place (0..1): straight-alpha BGRA, 4x4 samples.
+    fn picture(w: usize, h: usize, f: impl Fn(f32, f32) -> Option<V3>) -> Vec<u8> {
+        let mut px = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let (mut c, mut n) = ([0f32; 3], 0.0);
+                for s in 0..16 {
+                    let q = ((x as f32 + (s % 4) as f32 / 4.0 + 0.125) / w as f32, (y as f32 + (s / 4) as f32 / 4.0 + 0.125) / h as f32);
+                    if let Some(v) = f(q.0, q.1) {
+                        n += 1.0;
+                        for k in 0..3 {
+                            c[k] += v[k];
+                        }
+                    }
+                }
+                let i = (y * w + x) * 4;
+                for k in 0..3 {
+                    px[i + 2 - k] = (c[k] / f32::max(n, 1.0) * 255.0 + 0.5) as u8;
+                }
+                px[i + 3] = (n / 16.0 * 255.0 + 0.5) as u8;
+            }
+        }
+        px
+    }
+    fn off(x: f32, y: f32) -> f32 {
+        ((x - 0.5).powi(2) + (y - 0.5).powi(2)).sqrt()
+    }
+    fn rounded(x: f32, y: f32, r: f32) -> bool {
+        let (dx, dy) = (((x - 0.5).abs() - (0.5 - r)).max(0.0), ((y - 0.5).abs() - (0.5 - r)).max(0.0));
+        dx * dx + dy * dy <= r * r
+    }
+    /// The finished picture's colour at a spot (0..1), with its alpha.
+    fn at(p: &[u8], x: f32, y: f32) -> (V3, u8) {
+        let i = ((y * N as f32) as usize * N + (x * N as f32) as usize) * 4;
+        ([p[i + 2] as f32 / 255.0, p[i + 1] as f32 / 255.0, p[i] as f32 / 255.0], p[i + 3])
+    }
+    fn like(a: V3, b: V3, by: f32) -> bool {
+        (0..3).all(|k| (a[k] - b[k]).abs() <= by)
+    }
+    const BLUE: V3 = [0.10, 0.35, 0.85];
+    const RED: V3 = [0.86, 0.15, 0.12];
+    const WHITE: V3 = [1.0; 3];
+    /// On the plate, but outside of any disc in the middle of it.
+    const CORNER: (f32, f32) = (0.125, 0.125);
+
+    #[test]
+    fn distances_are_true() {
+        let m: Vec<f32> = (0..100 * 100).map(|i| { let d = ((i % 100) as f32 + 0.5 - 50.0).hypot((i / 100) as f32 + 0.5 - 50.0); (30.0 - d + 0.5).clamp(0.0, 1.0) }).collect();
+        let d = distance(&m, 100, 100);
+        for (x, y) in [(50usize, 50usize), (50, 25), (10, 50), (70, 70), (90, 90), (50, 79)] {
+            let real = (x as f32 + 0.5 - 50.0).hypot(y as f32 + 0.5 - 50.0) - 30.0;
+            assert!((d[y * 100 + x] - real).abs() < 0.8, "at {x},{y}: {} instead of {real}", d[y * 100 + x]);
+        }
+    }
+
+    #[test]
+    fn a_blur_keeps_the_sum_and_flat_parts() {
+        let mut v = vec![0f32; 64 * 48];
+        v[24 * 64 + 32] = 100.0;
+        blur(&mut v, 64, 48, 3.0);
+        assert!((v.iter().sum::<f32>() - 100.0).abs() < 0.1);
+        assert!((v[24 * 64 + 29] - v[24 * 64 + 35]).abs() < 1e-3 && (v[21 * 64 + 32] - v[27 * 64 + 32]).abs() < 1e-3);
+        let mut v = vec![0.7f32; 64 * 48];
+        blur(&mut v, 64, 48, 5.3);
+        assert!(v.iter().all(|x| (x - 0.7).abs() < 1e-3));
+    }
+
+    #[test]
+    fn outlines_are_told_apart() {
+        let of = |f: &dyn Fn(f32, f32) -> bool| {
+            let p = Pic::from_bgra(128, 128, &picture(128, 128, |x, y| f(x, y).then_some(RED)));
+            let b = bounds(128, 128, |i| p.px[i][3] >= 0.5).unwrap();
+            outline(&p, &b).0
+        };
+        assert!(matches!(of(&|_, _| true), Outline::Tile(r) if r < 0.02));
+        assert!(matches!(of(&|x, y| rounded(x, y, 0.22)), Outline::Tile(r) if (r - 0.22).abs() < 0.02));
+        assert_eq!(of(&|x, y| off(x, y) < 0.5), Outline::Disc);
+        // a ring is a disc too, a triangle and a star are not
+        assert_eq!(of(&|x, y| off(x, y) < 0.5 && off(x, y) > 0.3), Outline::Disc);
+        assert_eq!(of(&|x, y| (x - 0.5).abs() < y / 2.0), Outline::Free);
+        assert_eq!(of(&|x, y| (x - 0.5).abs() + (y - 0.5).abs() < 0.5), Outline::Free);
+    }
+
+    #[test]
+    fn a_tile_gives_its_colour_to_the_plate() {
+        let p = picture(256, 256, |x, y| rounded(x, y, 0.2).then(|| if off(x, y) < 0.25 { WHITE } else { BLUE }));
+        let o = normalize(256, 256, &p).unwrap();
+        assert_eq!(at(&o, 0.01, 0.01).1, 0);
+        assert_eq!(at(&o, 0.5, 0.5).1, 255);
+        assert!(like(at(&o, 0.2, 0.5).0, BLUE, 0.05), "{:?}", at(&o, 0.2, 0.5));
+        assert!(at(&o, 0.5, 0.5).0.iter().all(|c| *c > 0.94));
+        // the symbol throws its shadow down
+        assert!(lum(at(&o, 0.5, 0.80).0) < lum(at(&o, 0.5, 0.17).0) - 0.02);
+    }
+
+    #[test]
+    fn a_disc_fills_the_plate_and_a_ball_stays_a_ball() {
+        let disc = picture(256, 256, |x, y| (off(x, y) < 0.5).then(|| if (x - 0.5).abs() < 0.2 && (y - 0.5).abs() < 0.12 { WHITE } else { BLUE }));
+        let o = normalize(256, 256, &disc).unwrap();
+        assert!(like(at(&o, CORNER.0, CORNER.1).0, BLUE, 0.12), "{:?}", at(&o, CORNER.0, CORNER.1));
+        // three colours around a blue eye: that is no ground
+        let ball = picture(256, 256, |x, y| {
+            let a = (y - 0.5).atan2(x - 0.5);
+            (off(x, y) < 0.5).then(|| if off(x, y) < 0.2 { BLUE } else if a < -1.0 { RED } else if a < 1.1 { [0.98, 0.76, 0.05] } else { [0.12, 0.6, 0.25] })
+        });
+        let o = normalize(256, 256, &ball).unwrap();
+        assert!(at(&o, CORNER.0, CORNER.1).0.iter().all(|c| *c > 0.85), "{:?}", at(&o, CORNER.0, CORNER.1));
+        assert!(like(at(&o, 0.5, 0.5).0, BLUE, 0.05));
+    }
+
+    #[test]
+    fn pictures_stay_whole() {
+        // (as busy as a game's cover)
+        let p = picture(256, 256, |x, y| Some([0.5 + 0.5 * (x * 31.0 + y * 7.0).sin(), 0.5 + 0.5 * (y * 23.0 - x * 11.0).cos(), 0.5 + 0.4 * (x * y * 60.0).sin()]));
+        let (o, n) = make(256, 256, &p).unwrap();
+        assert!(n.0.ends_with("art"), "{}", n.0);
+        for (x, y) in [(0.5, 0.5), (0.3, 0.62), (0.71, 0.4)] {
+            // (the plate is a little larger than the canvas has room for)
+            let k = |v: f32| 0.5 + (v - 0.5) / SHAPE * (HALF / (HALF + 1.0));
+            let i = ((k(y) * 256.0) as usize * 256 + (k(x) * 256.0) as usize) * 4;
+            let was = [p[i + 2] as f32 / 255.0, p[i + 1] as f32 / 255.0, p[i] as f32 / 255.0];
+            assert!(like(at(&o, x, y).0, was, 0.13), "{:?} was {was:?}", at(&o, x, y));
+        }
+    }
+
+    #[test]
+    fn plates_follow_the_symbol() {
+        let star = |c: V3| picture(256, 256, move |x, y| ((x - 0.5).abs() + (y - 0.5).abs() < 0.5).then_some(c));
+        let plate = |p: &[u8]| at(&normalize(256, 256, p).unwrap(), 0.13, 0.13).0;
+        assert!(lum(plate(&star(RED))) > 0.85);
+        assert!(lum(plate(&star([0.05; 3]))) > 0.85);
+        assert!(lum(plate(&star(WHITE))) < 0.4);
+        // white with one clear colour in it: the plate takes that one
+        let accent = |c: V3| picture(256, 256, move |x, y| ((x - 0.5).abs() + (y - 0.5).abs() < 0.5).then(|| if off(x, y) < 0.13 { c } else { WHITE }));
+        let c = plate(&accent([0.05, 0.55, 0.95]));
+        assert!(c[2] > c[0] + 0.3, "{c:?}");
+        // but not a yellow one: white would drown on it
+        assert!(lum(plate(&accent([0.98, 0.8, 0.1]))) < 0.4);
+    }
+
+    #[test]
+    fn flat_faces_keep_their_colour() {
+        for c in [RED, BLUE, [0.0, 0.0, 0.0], [0.91, 0.5, 0.05], [0.1, 0.55, 0.3]] {
+            let p = picture(256, 256, |x, y| ((x - 0.5).abs() < 0.5 && (y - 0.5).abs() < 0.32).then_some(c));
+            let o = normalize(256, 256, &p).unwrap();
+            assert!(like(at(&o, 0.5, 0.5).0, c, 0.03), "{:?} instead of {c:?}", at(&o, 0.5, 0.5));
+        }
+    }
+
+    #[test]
+    fn a_tiny_sign_on_a_big_tile_grows() {
+        let p = picture(256, 256, |x, y| Some(if (x - 0.5).abs() < 0.12 && (y - 0.5).abs() < 0.12 { WHITE } else { BLUE }));
+        assert!(meagre(256, 256, &p));
+        let o = normalize(256, 256, &p).unwrap();
+        let wide = (0..N).filter(|x| at(&o, (*x as f32 + 0.5) / N as f32, 0.5).0[0] > 0.6).count();
+        assert!((80..130).contains(&wide), "{wide}");
+        let p = picture(256, 256, |x, y| Some(if off(x, y) < 0.35 { WHITE } else { BLUE }));
+        assert!(!meagre(256, 256, &p));
+        assert!(meagre(48, 48, &picture(48, 48, |_, _| Some(RED))));
+    }
+
+    #[test]
+    fn small_old_icons_come_out_sharp() {
+        let p = picture(32, 32, |x, y| (off(x, y) < 0.5).then(|| if x < 0.5 { [0.05; 3] } else { [0.95, 0.6, 0.1] }));
+        let o = normalize(32, 32, &p).unwrap();
+        // from the one colour to the other within a few pixels, though a pixel became three
+        let soft = (0..N).filter(|x| { let c = at(&o, (*x as f32 + 0.5) / N as f32, 0.5).0; (0.5 - *x as f32 / N as f32).abs() < 0.1 && c[0] > 0.2 && c[0] < 0.8 }).count();
+        assert!((1..=4).contains(&soft), "{soft}");
+        assert!(o.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+    }
+
+    #[test]
+    fn nothing_breaks_it() {
+        assert!(normalize(0, 0, &[]).is_none());
+        assert!(normalize(16, 16, &[0; 10]).is_none());
+        assert!(normalize(16, 16, &[0; 16 * 16 * 4]).is_none());
+        assert!(meagre(16, 16, &[0; 16 * 16 * 4]));
+        for (w, h) in [(1usize, 1usize), (3, 2), (1, 200), (300, 7), (65, 65), (128, 40)] {
+            let p = picture(w, h, |x, _| Some([x, 0.5, 0.2]));
+            assert_eq!(normalize(w, h, &p).map(|o| o.len()), Some(N * N * 4), "{w}x{h}");
+            let _ = meagre(w, h, &p);
+        }
+        // hardly there at all
+        let ghost: Vec<u8> = [200u8, 100, 50, 20].repeat(64 * 64);
+        assert!(normalize(64, 64, &ghost).is_some());
+    }
+
+    #[test]
+    fn a_letter_stands_on_its_colour() {
+        let o = letter("Electron", 40, 100, &vec![255u8; 4000]);
+        assert!(at(&o, 0.5, 0.5).0.iter().all(|c| *c > 0.9));
+        assert!(lum(at(&o, 0.2, 0.5).0) < 0.8 && at(&o, 0.2, 0.5).1 == 255);
+        assert_ne!(letter("a", 2, 2, &[0; 4]), letter("b", 2, 2, &[0; 4]));
+    }
 }
