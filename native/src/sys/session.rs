@@ -79,7 +79,7 @@ pub fn ending() -> bool {
 }
 /// Explorer has its taskbar and its desktop up: at an early start the app can be faster.
 pub fn shell_ready() -> bool {
-    unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).is_ok() && FindWindowW(w!("Progman"), PCWSTR::null()).is_ok() }
+    crate::sys::tray::explorer().is_some() && unsafe { !GetShellWindow().is_invalid() }
 }
 
 fn reg_dword(root: HKEY, path: &str, name: &str) -> Option<u32> {
@@ -326,7 +326,12 @@ pub fn start_at_login(on: bool) {
 
 // ------------------------------------------------------------------ the real lock, Windows Hello
 /// Lock Windows. It answers before the lock is up; whether it came is in windows_locked().
+/// With a data folder of its own (tests, previews) the program never does this.
 pub fn lock_windows() -> bool {
+    if sandbox() {
+        log!("[session] a test: Windows would be locked now");
+        return false;
+    }
     match unsafe { windows::Win32::System::Shutdown::LockWorkStation() } {
         Ok(_) => true,
         Err(e) => {
@@ -419,6 +424,13 @@ impl Asked {
 /// never sees the PIN. When the answer is there, `msg` is posted to `notify`.
 pub fn ask_hello(owner: HWND, text: &str, notify: HWND, msg: u32) -> Asked {
     let a = Asked { slot: Arc::default(), stop: Arc::default(), off: Arc::default() };
+    if sandbox() {
+        // a test must not put a dialog on somebody's screen
+        if let Ok(mut s) = a.slot.lock() {
+            *s = Some(Hello::Failed);
+        }
+        return a;
+    }
     let (slot, stop, off) = (a.slot.clone(), a.stop.clone(), a.off.clone());
     let (owner, notify, text) = (owner.0 as isize, notify.0 as isize, HSTRING::from(text));
     let started = std::thread::Builder::new().name("hello".into()).stack_size(512 * 1024).spawn(move || unsafe {
@@ -467,7 +479,7 @@ pub fn ask_hello(owner: HWND, text: &str, notify: HWND, msg: u32) -> Asked {
 }
 
 /// The graphics driver was reset under `dev`: nothing drawn with it will appear again. The
-/// app cannot go on then; see guard::again.
+/// app cannot go on then; see guard::restart.
 pub fn gpu_lost(dev: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> bool {
     unsafe { dev.GetDeviceRemovedReason().is_err() }
 }
@@ -476,6 +488,7 @@ pub fn gpu_lost(dev: &windows::Win32::Graphics::Direct3D11::ID3D11Device) -> boo
 /// The app hides the Windows taskbar, so when it dies or hangs nothing can be opened any
 /// more. `MacDesktop.exe --guard <pid>` waits beside it (no GPU, no window that shows):
 /// - the app ends without a goodbye: the taskbar comes back and the app is started again;
+/// - the app hands over to a new copy of itself: nothing, unless that one does not come up;
 /// - its message window does not answer for 30 s: it is ended and started again;
 /// - the lock screen was up when that happened: Windows is locked before anything else, and
 ///   black windows of the guard's own, below the app's covers, leave nothing to be seen.
@@ -485,8 +498,10 @@ pub mod guard {
     /// What the app tells its guard. All zero at first.
     #[repr(C)]
     struct Block {
-        /// 1 = the app quits on purpose, 2 = it asks to be started again
+        /// 1 = the app quits on purpose, 2 = it leaves its place to a new copy of itself
         bye: AtomicU32,
+        /// that copy's process id if the app has started it already
+        next: AtomicU32,
         /// the lock screen is up
         locked: AtomicU32,
         /// the lowest cover of the lock screen while black windows are wanted below it
@@ -521,6 +536,16 @@ pub mod guard {
         })
         .as_ref()
     }
+    fn block() -> Option<&'static Block> {
+        APP.get().and_then(|a| a.as_ref()).map(|a| a.block.it)
+    }
+    /// How the taskbar was before the app hid it.
+    fn tell_taskbar() {
+        let was = win::TASKBAR_ORIGINAL.load(Relaxed);
+        if let Some(b) = block() {
+            b.taskbar.store(if was == u32::MAX { 0 } else { was + 1 }, Relaxed);
+        }
+    }
     fn tell(f: impl Fn(&Block)) {
         if let Some(Some(a)) = APP.get() {
             f(a.block.it);
@@ -539,6 +564,7 @@ pub mod guard {
             log_once("[guard] no shared memory: the app runs without one");
             return;
         }
+        tell_taskbar();
         if let Ok(mut t) = TRIES.lock() {
             t.0 += 1;
             t.1 = crate::util::now() + 5.0 * (1u32 << t.0.min(7)) as f64;
@@ -561,11 +587,10 @@ pub mod guard {
     /// Once a second from the app: start the guard again if it is gone (less and less often),
     /// and tell it how the taskbar was.
     pub fn watch() {
-        let Some(Some(a)) = APP.get() else { return };
-        let was = win::TASKBAR_ORIGINAL.load(Relaxed);
-        a.block.it.taskbar.store(if was == u32::MAX { 0 } else { was + 1 }, Relaxed);
-        if a.block.it.bye.load(SeqCst) == 0 && !alive() && TRIES.lock().map(|t| crate::util::now() >= t.1).unwrap_or(false) {
-            a.block.it.guard.store(0, SeqCst);
+        let Some(b) = block() else { return };
+        tell_taskbar();
+        if b.bye.load(SeqCst) == 0 && !alive() && TRIES.lock().map(|t| crate::util::now() >= t.1).unwrap_or(false) {
+            b.guard.store(0, SeqCst);
             launch("");
         }
     }
@@ -579,30 +604,44 @@ pub mod guard {
     }
     /// They are up.
     pub fn black_up() -> bool {
-        matches!(APP.get(), Some(Some(a)) if a.block.it.black.load(SeqCst) != 0) && alive()
+        block().is_some_and(|b| b.black.load(SeqCst) != 0) && alive()
     }
     /// The app quits on purpose: call it before the taskbar is given back. The guard leaves
     /// with the app.
     pub fn goodbye() {
         tell(|b| b.bye.store(1, SeqCst));
     }
-    /// The app cannot go on (the graphics driver was reset) and will end itself now: start it
-    /// again. False = there is no guard to do it. Waits up to two seconds for a new guard if
-    /// the old one is gone.
-    pub fn again(why: &str) -> bool {
-        log!("[guard] the app wants a new start: {why}");
-        if !alive() {
-            launch("");
-        }
-        let t = std::time::Instant::now();
-        while t.elapsed().as_secs_f64() < 2.0 {
-            if matches!(APP.get(), Some(Some(a)) if a.block.it.guard.load(SeqCst) != 0) && alive() {
-                tell(|b| b.bye.store(2, SeqCst));
-                return true;
+    /// The app cannot go on (the graphics driver was reset) and leaves its place to a new copy
+    /// of itself: `next` is that process if the app has started it, None = the guard starts it.
+    /// Call it instead of goodbye() and end at once, with the taskbar as it is. The guard goes
+    /// when the new copy is up, and if that one falls over it does what it does after a crash.
+    /// Behind the lock screen Windows is locked first; this waits for it, two seconds at most.
+    pub fn handover(next: Option<u32>) {
+        let Some(b) = block() else { return };
+        if b.locked.load(SeqCst) != 0 && lock_windows() {
+            let t = std::time::Instant::now();
+            while windows_locked() != Some(true) && t.elapsed().as_secs_f64() < 2.0 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        false
+        b.next.store(next.unwrap_or(0), SeqCst);
+        tell(|b| b.bye.store(2, SeqCst));
+    }
+    /// All of that in one call: start "--after <this process> <args>" and hand over. True = end
+    /// now. False = that has happened three times in ten minutes (or nothing can be started):
+    /// quit for good, with a goodbye and the taskbar back.
+    pub fn restart(args: &str) -> bool {
+        if recent(&std::fs::read_to_string(file()).unwrap_or_default(), unix()).len() >= TIMES {
+            log!("[guard] started {TIMES} times in ten minutes: not again");
+            return false;
+        }
+        let p = spawn(format!("--after {} {args}", std::process::id()).trim(), None);
+        if !alive() {
+            count(); // nobody else will
+            return p.is_some();
+        }
+        handover(p.map(|p| p.pid));
+        true
     }
 
     // -------------------------------------------------------------- is it hanging?
@@ -684,6 +723,8 @@ pub mod guard {
     enum Step {
         LockWindows,
         Taskbar,
+        /// the app has started its new copy itself: see that it comes up
+        Follow,
         Start,
     }
     /// How often the app may be started again within WINDOW seconds.
@@ -691,7 +732,7 @@ pub mod guard {
     const WINDOW: f64 = 600.0;
 
     /// The app is gone. `ending`: the user signs out or the PC goes down.
-    fn steps(bye: u32, code: u32, locked: bool, ending: bool) -> Vec<Step> {
+    fn steps(bye: u32, next: bool, code: u32, locked: bool, ending: bool) -> Vec<Step> {
         match bye {
             1 if code == 0 => vec![],
             _ if ending => vec![],
@@ -702,11 +743,12 @@ pub mod guard {
                 if locked {
                     v.push(Step::LockWindows);
                 }
-                // a new start on request hides the taskbar again in a moment
-                if bye != 2 {
-                    v.push(Step::Taskbar);
-                }
-                v.push(Step::Start);
+                // a new copy hides the taskbar again in a moment: no need to show it for that long
+                v.extend(match (bye, next) {
+                    (2, true) => [Step::Follow].as_slice(),
+                    (2, false) => &[Step::Start],
+                    _ => &[Step::Taskbar, Step::Start],
+                });
                 v
             }
         }
@@ -720,6 +762,31 @@ pub mod guard {
     }
     fn file() -> PathBuf {
         data_dir().join("restarts")
+    }
+    /// Write down one more start. False = there were enough of them.
+    fn count() -> bool {
+        let mut t = recent(&std::fs::read_to_string(file()).unwrap_or_default(), unix());
+        let room = t.len() < TIMES;
+        if room {
+            t.push(unix());
+            let _ = std::fs::write(file(), t.iter().map(|t| format!("{t:.0}\n")).collect::<String>());
+        }
+        room
+    }
+    /// What the app has put away of Windows' own: the state the taskbar had plus one (0 = it is
+    /// where it was) and the icons of the desktop. The app says how the taskbar was; if it
+    /// died before that, or not in this run, its settings know.
+    fn put_away(said: u32, settings: &str) -> (u32, bool) {
+        let v: serde_json::Value = serde_json::from_str(settings.trim_start_matches('\u{feff}')).unwrap_or_default();
+        let t = &v["_taskbar"];
+        let bar = if said != 0 {
+            said
+        } else if t["hiddenByUs"].as_bool() == Some(true) {
+            t["originalState"].as_u64().unwrap_or(2).min(3) as u32 + 1
+        } else {
+            0
+        };
+        (bar, v["desktop"]["hideIcons"].as_bool() == Some(true))
     }
 
     /// What the guard does to Windows; `dry` writes it to a file instead (tests).
@@ -741,16 +808,23 @@ pub mod guard {
                 lock_windows();
             }
         }
-        fn taskbar(&self, state: u32) {
-            if state == 0 || self.note(&format!("taskbar {}", state - 1)) {
+        /// Windows as it is without the app: its taskbar, its desktop icons, and the room the
+        /// dead menu bar still holds at the top of the screen.
+        fn taskbar(&self, said: u32) {
+            let (state, icons) = put_away(said, &std::fs::read_to_string(data_dir().join("settings.json")).unwrap_or_default());
+            if self.note(&if state > 0 { format!("taskbar {}", state - 1) } else { "taskbar left alone".into() }) {
                 return;
             }
-            // the room the dead menu bar still holds at the top of the screen
             for &h in &self.bars {
                 win::appbar_remove(h);
             }
-            win::taskbar_set_state(state - 1);
-            win::taskbar_show(true);
+            if state > 0 {
+                win::taskbar_set_state(state - 1);
+                win::taskbar_show(true);
+            }
+            if icons {
+                win::desktop_icons_show(true);
+            }
         }
         fn start(&self, args: &str) -> Option<Proc> {
             if self.note(&format!("start {args}")) {
@@ -918,9 +992,10 @@ pub mod guard {
                     asked = awake();
                     continue;
                 }
-                if b.bye.load(SeqCst) != 0 {
+                let bye = b.bye.load(SeqCst);
+                if bye != 0 {
                     // quitting must not take for ever either: the taskbar is still away
-                    if awake() - *bye_at.get_or_insert_with(awake) > lim.bye {
+                    if awake() - *bye_at.get_or_insert_with(awake) > if bye == 2 { lim.bye / 4.0 } else { lim.bye } {
                         log!("[guard] the app does not get done with quitting");
                         let _ = TerminateProcess(h, 0xdead);
                         WaitForSingleObject(h, 10_000);
@@ -978,20 +1053,21 @@ pub mod guard {
             // ---- the app is gone
             let mut code = 0u32;
             let _ = GetExitCodeProcess(h, &mut code);
-            let (bye, locked, bar) = (b.bye.load(SeqCst), b.locked.load(SeqCst) != 0, b.taskbar.load(SeqCst));
+            let (bye, next) = (b.bye.load(SeqCst), b.next.load(SeqCst));
+            let (locked, bar) = (b.locked.load(SeqCst) != 0, b.taskbar.load(SeqCst));
             // behind the lock screen nothing waits: Windows takes over now
-            if steps(bye, code, locked, false).first() == Some(&Step::LockWindows) {
+            if steps(bye, next != 0, code, locked, false).first() == Some(&Step::LockWindows) {
                 hands.lock();
             }
             let gone = awake();
             while bye != 1 && awake() - gone < lim.news && !ENDS.load(SeqCst) {
                 rest(&[], 0.1);
             }
-            let todo = steps(bye, code, locked, ENDS.load(SeqCst) || ending());
+            let todo = steps(bye, next != 0, code, locked, ENDS.load(SeqCst) || ending());
             if todo.is_empty() {
                 return;
             }
-            log!("[guard] the app ended by itself (code {code:#x}{})", if locked { ", locked" } else { "" });
+            log!("[guard] the app {} (code {code:#x}{})", if bye == 2 { "hands over" } else { "ended by itself" }, if locked { ", locked" } else { "" });
             if todo.contains(&Step::Taskbar) {
                 hands.taskbar(bar);
             }
@@ -1001,40 +1077,74 @@ pub mod guard {
                 safe = hands.dry.is_none() && windows_locked() == Some(true);
                 rest(&[], 0.1);
             }
+            // the lock screen has to come back by itself if Windows could not be locked
+            let args = if safe { "--login" } else { "--login --locked" };
+            if todo.contains(&Step::Follow) {
+                count();
+                match up(next, lim.first) {
+                    Up::Yes => _ = hands.note("the new copy is up"),
+                    Up::Late => hands.taskbar(bar),
+                    Up::Gone => {
+                        log!("[guard] the new copy is gone too");
+                        hands.taskbar(bar);
+                        bring_back(&hands, bar, args);
+                    }
+                }
+            }
             if todo.contains(&Step::Start) {
-                // the lock screen has to come back by itself if Windows could not be locked
-                bring_back(&hands, bar, if safe { "--login" } else { "--login --locked" });
+                bring_back(&hands, bar, args);
             }
             black.clear(b);
         }
     }
 
-    /// Start the app until it stays, at most TIMES in ten minutes. Its next guard takes over.
+    #[derive(PartialEq, Debug)]
+    enum Up {
+        Yes,
+        /// it runs, but has not come up in all that time
+        Late,
+        Gone,
+    }
+    /// Wait for another copy of the app: it is up when it has its message window (its own guard
+    /// takes over from then on).
+    unsafe fn up(pid: u32, secs: f64) -> Up {
+        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return Up::Gone };
+        let t0 = awake();
+        let r = loop {
+            if rest(&[h], 0.2) || WaitForSingleObject(h, 0) == WAIT_OBJECT_0 {
+                break Up::Gone;
+            }
+            if !windows_of(pid, w!("Mac Desktop")).is_empty() {
+                break Up::Yes;
+            }
+            if awake() - t0 > secs {
+                break Up::Late;
+            }
+        };
+        let _ = CloseHandle(h);
+        r
+    }
+
+    /// Start the app until it stays, at most TIMES in ten minutes.
     unsafe fn bring_back(hands: &Hands, bar: u32, args: &str) {
         loop {
-            let mut t = recent(&std::fs::read_to_string(file()).unwrap_or_default(), unix());
-            if t.len() >= TIMES {
+            if !count() {
                 log!("[guard] started {TIMES} times in ten minutes: not again");
                 hands.note("enough");
-                hands.taskbar(bar);
-                return;
+                return hands.taskbar(bar);
             }
-            t.push(unix());
-            let _ = std::fs::write(file(), t.iter().map(|t| format!("{t:.0}\n")).collect::<String>());
             // the user was faster
             if FindWindowW(w!("MacDesktopUI"), w!("Mac Desktop")).is_ok() {
                 return;
             }
             let Some(p) = hands.start(args) else {
-                hands.taskbar(bar);
+                if hands.dry.is_none() {
+                    hands.taskbar(bar);
+                }
                 return;
             };
-            let t0 = awake();
-            while p.running() {
-                if awake() - t0 > 60.0 || Shared::<Block>::open(&name(p.pid, "")).is_some_and(|b| b.it.guard.load(SeqCst) != 0) {
-                    return;
-                }
-                rest(&[], 0.25);
+            if up(p.pid, 60.0) != Up::Gone {
+                return;
             }
             hands.taskbar(bar);
         }
@@ -1047,6 +1157,10 @@ pub mod guard {
                 let dry = at("--dry").and_then(|i| args.get(i + 1)).map(PathBuf::from);
                 run(pid, dry, if at("--fast").is_some() { FAST } else { LIMITS });
             }
+            return true;
+        }
+        if !sandbox() && (at("--guard-dummy").is_some() || at("--guard-test").is_some()) {
+            log!("[guard test] only with MACDESKTOP_DATA set: without it Windows would really be locked");
             return true;
         }
         if let Some(i) = at("--guard-dummy") {
@@ -1072,6 +1186,15 @@ pub mod guard {
             crate::ui::register_class();
             let msg = crate::ui::message_window();
             let hands = Hands { dry: Some(PathBuf::from(out)), bars: vec![] };
+            if mode == "next" {
+                // the copy the app has started itself
+                let t = std::time::Instant::now();
+                while t.elapsed().as_millis() < 2500 {
+                    pump();
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                return;
+            }
             win::TASKBAR_ORIGINAL.store(2, Relaxed);
             launch(&format!(" --fast --dry \"{out}\""));
             let t = std::time::Instant::now();
@@ -1081,7 +1204,7 @@ pub mod guard {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             watch();
-            hands.note(if alive() { "guard up" } else { "no guard" });
+            hands.note(&if alive() { format!("guard up in {} ms", t.elapsed().as_millis()) } else { "no guard".into() });
             let wait = |ms: u64| {
                 let t = std::time::Instant::now();
                 while t.elapsed().as_millis() < ms as u128 {
@@ -1112,9 +1235,15 @@ pub mod guard {
                 std::thread::sleep(std::time::Duration::from_millis(1800));
                 wait(1500);
                 goodbye();
-            } else if mode == "again" {
-                again("test");
-                std::process::exit(3);
+            } else if mode.starts_with("handover") {
+                let next = match mode {
+                    "handover none" => None,
+                    // one that is over before it has begun
+                    "handover gone" => spawn("--guard-dummy", None),
+                    _ => spawn(&format!("--guard-dummy next \"{out}\""), None),
+                };
+                handover(next.map(|p| p.pid));
+                std::process::exit(0);
             } else if mode.starts_with("bye") || mode == "unlocked" {
                 goodbye();
             } else if mode == "slow bye" {
@@ -1141,15 +1270,14 @@ pub mod guard {
             // somebody else who answers, as on any desktop
             crate::ui::register_class();
             let _other = CreateWindowExW(WS_EX_TOOLWINDOW, w!("MacDesktopUI"), w!("another program"), WS_POPUP | WS_VISIBLE, 0, 0, 40, 40, None, None, None, None);
-            for case in ["die", "die locked", "hang", "hang locked", "busy", "bye", "unlocked", "slow bye", "again", "again locked", "die too often"] {
+            for case in ["die", "die locked", "hang", "hang locked", "busy", "bye", "unlocked", "slow bye", "handover", "handover locked", "handover gone", "handover none", "die too often"] {
                 let out = dir.join(format!("{case}.txt"));
                 let _ = std::fs::remove_file(&out);
                 let _ = std::fs::remove_file(file());
                 if case == "die too often" {
                     let _ = std::fs::write(file(), format!("{0:.0}\n{0:.0}\n{0:.0}\n", unix() - 60.0));
                 }
-                let mode = if case == "again locked" { "again" } else { case };
-                let Some(p) = spawn(&format!("--guard-dummy \"{mode}\" \"{}\"", out.display()), Some("MacDesktopGuardTest")) else { return };
+                let Some(p) = spawn(&format!("--guard-dummy \"{case}\" \"{}\"", out.display()), Some("MacDesktopGuardTest")) else { return };
                 let t0 = std::time::Instant::now();
                 // until the dummy is gone and its guard has left too
                 let mutex = WStr::new(&name(p.pid, ".one"));
@@ -1241,15 +1369,28 @@ pub mod guard {
         #[test]
         fn guard_steps_in_order() {
             use Step::*;
-            assert_eq!(steps(0, 0xc0000005, false, false), vec![Taskbar, Start]);
-            assert_eq!(steps(0, 0, true, false), vec![LockWindows, Taskbar, Start]);
-            assert_eq!(steps(2, 3, false, false), vec![Start]);
-            assert_eq!(steps(2, 3, true, false), vec![LockWindows, Start]);
-            assert_eq!(steps(1, 0, true, false), vec![]);
-            assert_eq!(steps(1, 7, false, false), vec![Taskbar]);
+            assert_eq!(steps(0, false, 0xc0000005, false, false), vec![Taskbar, Start]);
+            assert_eq!(steps(0, false, 0, true, false), vec![LockWindows, Taskbar, Start]);
+            // a new copy takes over: the taskbar never shows in between
+            assert_eq!(steps(2, true, 3, false, false), vec![Follow]);
+            assert_eq!(steps(2, true, 0, true, false), vec![LockWindows, Follow]);
+            assert_eq!(steps(2, false, 0, false, false), vec![Start]);
+            assert_eq!(steps(1, false, 0, true, false), vec![]);
+            assert_eq!(steps(1, false, 7, false, false), vec![Taskbar]);
             // signing out: hands off
-            assert_eq!(steps(0, 1, true, true), vec![]);
-            assert_eq!(steps(2, 1, false, true), vec![]);
+            assert_eq!(steps(0, false, 1, true, true), vec![]);
+            assert_eq!(steps(2, true, 1, false, true), vec![]);
+        }
+
+        #[test]
+        fn guard_knows_what_was_put_away() {
+            // what the app said counts, its settings only if it said nothing
+            let s = r#"{ "_taskbar": { "hiddenByUs": true, "originalState": 3 }, "desktop": { "hideIcons": true } }"#;
+            assert_eq!(put_away(3, s), (3, true));
+            assert_eq!(put_away(0, s), (4, true));
+            assert_eq!(put_away(0, &format!("\u{feff}{}", s.replace("true", "false"))), (0, false));
+            assert_eq!(put_away(0, "rubbish"), (0, false));
+            assert_eq!(put_away(0, r#"{ "_taskbar": { "hiddenByUs": true, "originalState": 99 } }"#).0, 4);
         }
 
         #[test]
@@ -1276,8 +1417,16 @@ mod picture {
         /// the user's own picture: its file in the folder and its fingerprint
         pub own: String,
         pub own_print: String,
-        /// what Windows gave back after ours was set (empty = ours is not up)
+        /// what Windows gave back after ours was set
         pub ours: String,
+        /// what it was given, noted before it was: the program may end in between
+        pub sent: String,
+    }
+    impl State {
+        /// `now` is what is up, `marked` whether it carries our mark: is it ours?
+        fn ours_up(&self, now: &str, marked: bool) -> bool {
+            marked || self.ours == now || self.sent == now
+        }
     }
     #[derive(PartialEq, Debug)]
     pub enum Plan {
@@ -1287,12 +1436,14 @@ mod picture {
         Set,
         /// put it back
         Restore,
-        /// nothing of ours is up (any more)
+        /// change nothing: to put back, nothing of ours is up (any more); to set, ours is up but
+        /// the user's own one is not known, so it could never come back
         Leave,
     }
-    pub fn plan_set(s: &State, now: &str) -> Plan {
-        if !s.ours.is_empty() && s.ours == now && !s.own.is_empty() {
-            Plan::Set
+    pub fn plan_set(s: &State, now: &str, marked: bool) -> Plan {
+        if s.ours_up(now, marked) {
+            // never keep ours as the user's
+            if s.own.is_empty() { Plan::Leave } else { Plan::Set }
         } else if !s.own.is_empty() && s.own_print == now {
             Plan::Set
         } else {
@@ -1300,12 +1451,25 @@ mod picture {
             Plan::KeepThenSet
         }
     }
-    pub fn plan_restore(s: &State, now: &str) -> Plan {
-        if s.own.is_empty() || s.ours.is_empty() || s.ours != now {
+    pub fn plan_restore(s: &State, now: &str, marked: bool) -> Plan {
+        if s.own.is_empty() || !s.ours_up(now, marked) {
             Plan::Leave // never set, or the user has changed it since: theirs stays
         } else {
             Plan::Restore
         }
+    }
+
+    /// Ours says so itself, in a comment behind the JPEG's first segment.
+    const MARK: &[u8] = b"\xff\xfe\x00\x0dMac Desktop";
+    pub fn mark(jpg: &[u8]) -> Vec<u8> {
+        let at = match jpg {
+            [0xff, 0xd8, 0xff, 0xe0, a, b, ..] => (4 + (*a as usize) * 256 + *b as usize).min(jpg.len()),
+            _ => 2.min(jpg.len()),
+        };
+        [&jpg[..at], MARK, &jpg[at..]].concat()
+    }
+    pub fn marked(b: &[u8]) -> bool {
+        b[..b.len().min(4096)].windows(MARK.len()).any(|w| w == MARK)
     }
 
     pub fn print(b: &[u8]) -> String {
@@ -1408,7 +1572,7 @@ mod picture {
         if !safe {
             return false;
         }
-        let n = State { own: name, own_print: p, ours: String::new() };
+        let n = State { own: name, own_print: p, ..State::default() };
         if !save(&n) {
             return false;
         }
@@ -1445,7 +1609,7 @@ mod picture {
             f.Commit()?;
             enc.Commit()?;
         }
-        std::fs::read(&path).map_err(|_| Error::from(E_FAIL))
+        std::fs::read(&path).map(|b| mark(&b)).map_err(|_| Error::from(E_FAIL))
     }
 
     pub fn set(bgra: &[u8], w: u32, h: u32) -> std::result::Result<(), String> {
@@ -1456,9 +1620,12 @@ mod picture {
             return Err(why.into());
         }
         let now = current()?;
+        let before = print(&now);
         let mut s = load();
-        if plan_set(&s, &print(&now)) == Plan::KeepThenSet && !keep(&mut s, &now) {
-            return Err("the user's own picture could not be kept: nothing changed".into());
+        match plan_set(&s, &before, marked(&now)) {
+            Plan::Leave => return Err("ours is up and the user's own one is not known: nothing changed".into()),
+            Plan::KeepThenSet if !keep(&mut s, &now) => return Err("the user's own picture could not be kept: nothing changed".into()),
+            _ => {}
         }
         // it must really be there before anything changes
         let own = std::fs::read(dir().join(&s.own)).unwrap_or_default();
@@ -1466,26 +1633,38 @@ mod picture {
             return Err("the kept picture is damaged: nothing changed".into());
         }
         let jpg = encode(bgra, w, h).map_err(|e| format!("encode: {e}"))?;
-        put(&jpg).map_err(|e| format!("set: {e}"))?;
-        // Windows may store it differently: remember what it gives back
-        s.ours = current().map(|b| print(&b)).unwrap_or_else(|_| print(&jpg));
+        // without the note it could not be told from the user's own later
+        s.sent = print(&jpg);
         if !save(&s) {
-            // without the note it could not be put back later
-            let _ = put(&own);
-            return Err("the note could not be written: put back".into());
+            return Err("the note could not be written: nothing changed".into());
         }
-        Ok(())
+        if s.sent == before {
+            return Ok(()); // it is up already
+        }
+        put(&jpg).map_err(|e| format!("set: {e}"))?;
+        // Windows takes a moment, and may store it differently: remember what it gives back
+        for _ in 0..20 {
+            match current().map(|b| print(&b)) {
+                Ok(p) if p != before => {
+                    s.ours = p;
+                    save(&s);
+                    return Ok(());
+                }
+                _ => std::thread::sleep(std::time::Duration::from_millis(150)),
+            }
+        }
+        Err("Windows did not take it".into())
     }
     pub fn restore() -> std::result::Result<bool, String> {
         if sandbox() {
             return Err("not from a test".into());
         }
         let mut s = load();
-        if s.ours.is_empty() {
+        if s.ours.is_empty() && s.sent.is_empty() {
             return Ok(false);
         }
         let now = current()?;
-        if plan_restore(&s, &print(&now)) == Plan::Restore {
+        if plan_restore(&s, &print(&now), marked(&now)) == Plan::Restore {
             let own = std::fs::read(dir().join(&s.own)).map_err(|e| format!("the kept picture: {e}"))?;
             if print(&own) != s.own_print {
                 return Err("the kept picture is damaged".into());
@@ -1493,6 +1672,7 @@ mod picture {
             put(&own).map_err(|e| format!("put back: {e}"))?;
         }
         s.ours.clear();
+        s.sent.clear();
         save(&s);
         Ok(true)
     }
@@ -1504,19 +1684,31 @@ mod picture {
         #[test]
         fn lock_picture_never_loses_the_users_own() {
             let none = State::default();
-            assert_eq!(plan_set(&none, "a"), Plan::KeepThenSet);
-            assert_eq!(plan_restore(&none, "a"), Plan::Leave);
-            let up = State { own: "own-a.jpg".into(), own_print: "a".into(), ours: "x".into() };
+            assert_eq!(plan_set(&none, "a", false), Plan::KeepThenSet);
+            assert_eq!(plan_restore(&none, "a", false), Plan::Leave);
+            let up = State { own: "own-a.jpg".into(), own_print: "a".into(), ours: "x".into(), sent: "y".into() };
             // ours is up: the kept one stays what it is, ours is never kept as the user's
-            assert_eq!(plan_set(&up, "x"), Plan::Set);
-            assert_eq!(plan_restore(&up, "x"), Plan::Restore);
+            for now in ["x", "y"] {
+                assert_eq!(plan_set(&up, now, false), Plan::Set);
+                assert_eq!(plan_restore(&up, now, false), Plan::Restore);
+            }
             // the user has picked another one since: that one counts from now on
-            assert_eq!(plan_set(&up, "b"), Plan::KeepThenSet);
-            assert_eq!(plan_restore(&up, "b"), Plan::Leave);
+            assert_eq!(plan_set(&up, "b", false), Plan::KeepThenSet);
+            assert_eq!(plan_restore(&up, "b", false), Plan::Leave);
+            // the notes are older than what is up, but it carries our mark
+            assert_eq!(plan_set(&up, "b", true), Plan::Set);
+            assert_eq!(plan_restore(&up, "b", true), Plan::Restore);
+            // the notes are gone and ours is up: nobody knows the user's own, so hands off
+            assert_eq!(plan_set(&none, "x", true), Plan::Leave);
+            assert_eq!(plan_restore(&none, "x", true), Plan::Leave);
+            // it ended between the note and the setting: the user's own is still up
+            let cut = State { ours: String::new(), ..up.clone() };
+            assert_eq!(plan_set(&cut, "a", false), Plan::Set);
+            assert_eq!(plan_restore(&cut, "a", false), Plan::Leave);
             // put back earlier, and set again
-            let back = State { ours: String::new(), ..up };
-            assert_eq!(plan_set(&back, "a"), Plan::Set);
-            assert_eq!(plan_restore(&back, "a"), Plan::Leave);
+            let back = State { ours: String::new(), sent: String::new(), ..up };
+            assert_eq!(plan_set(&back, "a", false), Plan::Set);
+            assert_eq!(plan_restore(&back, "a", false), Plan::Leave);
         }
 
         #[test]
@@ -1554,8 +1746,24 @@ mod picture {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             }
             let px: Vec<u8> = (0..64 * 40).flat_map(|i| [(i % 64) as u8 * 4, (i / 64) as u8 * 6, 90, 255]).collect();
-            assert_eq!(kind(&encode(&px, 64, 40).unwrap()), Some("jpg"));
+            let jpg = encode(&px, 64, 40).unwrap();
+            assert_eq!(kind(&jpg), Some("jpg"));
             assert!(encode(&px, 640, 400).is_err());
+            // with our mark in it, and still a picture
+            assert!(marked(&jpg) && !marked(b"no") && !marked(&[]));
+            let _ = std::fs::create_dir_all(dir());
+            let f = dir().join("marked.jpg");
+            std::fs::write(&f, &jpg).unwrap();
+            unsafe {
+                use windows::Win32::Graphics::Imaging::*;
+                let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+                let p = WStr::new(&f.to_string_lossy());
+                let d = wic.CreateDecoderFromFilename(p.pcwstr(), None, GENERIC_READ, WICDecodeMetadataCacheOnLoad).unwrap();
+                let (mut w, mut h) = (0, 0);
+                d.GetFrame(0).unwrap().GetSize(&mut w, &mut h).unwrap();
+                assert_eq!((w, h), (64, 40));
+            }
+            let _ = std::fs::remove_file(f);
         }
 
         #[test]
@@ -1593,7 +1801,10 @@ pub fn restore_lock_picture() {
     });
 }
 fn on_thread(name: &str, f: impl FnOnce() + Send + 'static) {
+    // one after the other, in the order they were asked for
+    static ONE: Mutex<()> = Mutex::new(());
     let _ = std::thread::Builder::new().name(name.into()).stack_size(1024 * 1024).spawn(move || unsafe {
+        let _one = ONE.lock();
         let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         f();
         if com {
