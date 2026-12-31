@@ -1,4 +1,1891 @@
-// AirPods and other headphones: noticed over Bluetooth LE, connected with one click.
-pub fn cli(_: &[String]) -> bool {
+// Headphones. AirPods and Beats announce themselves over Bluetooth LE (model, batteries, lid,
+// in-ear sensors); every pair that is paired with this PC is followed through Core Audio and
+// can be connected with one click. One thread: it sleeps until something arrives, scans only
+// when a pair of Apple's is paired and somebody wants to know, and stops when the PC sleeps.
+//
+// The announcement is Apple's "proximity pairing" message. Its layout was worked out by
+// furiousMAC/continuity, OpenPods, AirPodsDesktop, CAPod and LibrePods. They disagree about
+// which bud the in-ear bits mean; the rule here is the one all published samples obey (tests).
+//
+// The names of these devices contain people's names: they go on the screen, never in the log.
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use windows::core::*;
+use windows::Devices::Bluetooth::Advertisement::*;
+use windows::Devices::Radios::*;
+use windows::Foundation::TypedEventHandler;
+use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+use windows::Win32::Devices::Properties::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::KernelStreaming::*;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToGUID;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Power::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::util::{from_pwstr, from_wide, now, WStr};
+
+// ------------------------------------------------------------------ models
+/// What a pair looks like: chooses the 3D model on the card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Shape {
+    /// AirPods 1 and 2: a long stem, no ear tips
+    Long,
+    /// AirPods 3 to 5: a short stem, no ear tips
+    Short,
+    /// AirPods Pro: a short stem and silicone tips
+    Tips,
+    /// AirPods Max
+    Max,
+    /// any other pair of buds
+    #[default]
+    Buds,
+    /// any other headphones with a band
+    Headphones,
+    /// connected the same way, but not headphones: there is no card for it
+    Speaker,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Model {
+    pub id: u16,
+    pub name: &'static str,
+    pub shape: Shape,
+    /// one battery for the whole headset
+    pub one: bool,
+}
+const fn m(id: u16, name: &'static str, shape: Shape, one: bool) -> Model {
+    Model { id, name, shape, one }
+}
+/// The numbers are Bluetooth product ids: the same in the announcement and in the pairing.
+const MODELS: [Model; 30] = [
+    m(0x2002, "AirPods", Shape::Long, false),
+    m(0x200f, "AirPods 2", Shape::Long, false),
+    m(0x2013, "AirPods 3", Shape::Short, false),
+    m(0x2019, "AirPods 4", Shape::Short, false),
+    m(0x201b, "AirPods 4 ANC", Shape::Short, false),
+    m(0x2036, "AirPods 5", Shape::Short, false),
+    m(0x2030, "AirPods 5", Shape::Short, false),
+    m(0x200e, "AirPods Pro", Shape::Tips, false),
+    m(0x2014, "AirPods Pro 2", Shape::Tips, false),
+    m(0x2024, "AirPods Pro 2 USB-C", Shape::Tips, false),
+    m(0x2027, "AirPods Pro 3", Shape::Tips, false),
+    m(0x200a, "AirPods Max", Shape::Max, true),
+    m(0x201f, "AirPods Max USB-C", Shape::Max, true),
+    m(0x202d, "AirPods Max 2", Shape::Max, true),
+    m(0x200b, "Powerbeats Pro", Shape::Buds, false),
+    m(0x201d, "Powerbeats Pro 2", Shape::Buds, false),
+    m(0x2011, "Beats Studio Buds", Shape::Buds, false),
+    m(0x2016, "Beats Studio Buds +", Shape::Buds, false),
+    m(0x2012, "Beats Fit Pro", Shape::Buds, false),
+    m(0x2026, "Beats Solo Buds", Shape::Buds, false),
+    m(0x2003, "Powerbeats 3", Shape::Buds, true),
+    m(0x200d, "Powerbeats 4", Shape::Buds, true),
+    m(0x2005, "BeatsX", Shape::Buds, true),
+    m(0x2010, "Beats Flex", Shape::Buds, true),
+    m(0x2006, "Beats Solo 3", Shape::Headphones, true),
+    m(0x2025, "Beats Solo 4", Shape::Headphones, true),
+    m(0x200c, "Beats Solo Pro", Shape::Headphones, true),
+    m(0x2009, "Beats Studio 3", Shape::Headphones, true),
+    m(0x2017, "Beats Studio Pro", Shape::Headphones, true),
+    m(0x2038, "Beats 360", Shape::Headphones, true),
+];
+pub fn model(id: u16) -> Option<&'static Model> {
+    MODELS.iter().find(|m| m.id == id)
+}
+
+/// Other brands say only "headset" about themselves, the rest is in the name.
+fn shape_of(name: &str, minor: u8) -> Shape {
+    let n = name.to_lowercase();
+    let has = |l: &[&str]| l.iter().any(|w| n.contains(w));
+    if has(&["bud", "pods", "earphone", "earbuds", "tws", "freeclip", "linkbuds", "in-ear"]) || n.starts_with("wf-") {
+        Shape::Buds
+    } else if has(&["headphone", "over-ear", "quietcomfort", "momentum", "wh-", "wh1", "live 6", "tune 7", "space one", "headset", "arctis", "cloud"]) {
+        Shape::Headphones
+    } else {
+        // the class of device: 5 loudspeaker, 7 portable, 8 car, 10 hi-fi; 6 is headphones,
+        // but buds use it as well
+        match minor {
+            5 | 7..=10 => Shape::Speaker,
+            _ => Shape::Buds,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the announcement
+/// One battery: percent (steps of ten) when known, and whether it charges.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cell {
+    pub pct: Option<u8>,
+    pub charging: bool,
+}
+/// Something that is true of the left and of the right bud.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pair {
+    pub left: bool,
+    pub right: bool,
+}
+impl Pair {
+    pub fn count(self) -> u8 {
+        self.left as u8 + self.right as u8
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Advert {
+    pub model: u16,
+    pub left: Cell,
+    pub right: Cell,
+    pub case: Cell,
+    /// headsets with one battery use this one instead of the three
+    pub one: Cell,
+    pub worn: Pair,
+    /// lying in the case
+    pub cased: Pair,
+    /// lid open? Known only while a bud in the case speaks
+    pub lid: Option<bool>,
+    pub colour: u8,
+    /// 0 not connected to anything, 4 idle, 5 music, 6 call, 7 ringing, 9 hanging up
+    pub link: u8,
+}
+
+/// Reads the data of Apple's manufacturer section (what follows the company number).
+pub fn parse(d: &[u8]) -> Option<Advert> {
+    // the section is a row of messages: type, length, body. Ours is type 7 with 25 bytes;
+    // copies of AirPods send 19 bytes that do not follow this layout
+    let mut rest = d;
+    let b = loop {
+        let (&[ty, len], tail) = rest.split_first_chunk::<2>()?;
+        let body = tail.get(..len as usize)?;
+        if ty == 0x07 && len == 0x19 {
+            break body;
+        }
+        rest = &tail[len as usize..];
+    };
+    // 1 = a pair in use, 0 = one that waits to be paired (laid out differently)
+    if b[0] != 1 {
+        return None;
+    }
+    let (id, st, pods, misc) = (u16::from_le_bytes([b[1], b[2]]), b[3], b[4], b[5]);
+    let bit = |n: u8| st >> n & 1 == 1;
+    let cell = |v: u8, charging: bool| Cell { pct: (v != 15).then(|| v.min(10) * 10), charging: charging && v != 15 };
+    let mut a = Advert {
+        model: id,
+        left: Cell::default(),
+        right: Cell::default(),
+        case: Cell::default(),
+        one: Cell::default(),
+        worn: Pair::default(),
+        cased: Pair::default(),
+        lid: None,
+        colour: b[7],
+        link: b[8],
+    };
+    let (low, high) = (cell(pods & 15, misc & 0x10 != 0), cell(pods >> 4, misc & 0x20 != 0));
+    if let Some(m) = model(id).filter(|m| m.one) {
+        a.one = low;
+        // the first two AirPods Max say "worn" in bit 5; the third has a sensor in each cup
+        let on = m.shape == Shape::Max && if id == 0x202d { bit(1) || bit(3) } else { bit(5) };
+        a.worn = Pair { left: on, right: on };
+        return Some(a);
+    }
+    // the bud that speaks comes first everywhere; bit 5 says that it is the left one
+    let left = bit(5);
+    (a.left, a.right) = if left { (low, high) } else { (high, low) };
+    a.case = cell(misc & 15, misc & 0x40 != 0);
+    // the two in-ear bits change places with the speaking side, and once more while the
+    // speaking bud lies in the case
+    let in_case = bit(6);
+    a.worn = if left != in_case { Pair { left: bit(1), right: bit(3) } } else { Pair { left: bit(3), right: bit(1) } };
+    a.cased = if bit(2) {
+        Pair { left: true, right: true }
+    } else if bit(4) || in_case {
+        Pair { left: left == in_case, right: left != in_case }
+    } else {
+        Pair::default()
+    };
+    // a bud charges in the case and nowhere else: right after it was taken out the flag still
+    // stands, and the two buds do not even agree whose it is
+    a.left.charging &= a.cased.left;
+    a.right.charging &= a.cased.right;
+    a.lid = (in_case || bit(2)).then(|| b[6] >> 3 & 1 == 0);
+    Some(a)
+}
+
+// ------------------------------------------------------------------ following one pair
+/// Weaker than this (dBm) is another desk or another room.
+const FLOOR: i16 = -76;
+/// ...while it plays sound for this PC its owner may walk around.
+const FLOOR_IN_USE: i16 = -90;
+/// The case was opened next to the PC.
+const NEAR: i16 = -64;
+/// Windows says this when the radio has not measured the message.
+const NO_SIGNAL: i16 = -127;
+/// Buds in a closed case fall silent: so many seconds without a word mean that it was shut.
+const SHUT: f64 = 12.0;
+/// ...and after this many they are gone.
+const GONE: f64 = 45.0;
+/// How long an address is believed: they change every quarter of an hour or so.
+const KNOWN: f64 = 60.0;
+
+struct Source {
+    addr: u64,
+    at: f64,
+    rssi: f32,
+    ad: Advert,
+}
+#[derive(Clone, Copy, Default)]
+struct Kept {
+    cell: Cell,
+    at: f64,
+}
+impl Kept {
+    /// A bud knows its own side for certain and the rest from hearsay: an unknown value
+    /// leaves the last one standing for a while.
+    fn hear(&mut self, new: Cell, t: f64, keep: f64) {
+        if new.pct.is_some() {
+            *self = Kept { cell: new, at: t };
+        } else if t - self.at > keep {
+            self.cell = Cell::default();
+        } else {
+            self.cell.charging = false;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Near,
+    Update,
+    Gone,
+    Ear(Pair, Pair),
+}
+
+/// One pair, followed through its messages. Each bud speaks from a random address of its own
+/// that changes now and then, and other people have the same model: a new address is believed
+/// when it tells the same story from about the same distance.
+#[derive(Default)]
+struct Follow {
+    src: Vec<Source>,
+    last: Option<(Advert, f64)>,
+    left: Kept,
+    right: Kept,
+    case: Kept,
+    one: Kept,
+    lid: Option<bool>,
+    cased: Pair,
+    worn: Option<Pair>,
+    /// what the message before said about the ears, if it said something new
+    said: Option<Pair>,
+    colour: u8,
+    /// the lid is open, or the buds are out: the next opening is not news
+    open: bool,
+    /// opened at this time, but too far away so far
+    opened: Option<f64>,
+    here: bool,
+}
+
+/// The same pair a moment apart: colour, and batteries within one step of ten.
+fn alike(a: &Advert, b: &Advert) -> bool {
+    let step = |x: Cell, y: Cell| match (x.pct, y.pct) {
+        (Some(x), Some(y)) => x.abs_diff(y) <= 10,
+        _ => true,
+    };
+    a.model == b.model && a.colour == b.colour && step(a.left, b.left) && step(a.right, b.right) && step(a.case, b.case) && step(a.one, b.one)
+}
+
+impl Follow {
+    /// Is this message from the pair we follow?
+    fn ours(&mut self, addr: u64, rssi: i16, ad: &Advert, in_use: bool, t: f64) -> bool {
+        self.src.retain(|s| t - s.at < KNOWN);
+        if let Some(s) = self.src.iter_mut().find(|s| s.addr == addr) {
+            // once known it stays known, however weak it gets
+            if rssi != NO_SIGNAL {
+                s.rssi += (rssi as f32 - s.rssi) * 0.3;
+            }
+            (s.at, s.ad) = (t, *ad);
+            return true;
+        }
+        if rssi == NO_SIGNAL {
+            return false;
+        }
+        let known = self.src.iter().max_by(|a, b| a.at.total_cmp(&b.at));
+        let same = match known {
+            Some(s) => alike(&s.ad, ad),
+            None => self.last.is_none_or(|(l, at)| t - at < 1800.0 && alike(&l, ad)),
+        };
+        if !same {
+            // somebody else's, or ours after a long charge: believed only close by, and never
+            // over a pair that is still speaking
+            let quiet = known.is_none_or(|s| t - s.at > 10.0 && rssi as f32 > s.rssi + 10.0);
+            if in_use || !quiet || rssi < NEAR {
+                return false;
+            }
+            self.src.clear();
+        } else if rssi < if in_use { FLOOR_IN_USE } else { FLOOR } {
+            return false;
+        }
+        self.src.push(Source { addr, at: t, rssi: rssi as f32, ad: *ad });
+        true
+    }
+
+    fn hear(&mut self, addr: u64, rssi: i16, ad: &Advert, in_use: bool, t: f64) -> Vec<Step> {
+        if !self.ours(addr, rssi, ad, in_use, t) {
+            return vec![];
+        }
+        let before = self.view();
+        let fresh = self.last.is_none_or(|(_, at)| t - at > GONE);
+        self.last = Some((*ad, t));
+        self.colour = ad.colour;
+        self.left.hear(ad.left, t, 20.0);
+        self.right.hear(ad.right, t, 20.0);
+        self.case.hear(ad.case, t, 900.0);
+        self.one.hear(ad.one, t, 60.0);
+        self.cased = ad.cased;
+        self.lid = ad.lid;
+        let mut out = vec![];
+        // the lid: open after closed, or after a silence
+        let single = model(ad.model).is_some_and(|m| m.one);
+        match ad.lid {
+            _ if single => {
+                // no lid to speak of: the headset itself appeared
+                if fresh {
+                    self.opened = Some(t);
+                }
+            }
+            Some(true) => {
+                if !self.open {
+                    self.opened = Some(t);
+                }
+                self.open = true;
+            }
+            Some(false) => (self.open, self.opened) = (false, None),
+            // out of the case: putting them back must not count as opening it
+            None => self.open = true,
+        }
+        if let Some(at) = self.opened {
+            if rssi >= NEAR && rssi != NO_SIGNAL {
+                out.push(Step::Near);
+                self.opened = None;
+            } else if t - at > 8.0 {
+                self.opened = None;
+            }
+        }
+        // the ears: two messages in a row have to agree
+        match self.worn {
+            None => self.worn = Some(ad.worn),
+            Some(w) if w == ad.worn => self.said = None,
+            Some(w) if self.said == Some(ad.worn) => {
+                (self.worn, self.said) = (Some(ad.worn), None);
+                out.push(Step::Ear(w, ad.worn));
+            }
+            Some(_) => self.said = Some(ad.worn),
+        }
+        self.here = true;
+        if before != self.view() && !out.contains(&Step::Near) {
+            out.insert(0, Step::Update);
+        }
+        out
+    }
+
+    /// What can be seen of the pair.
+    fn view(&self) -> (Cell, Cell, Cell, Cell, Option<bool>, Pair, Option<Pair>) {
+        (self.left.cell, self.right.cell, self.case.cell, self.one.cell, self.lid, self.cased, self.worn)
+    }
+
+    /// Time passes without a message.
+    fn quiet(&mut self, t: f64) -> Vec<Step> {
+        let Some((_, at)) = self.last.filter(|_| self.here) else { return vec![] };
+        let mut out = vec![];
+        if t - at >= SHUT && (self.open || self.lid == Some(true)) && self.cased.count() > 0 {
+            (self.open, self.opened) = (false, None);
+            if self.lid == Some(true) {
+                self.lid = Some(false);
+                out.push(Step::Update);
+            }
+        }
+        if t - at >= GONE {
+            // the batteries stay as the last word; the ears are not known any more
+            (self.here, self.open, self.lid, self.worn, self.said) = (false, false, None, None, None);
+            out.push(Step::Gone);
+        }
+        out
+    }
+
+    /// When `quiet` has something to say next.
+    fn due(&self) -> Option<f64> {
+        let (_, at) = self.last.filter(|_| self.here)?;
+        let shut = (self.open || self.lid == Some(true)) && self.cased.count() > 0;
+        Some(at + if shut { SHUT } else { GONE })
+    }
+}
+
+// ------------------------------------------------------------------ what follows from it
+/// Says 20 % and 10 % once each; a charge arms it again.
+#[derive(Default)]
+struct LowMark(u8);
+impl LowMark {
+    fn check(&mut self, c: Cell) -> Option<u8> {
+        let p = c.pct?;
+        if c.charging || p >= 30 {
+            self.0 = 0;
+            return None;
+        }
+        let mark = if p <= 10 { 10 } else { 20 };
+        if p > 20 || (self.0 != 0 && mark >= self.0) {
+            return None;
+        }
+        self.0 = mark;
+        Some(p)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Pause,
+    Resume,
+}
+/// A bud that leaves the ear pauses the music, and it goes on when the bud is back: only what
+/// was paused this way, only within ten minutes, only while the sound goes to that pair.
+#[derive(Default)]
+pub struct EarPause {
+    /// when, and how many buds were in the ears until then
+    paused: Option<(f64, u8)>,
+}
+impl EarPause {
+    pub fn ear(&mut self, was: Pair, is: Pair, playing: bool, output: bool, t: f64) -> Option<Press> {
+        if playing {
+            // it plays: whatever was paused has been resumed by hand
+            self.paused = None;
+        }
+        if is.count() < was.count() {
+            if !(playing && output) {
+                return None;
+            }
+            self.paused = Some((t, was.count()));
+            return Some(Press::Pause);
+        }
+        let (at, n) = self.paused?;
+        if t - at > 600.0 {
+            self.paused = None;
+        } else if is.count() > was.count() && is.count() >= n {
+            self.paused = None;
+            return output.then_some(Press::Resume);
+        }
+        None
+    }
+    /// The pair was disconnected: what it paused stays paused.
+    pub fn forget(&mut self) {
+        self.paused = None;
+    }
+}
+
+/// A pair as the rest of the shell sees it.
+#[derive(Clone, Default, PartialEq)]
+pub struct Pods {
+    /// names the pair for `connect`: the container all its Windows devices share
+    pub id: GUID,
+    /// as Windows calls it: usually with its owner's name, so never log it
+    pub name: String,
+    /// Apple's model number, 0 for other brands
+    pub model: u16,
+    pub shape: Shape,
+    pub colour: u8,
+    pub left: Cell,
+    pub right: Cell,
+    pub case: Cell,
+    pub one: Cell,
+    pub lid: Option<bool>,
+    pub worn: Pair,
+    /// plays sound for this PC (Windows' audio connection, not only Bluetooth)
+    pub connected: bool,
+    /// heard from in the last seconds
+    pub near: bool,
+}
+impl std::fmt::Debug for Pods {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let c = |c: Cell| format!("{}{}", c.pct.map_or("--".into(), |p| p.to_string()), if c.charging { "+" } else { "" });
+        write!(f, "{:04x} {:?} L{} R{} case {} one {} lid {:?} worn {}/{} {}{}", self.model, self.shape, c(self.left), c(self.right), c(self.case), c(self.one), self.lid, self.worn.left as u8, self.worn.right as u8, if self.connected { "connected " } else { "" }, if self.near { "near" } else { "" })
+    }
+}
+impl Pods {
+    /// The battery that matters while it is used: the emptier bud outside the case, or the
+    /// headset's own.
+    pub fn level(&self) -> Option<u8> {
+        self.low_cell().pct
+    }
+    fn low_cell(&self) -> Cell {
+        if self.one.pct.is_some() {
+            return self.one;
+        }
+        [self.left, self.right].into_iter().filter(|c| c.pct.is_some() && !c.charging).min_by_key(|c| c.pct).unwrap_or(Cell { pct: None, charging: true })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PodsEvent {
+    /// The case was opened close by after an absence (or a headset without a case appeared).
+    Near(Pods),
+    /// Batteries, lid, ears: something changed.
+    Update(Pods),
+    /// Nothing heard for a while.
+    Gone(GUID),
+    /// Sound can go to the pair now. Any brand; `shape` says what it is.
+    Connected(Pods),
+    Disconnected(Pods),
+    /// A click on Connect or Disconnect led nowhere.
+    ConnectFailed(Pods),
+    /// The pair in use is down to this many percent (at 20 and at 10, once each).
+    Low(Pods, u8),
+    EarOut(Pods),
+    EarIn(Pods),
+    /// The media key to press now: see `press`.
+    Press(Press),
+}
+
+/// What the shell wants to know. With everything off nothing runs at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Opts {
+    pub card: bool,
+    pub ear_pause: bool,
+    pub low_battery: bool,
+}
+impl Opts {
+    fn any(&self) -> bool {
+        self.card || self.ear_pause || self.low_battery
+    }
+}
+
+/// Headphones Windows knows: paired, whether they are here or not.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Head {
+    id: GUID,
+    name: String,
+    apple: bool,
+    product: u16,
+    shape: Shape,
+    connected: bool,
+    /// connected to this PC last at (a FILETIME, only for comparing)
+    last: u64,
+    battery: Option<u8>,
+}
+#[derive(Default)]
+struct Unit {
+    head: Head,
+    f: Follow,
+    low: LowMark,
+    /// Windows dropped it at this time: reported when it stays so
+    off: Option<f64>,
+}
+impl Unit {
+    fn pods(&self) -> Pods {
+        let h = &self.head;
+        let mut p = Pods { id: h.id, name: h.name.clone(), model: if h.apple { h.product } else { 0 }, shape: h.shape, connected: h.connected, ..Default::default() };
+        let f = &self.f;
+        if f.last.is_some() {
+            (p.left, p.right, p.case, p.one) = (f.left.cell, f.right.cell, f.case.cell, f.one.cell);
+            (p.lid, p.worn, p.colour, p.near) = (f.lid, f.worn.unwrap_or_default(), f.colour, f.here);
+        }
+        // other brands, and Apple's before the first announcement: what Windows was told
+        if p.left.pct.is_none() && p.right.pct.is_none() && p.one.pct.is_none() && h.connected {
+            p.one.pct = h.battery;
+        }
+        p
+    }
+}
+
+/// How long a connection may take after the click.
+const PATIENCE: f64 = 15.0;
+/// Changing profile drops the connection for a moment.
+const DROPPED: f64 = 1.5;
+
+/// Everything that is decided, without a call to Windows.
+#[derive(Default)]
+struct Core {
+    o: Opts,
+    units: Vec<Unit>,
+    /// the first look only tells how things are
+    looked: bool,
+    asked: Option<(GUID, bool, f64)>,
+    /// connected by a click: the sound should go there
+    make_default: Option<GUID>,
+    pause: EarPause,
+}
+impl Core {
+    fn heads(&mut self, new: Vec<Head>, t: f64) -> Vec<PodsEvent> {
+        let mut out = vec![];
+        self.units.retain(|u| new.iter().any(|h| h.id == u.head.id));
+        for h in new {
+            let i = self.units.iter().position(|u| u.head.id == h.id).unwrap_or_else(|| {
+                self.units.push(Unit { head: Head { connected: false, ..h.clone() }, ..Default::default() });
+                self.units.len() - 1
+            });
+            let u = &mut self.units[i];
+            let was = u.head.connected;
+            let on = h.connected;
+            u.head = Head { connected: was, ..h };
+            if on {
+                u.off = None;
+                u.head.connected = true;
+                if !was && self.looked {
+                    let p = u.pods();
+                    if self.asked.is_some_and(|(id, on, _)| on && id == p.id) {
+                        (self.asked, self.make_default) = (None, Some(p.id));
+                    }
+                    out.push(PodsEvent::Connected(p));
+                }
+            } else if was && u.off.is_none() {
+                u.off = Some(t);
+            }
+        }
+        // the pair in use first, then the one used last
+        self.units.sort_by(|a, b| (b.head.connected, b.head.last).cmp(&(a.head.connected, a.head.last)));
+        self.looked = true;
+        out.extend(self.low());
+        out
+    }
+
+    fn advert(&mut self, addr: u64, rssi: i16, ad: &Advert, t: f64) -> Vec<PodsEvent> {
+        // the units are sorted: of two pairs of the same model the one in use answers
+        let Some(u) = self.units.iter_mut().find(|u| u.head.apple && u.head.product == ad.model) else { return vec![] };
+        let steps = u.f.hear(addr, rssi, ad, u.head.connected, t);
+        self.steps(ad.model, steps)
+    }
+
+    fn steps(&mut self, model: u16, steps: Vec<Step>) -> Vec<PodsEvent> {
+        let Some(u) = self.units.iter().find(|u| u.head.apple && u.head.product == model) else { return vec![] };
+        let p = u.pods();
+        let mut out = vec![];
+        for s in steps {
+            match s {
+                Step::Near if self.o.card => out.push(PodsEvent::Near(p.clone())),
+                Step::Near | Step::Update => out.push(PodsEvent::Update(p.clone())),
+                Step::Gone => out.push(PodsEvent::Gone(p.id)),
+                Step::Ear(was, is) if p.connected => match is.count().cmp(&was.count()) {
+                    std::cmp::Ordering::Less => out.push(PodsEvent::EarOut(p.clone())),
+                    std::cmp::Ordering::Greater => out.push(PodsEvent::EarIn(p.clone())),
+                    _ => {}
+                },
+                Step::Ear(..) => {}
+            }
+        }
+        out.extend(self.low());
+        out
+    }
+
+    fn low(&mut self) -> Vec<PodsEvent> {
+        let on = self.o.low_battery;
+        self.units.iter_mut().filter(|u| on && u.head.connected).filter_map(|u| {
+            let p = u.pods();
+            u.low.check(p.low_cell()).map(|n| PodsEvent::Low(p, n))
+        }).collect()
+    }
+
+    /// The connection attempt was turned down.
+    fn refused(&mut self, id: GUID) -> Vec<PodsEvent> {
+        self.asked = None;
+        self.units.iter().find(|u| u.head.id == id).map(|u| PodsEvent::ConnectFailed(u.pods())).into_iter().collect()
+    }
+
+    fn tick(&mut self, t: f64) -> Vec<PodsEvent> {
+        let mut out = vec![];
+        let quiet: Vec<(u16, Vec<Step>)> = self.units.iter_mut().filter(|u| u.head.apple).map(|u| (u.head.product, u.f.quiet(t))).filter(|q| !q.1.is_empty()).collect();
+        for (m, s) in quiet {
+            out.extend(self.steps(m, s));
+        }
+        for u in &mut self.units {
+            if u.off.is_some_and(|at| t - at >= DROPPED) {
+                u.off = None;
+                u.head.connected = false;
+                u.low = LowMark::default();
+                self.pause.forget();
+                if self.asked.is_some_and(|(id, on, _)| !on && id == u.head.id) {
+                    self.asked = None;
+                }
+                out.push(PodsEvent::Disconnected(u.pods()));
+            }
+        }
+        if let Some((id, _, _)) = self.asked.filter(|a| t >= a.2) {
+            out.extend(self.refused(id));
+        }
+        out
+    }
+
+    fn due(&self) -> Option<f64> {
+        let quiet = self.units.iter().filter_map(|u| u.f.due());
+        let off = self.units.iter().filter_map(|u| u.off.map(|t| t + DROPPED));
+        quiet.chain(off).chain(self.asked.map(|a| a.2)).min_by(f64::total_cmp)
+    }
+
+    /// Listening costs the radio a little: only when a pair of Apple's is paired, and
+    /// without the card only while it plays.
+    fn wants_scan(&self) -> bool {
+        self.units.iter().any(|u| u.head.apple && model(u.head.product).is_some() && (self.o.card || (self.o.any() && u.head.connected)))
+    }
+    /// Batteries of other brands come from Windows, which does not say when they change.
+    fn wants_battery(&self) -> bool {
+        self.o.any() && self.units.iter().any(|u| u.head.connected && !(u.head.apple && u.f.here))
+    }
+}
+
+/// The pair a bare "connect my headphones" means: the one that spoke last, or else the one
+/// used last. To disconnect: the one that is connected.
+fn choose<'a>(heads: &'a [Head], on: bool, near: Option<GUID>) -> Option<&'a Head> {
+    let mut l: Vec<&Head> = heads.iter().filter(|h| h.shape != Shape::Speaker && h.connected != on).collect();
+    l.sort_by_key(|h| std::cmp::Reverse((near == Some(h.id), h.last)));
+    l.first().copied()
+}
+
+// ------------------------------------------------------------------ Windows: what is paired
+const fn key(fmtid: u128, pid: u32) -> DEVPROPKEY {
+    DEVPROPKEY { fmtid: GUID::from_u128(fmtid), pid }
+}
+const BT: u128 = 0x2bd67d8b_8beb_48d5_87e0_6cda3428040a;
+const BT_VENDOR: DEVPROPKEY = key(BT, 7);
+const BT_PRODUCT: DEVPROPKEY = key(BT, 8);
+const BT_CLASS: DEVPROPKEY = key(BT, 10);
+const BT_LAST: DEVPROPKEY = key(BT, 11);
+const BATTERY: DEVPROPKEY = key(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5, 2);
+const PKEY_CONTAINER: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c), pid: 2 };
+const PKEY_ENUMERATOR: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 24 };
+const APPLE: u16 = 0x004c;
+
+/// A property of a device node, as bytes.
+fn prop(node: u32, k: &DEVPROPKEY) -> Option<Vec<u8>> {
+    let mut b = [0u8; 512];
+    let (mut n, mut ty) = (b.len() as u32, DEVPROPTYPE(0));
+    let r = unsafe { CM_Get_DevNode_PropertyW(node, k, &mut ty, Some(b.as_mut_ptr()), &mut n, 0) };
+    (r == CR_SUCCESS && n > 0).then(|| b[..(n as usize).min(b.len())].to_vec())
+}
+fn prop_num(node: u32, k: &DEVPROPKEY) -> Option<u64> {
+    let b = prop(node, k)?;
+    let mut v = [0u8; 8];
+    let n = b.len().min(8);
+    v[..n].copy_from_slice(&b[..n]);
+    Some(u64::from_le_bytes(v))
+}
+
+/// The nodes under one of Windows' Bluetooth enumerators: (id, node). They stay while a
+/// device is paired, switched on or not.
+fn nodes(enumerator: &str) -> Vec<(String, u32)> {
+    let f = WStr::new(enumerator);
+    let mut len = 0u32;
+    unsafe {
+        if CM_Get_Device_ID_List_SizeW(&mut len, f.pcwstr(), CM_GETIDLIST_FILTER_ENUMERATOR) != CR_SUCCESS || len < 2 {
+            return vec![];
+        }
+        let mut buf = vec![0u16; len as usize];
+        if CM_Get_Device_ID_ListW(f.pcwstr(), &mut buf, CM_GETIDLIST_FILTER_ENUMERATOR) != CR_SUCCESS {
+            return vec![];
+        }
+        buf.split(|&c| c == 0).filter(|s| !s.is_empty()).filter_map(|s| {
+            let id = String::from_utf16_lossy(s);
+            let mut node = 0u32;
+            (CM_Locate_DevNodeW(&mut node, WStr::new(&id).pcwstr(), CM_LOCATE_DEVNODE_PHANTOM) == CR_SUCCESS).then_some((id, node))
+        }).collect()
+    }
+}
+
+/// An audio device of a pair.
+struct End {
+    dev: IMMDevice,
+    owner: GUID,
+    active: bool,
+    /// the telephone quality of a call, not music
+    calls: bool,
+    output: bool,
+}
+fn enumerator() -> Result<IMMDeviceEnumerator> {
+    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+}
+fn owner(dev: &IMMDevice) -> Result<GUID> {
+    unsafe { PropVariantToGUID(&dev.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_CONTAINER)?) }
+}
+/// The Bluetooth ones among the audio devices, connected or not.
+fn ends(en: &IMMDeviceEnumerator) -> Vec<End> {
+    let mut out = vec![];
+    unsafe {
+        for (flow, output) in [(eRender, true), (eCapture, false)] {
+            let Ok(col) = en.EnumAudioEndpoints(flow, DEVICE_STATE(DEVICE_STATEMASK_ALL)) else { continue };
+            for i in 0..col.GetCount().unwrap_or(0) {
+                let Ok(dev) = col.Item(i) else { continue };
+                let _ = (|| -> Result<()> {
+                    let ps = dev.OpenPropertyStore(STGM_READ)?;
+                    let by = ps.GetValue(&PKEY_ENUMERATOR)?.to_string().to_uppercase();
+                    if by.starts_with("BTH") {
+                        out.push(End { owner: PropVariantToGUID(&ps.GetValue(&PKEY_CONTAINER)?)?, active: dev.GetState()? == DEVICE_STATE_ACTIVE, calls: by.starts_with("BTHHF"), output, dev: dev.clone() });
+                    }
+                    Ok(())
+                })();
+            }
+        }
+    }
+    out
+}
+
+/// The headphones paired with this PC. Read from the device tree and Core Audio: no radio,
+/// no Bluetooth request, a few milliseconds.
+fn paired(ends: &[End]) -> Vec<Head> {
+    let mut out: Vec<Head> = vec![];
+    let mut batteries: Vec<(GUID, u8)> = vec![];
+    for list in ["BTHENUM", "BTHLE"] {
+        for (id, node) in nodes(list) {
+            let Some(c) = prop(node, &DEVPKEY_Device_ContainerId).filter(|b| b.len() == 16) else { continue };
+            let c = unsafe { std::ptr::read_unaligned(c.as_ptr() as *const GUID) };
+            // the battery is written on the node of one of the services
+            if let Some(b) = prop_num(node, &BATTERY) {
+                batteries.push((c, b.min(100) as u8));
+            }
+            if !id.to_uppercase().contains("\\DEV_") || out.iter().any(|h| h.id == c) || !ends.iter().any(|e| e.owner == c && e.output) {
+                continue;
+            }
+            // class of device: bits 8 to 12 say audio (4), bits 2 to 7 which kind
+            let class = prop_num(node, &BT_CLASS).unwrap_or(0);
+            if class != 0 && class >> 8 & 0x1f != 4 {
+                continue;
+            }
+            let name = prop(node, &DEVPKEY_Device_FriendlyName).map(|b| from_wide(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())).unwrap_or_default();
+            let apple = prop_num(node, &BT_VENDOR) == Some(APPLE as u64);
+            let product = prop_num(node, &BT_PRODUCT).unwrap_or(0) as u16;
+            let shape = model(product).filter(|_| apple).map_or_else(|| shape_of(&name, (class >> 2 & 0x3f) as u8), |m| m.shape);
+            out.push(Head { id: c, name, apple, product, shape, connected: ends.iter().any(|e| e.owner == c && e.output && e.active), last: prop_num(node, &BT_LAST).unwrap_or(0), battery: None });
+        }
+    }
+    for h in &mut out {
+        h.battery = batteries.iter().find(|b| b.0 == h.id).map(|b| b.1);
+    }
+    out
+}
+fn look() -> Vec<Head> {
+    enumerator().map(|en| paired(&ends(&en))).unwrap_or_default()
+}
+
+/// Is this pair where the sound goes?
+fn is_output(id: GUID) -> bool {
+    unsafe { enumerator().and_then(|en| owner(&en.GetDefaultAudioEndpoint(eRender, eConsole)?)).is_ok_and(|o| o == id) }
+}
+
+// ------------------------------------------------------------------ connecting
+/// The driver behind an audio device: the filter its connector leads to.
+fn filter(en: &IMMDeviceEnumerator, dev: &IMMDevice) -> Result<IKsControl> {
+    unsafe {
+        let topo: IDeviceTopology = dev.Activate(CLSCTX_ALL, None)?;
+        let part: IPart = topo.GetConnector(0)?.GetConnectedTo()?.cast()?;
+        let id = from_pwstr(part.GetTopologyObject()?.GetDeviceId()?);
+        en.GetDevice(WStr::new(&id).pcwstr())?.Activate(CLSCTX_ALL, None)
+    }
+}
+fn bt_property(k: &IKsControl, id: KSPROPERTY_BTAUDIO, flags: u32) -> Result<u32> {
+    let p = KSIDENTIFIER { Anonymous: KSIDENTIFIER_0 { Anonymous: KSIDENTIFIER_0_0 { Set: KSPROPSETID_BtAudio, Id: id.0 as u32, Flags: flags } } };
+    let (mut got, mut n) = (0u32, 0u32);
+    unsafe {
+        if flags & KSPROPERTY_TYPE_BASICSUPPORT != 0 {
+            k.KsProperty(&p, size_of::<KSIDENTIFIER>() as u32, &mut got as *mut u32 as _, 4, &mut n)?;
+        } else {
+            k.KsProperty(&p, size_of::<KSIDENTIFIER>() as u32, std::ptr::null_mut(), 0, &mut n)?;
+        }
+    }
+    Ok(got)
+}
+/// Asks the audio driver of the pair to connect or disconnect. No rights needed. Yes means
+/// that the driver tries: whether it worked shows in the state of the audio device.
+fn ask(id: GUID, on: bool) -> bool {
+    let Ok(en) = enumerator() else { return false };
+    let what = if on { KSPROPERTY_ONESHOT_RECONNECT } else { KSPROPERTY_ONESHOT_DISCONNECT };
+    let mut ok = false;
+    for e in ends(&en).iter().filter(|e| e.owner == id && e.active != on) {
+        match filter(&en, &e.dev).and_then(|k| bt_property(&k, what, KSPROPERTY_TYPE_GET)) {
+            Ok(_) => ok = true,
+            Err(e) => crate::util::log_once(&format!("[pods] {} refused: {:08x}", if on { "connect" } else { "disconnect" }, e.code().0)),
+        }
+    }
+    ok
+}
+/// The pair a click connected becomes the output, like on the Mac.
+fn make_default(id: GUID) {
+    if is_output(id) {
+        return;
+    }
+    let Ok(en) = enumerator() else { return };
+    let l = ends(&en);
+    if let Some(e) = l.iter().filter(|e| e.owner == id && e.output && e.active).min_by_key(|e| e.calls) {
+        unsafe {
+            crate::sys::audio::set_default(&e.dev.GetId().map(|p| from_pwstr(p)).unwrap_or_default());
+        }
+    }
+}
+
+static LAST: Mutex<Option<GUID>> = Mutex::new(None);
+/// Connects or disconnects the headphones: the pair whose case was opened last, or the one
+/// used last. Returns at once; what became of it arrives as an event.
+pub fn connect(on: bool) {
+    let near = *LAST.lock().unwrap();
+    let _ = std::thread::Builder::new().name("pods-link".into()).stack_size(256 * 1024).spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        if let Some(h) = choose(&look(), on, near) {
+            ask(h.id, on);
+        }
+    });
+}
+
+// ------------------------------------------------------------------ what plays
+/// The program whose playback an ear pauses, for going on with the same one.
+static PAUSED: Mutex<String> = Mutex::new(String::new());
+fn session(pick: impl Fn(&str, bool) -> bool) -> Option<(windows::Media::Control::GlobalSystemMediaTransportControlsSession, String)> {
+    use windows::Media::Control::*;
+    let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().ok()?.join().ok()?;
+    let first = mgr.GetCurrentSession().ok();
+    first.into_iter().chain(mgr.GetSessions().ok()?).find_map(|s| {
+        let app = s.SourceAppUserModelId().ok()?.to_string();
+        let on = s.GetPlaybackInfo().ok()?.PlaybackStatus().ok()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+        pick(&app, on).then_some((s, app))
+    })
+}
+/// Pause or go on, exactly that and never a toggle. Slow: not on the UI thread.
+pub fn press(p: Press) {
+    match p {
+        Press::Pause => {
+            if let Some((s, app)) = session(|_, on| on) {
+                *PAUSED.lock().unwrap() = app;
+                let _ = s.TryPauseAsync().and_then(|a| a.join());
+            }
+        }
+        Press::Resume => {
+            let app = std::mem::take(&mut *PAUSED.lock().unwrap());
+            if let Some((s, _)) = session(|a, on| a == app && !on) {
+                let _ = s.TryPlayAsync().and_then(|a| a.join());
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the thread
+enum Msg {
+    Advert(u64, i16, Advert),
+    /// the scan ended by itself: Bluetooth is off or missing
+    Stopped,
+    Radio,
+    /// an audio device came, went or changed its state
+    Audio,
+    Sleep,
+    Wake,
+    Set(Opts),
+    Connect(GUID, bool),
+    Asked(GUID, bool),
+    Quit,
+}
+
+/// A passive scan for the pairing message.
+struct Scan {
+    w: BluetoothLEAdvertisementWatcher,
+    got: i64,
+    end: i64,
+}
+fn bytes(b: &windows::Storage::Streams::IBuffer) -> Result<Vec<u8>> {
+    let n = b.Length()? as usize;
+    let p = unsafe { b.cast::<windows::Win32::System::WinRT::IBufferByteAccess>()?.Buffer()? };
+    Ok(if n == 0 || p.is_null() { vec![] } else { unsafe { std::slice::from_raw_parts(p, n) }.to_vec() })
+}
+impl Scan {
+    /// `only`: a kind of section and the first bytes it must have. Windows compares them, so
+    /// this process wakes for nothing else. `got` is called with the address, the signal, the
+    /// company and its data.
+    fn start(only: Option<(u8, &[u8])>, got: impl Fn(u64, i16, u16, &[u8]) + Send + 'static, end: impl Fn() + Send + 'static) -> Result<Scan> {
+        let w = BluetoothLEAdvertisementWatcher::new()?;
+        // passive: only listens, asks nobody anything
+        w.SetScanningMode(BluetoothLEScanningMode::Passive)?;
+        if let Some((kind, head)) = only {
+            let dw = windows::Storage::Streams::DataWriter::new()?;
+            dw.WriteBytes(head)?;
+            let f = BluetoothLEAdvertisementFilter::new()?;
+            f.BytePatterns()?.Append(&BluetoothLEAdvertisementBytePattern::Create(kind, 0, &dw.DetachBuffer()?)?)?;
+            w.SetAdvertisementFilter(&f)?;
+        }
+        let got = w.Received(&TypedEventHandler::new(move |_, a: Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
+            let a = a.ok()?;
+            for m in a.Advertisement()?.ManufacturerData()? {
+                got(a.BluetoothAddress()?, a.RawSignalStrengthInDBm()?, m.CompanyId()?, &bytes(&m.Data()?)?);
+            }
+            Ok(())
+        }))?;
+        let end = w.Stopped(&TypedEventHandler::new(move |_, _| {
+            end();
+            Ok(())
+        }))?;
+        let s = Scan { w, got, end };
+        s.w.Start()?;
+        Ok(s)
+    }
+}
+impl Drop for Scan {
+    fn drop(&mut self) {
+        let _ = self.w.RemoveReceived(self.got);
+        let _ = self.w.RemoveStopped(self.end);
+        let _ = self.w.Stop();
+    }
+}
+
+#[implement(IMMNotificationClient)]
+struct Listener(Sender<Msg>);
+impl IMMNotificationClient_Impl for Listener_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        let _ = self.0.send(Msg::Audio);
+        Ok(())
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
+        let _ = self.0.send(Msg::Audio);
+        Ok(())
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
+        let _ = self.0.send(Msg::Audio);
+        Ok(())
+    }
+    fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
+        Ok(())
+    }
+}
+struct AudioWatch(IMMDeviceEnumerator, IMMNotificationClient);
+impl AudioWatch {
+    fn new(tx: &Sender<Msg>) -> Result<AudioWatch> {
+        let en = enumerator()?;
+        let l: IMMNotificationClient = Listener(tx.clone()).into();
+        unsafe { en.RegisterEndpointNotificationCallback(&l)? };
+        Ok(AudioWatch(en, l))
+    }
+}
+impl Drop for AudioWatch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.0.UnregisterEndpointNotificationCallback(&self.1);
+        }
+    }
+}
+
+struct RadioWatch(Radio, i64);
+impl RadioWatch {
+    fn new(tx: &Sender<Msg>) -> Option<RadioWatch> {
+        let r = Radio::GetRadiosAsync().ok()?.join().ok()?.into_iter().find(|r| r.Kind().is_ok_and(|k| k == RadioKind::Bluetooth))?;
+        let tx = tx.clone();
+        let c = r.StateChanged(&TypedEventHandler::new(move |_, _| {
+            let _ = tx.send(Msg::Radio);
+            Ok(())
+        })).ok()?;
+        Some(RadioWatch(r, c))
+    }
+}
+impl Drop for RadioWatch {
+    fn drop(&mut self) {
+        let _ = self.0.RemoveStateChanged(self.1);
+    }
+}
+
+/// Sleep and wake, straight from Windows: no window needed.
+struct PowerWatch(isize, *mut Sender<Msg>);
+unsafe extern "system" fn power(ctx: *const std::ffi::c_void, what: u32, _: *const std::ffi::c_void) -> u32 {
+    let tx = &*(ctx as *const Sender<Msg>);
+    match what {
+        PBT_APMSUSPEND => drop(tx.send(Msg::Sleep)),
+        PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => drop(tx.send(Msg::Wake)),
+        _ => {}
+    }
+    0
+}
+impl PowerWatch {
+    fn new(tx: &Sender<Msg>) -> Option<PowerWatch> {
+        let ctx = Box::into_raw(Box::new(tx.clone()));
+        let p = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(power), Context: ctx as _ };
+        let mut h: *mut std::ffi::c_void = std::ptr::null_mut();
+        let r = unsafe { PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, HANDLE(&p as *const _ as _), &mut h) };
+        if r != ERROR_SUCCESS {
+            unsafe { drop(Box::from_raw(ctx)) };
+            return None;
+        }
+        Some(PowerWatch(h as isize, ctx))
+    }
+}
+impl Drop for PowerWatch {
+    fn drop(&mut self) {
+        unsafe {
+            // waits for a callback that is running; only then the sender may go
+            if PowerUnregisterSuspendResumeNotification(HPOWERNOTIFY(self.0)) == ERROR_SUCCESS {
+                drop(Box::from_raw(self.1));
+            }
+        }
+    }
+}
+
+struct Out {
+    hwnd: isize,
+    msg: u32,
+    queue: Mutex<Vec<PodsEvent>>,
+    pods: Mutex<Vec<Pods>>,
+}
+impl Out {
+    fn send(&self, ev: Vec<PodsEvent>) {
+        if ev.is_empty() {
+            return;
+        }
+        let first = {
+            let mut q = self.queue.lock().unwrap();
+            let first = q.is_empty();
+            q.extend(ev);
+            // nobody is listening: keep the newest
+            let n = q.len();
+            q.drain(..n.saturating_sub(64));
+            first
+        };
+        if first && self.hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(self.hwnd as *mut _)), self.msg, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+/// The headphones of this PC. Dropping it stops everything.
+pub struct Airpods {
+    tx: Sender<Msg>,
+    out: Arc<Out>,
+}
+impl Airpods {
+    /// `msg` is posted to `notify` when there is something to read with `events`.
+    pub fn start(notify: HWND, msg: u32, o: Opts) -> Airpods {
+        let (tx, rx) = channel();
+        let out = Arc::new(Out { hwnd: notify.0 as isize, msg, queue: Mutex::new(vec![]), pods: Mutex::new(vec![]) });
+        let (tx2, out2) = (tx.clone(), out.clone());
+        let _ = std::thread::Builder::new().name("pods".into()).stack_size(512 * 1024).spawn(move || run(rx, tx2, out2, o));
+        Airpods { tx, out }
+    }
+    /// The settings changed.
+    pub fn set(&self, o: Opts) {
+        let _ = self.tx.send(Msg::Set(o));
+    }
+    /// What happened since the last call.
+    pub fn events(&self) -> Vec<PodsEvent> {
+        std::mem::take(&mut self.out.queue.lock().unwrap())
+    }
+    /// Every paired pair as it is now: the one in use first, then by last use.
+    pub fn pods(&self) -> Vec<Pods> {
+        self.out.pods.lock().unwrap().clone()
+    }
+    /// Connects or disconnects one pair (`Pods::id`). Answers with Connected, Disconnected or
+    /// ConnectFailed.
+    pub fn connect(&self, id: GUID, on: bool) {
+        let _ = self.tx.send(Msg::Connect(id, on));
+    }
+}
+impl Drop for Airpods {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Quit);
+    }
+}
+
+/// The section of a message that belongs to the maker: company number (Apple's), then the
+/// pairing message with its length and the mark of a pair in use.
+const MAKER: u8 = 0xff;
+const PAIRING: [u8; 5] = [0x4c, 0, 0x07, 0x19, 0x01];
+
+fn run(rx: Receiver<Msg>, tx: Sender<Msg>, out: Arc<Out>, o: Opts) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let mut core = Core { o, ..Default::default() };
+    // held for as long as they are wanted; dropping one takes it back from Windows
+    let (mut audio, mut radio, mut scan, mut _power) = (None, None, None, None);
+    let (mut asleep, mut fails) = (false, 0usize);
+    // when to look at the paired devices, to try the scan again, to read other batteries
+    let (mut look_at, mut scan_at, mut batt_at) = (Some(0.0), 0.0f64, None);
+    loop {
+        let t = now();
+        let on = core.o.any();
+        if !on {
+            (audio, radio, scan, _power) = (None, None, None, None);
+            look_at = None;
+        } else if audio.is_none() {
+            audio = AudioWatch::new(&tx).ok();
+            _power = PowerWatch::new(&tx);
+            look_at = Some(t);
+        }
+        if on && !asleep && core.wants_scan() {
+            if scan.is_none() && t >= scan_at {
+                if radio.is_none() || fails > 0 {
+                    // a new adapter is a new radio
+                    radio = RadioWatch::new(&tx);
+                }
+                let (a, b) = (tx.clone(), tx.clone());
+                scan = Scan::start(Some((MAKER, &PAIRING)), move |addr, rssi, company, d| {
+                    if let Some(ad) = parse(d).filter(|_| company == APPLE) {
+                        let _ = a.send(Msg::Advert(addr, rssi, ad));
+                    }
+                }, move || {
+                    let _ = b.send(Msg::Stopped);
+                }).ok();
+                if scan.is_none() {
+                    let _ = tx.send(Msg::Stopped);
+                }
+                scan_at = f64::INFINITY;
+            }
+        } else {
+            scan = None;
+            scan_at = t;
+        }
+        if on && look_at.is_some_and(|at| t >= at) {
+            look_at = None;
+            let ev = core.heads(look(), t);
+            batt_at = core.wants_battery().then_some(t + if ev.iter().any(|e| matches!(e, PodsEvent::Connected(_))) { 4.0 } else { 120.0 });
+            out.send(ev);
+            if let Some(id) = core.make_default.take() {
+                make_default(id);
+            }
+            continue;
+        }
+        *out.pods.lock().unwrap() = core.units.iter().map(|u| u.pods()).collect();
+        // asleep until something is due
+        let next = [look_at, scan_at.is_finite().then_some(scan_at).filter(|_| on && !asleep && core.wants_scan()), batt_at.filter(|_| on), core.due()].into_iter().flatten().fold(f64::INFINITY, f64::min);
+        let msg = if next.is_finite() {
+            match rx.recv_timeout(Duration::from_secs_f64((next - now()).clamp(0.0, 3600.0) + 0.005)) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match rx.recv() {
+                Ok(m) => Some(m),
+                Err(_) => return,
+            }
+        };
+        let t = now();
+        let mut ev = vec![];
+        match msg {
+            Some(Msg::Advert(addr, rssi, ad)) => {
+                fails = 0;
+                let was = core.units.iter().find(|u| u.head.product == ad.model).and_then(|u| u.f.worn).unwrap_or_default();
+                ev = core.advert(addr, rssi, &ad, t);
+                if let Some(PodsEvent::Near(p)) = ev.iter().find(|e| matches!(e, PodsEvent::Near(_))) {
+                    *LAST.lock().unwrap() = Some(p.id);
+                }
+                let ear = ev.iter().find_map(|e| match e {
+                    PodsEvent::EarOut(p) | PodsEvent::EarIn(p) => Some((p.id, p.worn)),
+                    _ => None,
+                });
+                if let Some((id, is)) = ear.filter(|_| core.o.ear_pause) {
+                    // asked only now: these take a few milliseconds
+                    let (playing, output) = (session(|_, on| on).is_some(), is_output(id));
+                    ev.extend(core.pause.ear(was, is, playing, output, t).map(PodsEvent::Press));
+                }
+            }
+            Some(Msg::Stopped) => {
+                scan = None;
+                scan_at = t + [5.0, 15.0, 30.0, 60.0][fails.min(3)];
+                fails += 1;
+            }
+            Some(Msg::Radio) => {
+                scan = None;
+                (scan_at, fails) = (t + 1.0, 0);
+            }
+            // several arrive for one change
+            Some(Msg::Audio) => look_at = Some(t + 0.3),
+            Some(Msg::Sleep) => (asleep, scan) = (true, None),
+            Some(Msg::Wake) => {
+                asleep = false;
+                (scan_at, fails, look_at) = (t + 2.0, 0, Some(t + 2.0));
+            }
+            Some(Msg::Set(o)) => {
+                if !core.o.any() {
+                    core = Core::default();
+                }
+                core.o = o;
+            }
+            Some(Msg::Connect(id, on)) => {
+                core.asked = Some((id, on, t + PATIENCE));
+                let tx = tx.clone();
+                // the driver may take its time
+                let _ = std::thread::Builder::new().name("pods-link".into()).stack_size(256 * 1024).spawn(move || {
+                    unsafe {
+                        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    }
+                    let _ = tx.send(Msg::Asked(id, ask(id, on)));
+                });
+            }
+            Some(Msg::Asked(id, ok)) => {
+                if !ok && core.asked.is_some_and(|a| a.0 == id) {
+                    ev = core.refused(id);
+                }
+            }
+            Some(Msg::Quit) => return,
+            None => {
+                if batt_at.is_some_and(|at| t >= at) {
+                    batt_at = None;
+                    look_at = Some(t);
+                }
+            }
+        }
+        ev.extend(core.tick(t));
+        out.send(ev);
+    }
+}
+
+// ------------------------------------------------------------------ tests from the command line
+/// `--airpods-scan <seconds>`: listens and says what kind of messages are in the air.
+/// `--airpods-probe`: finds the paired headphones and asks their driver what it can do.
+/// Neither prints a name or an address, neither changes anything.
+pub fn cli(args: &[String]) -> bool {
+    if let Some(i) = args.iter().position(|a| a == "--airpods-scan") {
+        scan_test(args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(10.0f64).clamp(1.0, 60.0));
+        return true;
+    }
+    if args.iter().any(|a| a == "--airpods-probe") {
+        probe();
+        return true;
+    }
     false
+}
+
+fn scan_test(secs: f64) {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    let (tx, rx) = channel::<Option<(u64, i16, u16, Vec<u8>)>>();
+    let end = tx.clone();
+    let t0 = now();
+    // everything in the air, and next to it the scan the app uses: they must agree
+    let all = Scan::start(None, move |a, r, c, d| {
+        let _ = tx.send(Some((a, r, c, d.to_vec())));
+    }, move || {
+        let _ = end.send(None);
+    });
+    static FILTERED: AtomicU32 = AtomicU32::new(0);
+    let ours = Scan::start(Some((MAKER, &PAIRING)), |_, _, _, _| {
+        FILTERED.fetch_add(1, Relaxed);
+    }, || {});
+    let (all, ours) = match (all, ours) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return println!("no scan: {:08x} {}", e.code().0, e.message()),
+    };
+    // Does the filter mean what we think? Take the first section heard from anybody (never a
+    // name), filter for its first bytes, and see whether the filtered scan hears it as well.
+    static HEARD: AtomicU32 = AtomicU32::new(0);
+    static SAME: AtomicU32 = AtomicU32::new(0);
+    type Section = (u8, Vec<u8>);
+    let first: Arc<Mutex<Option<Section>>> = Arc::default();
+    let f2 = first.clone();
+    let more = all.w.Received(&TypedEventHandler::new(move |_, a: Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
+        HEARD.fetch_add(1, Relaxed);
+        for s in a.ok()?.Advertisement()?.DataSections()? {
+            let (k, d) = (s.DataType()?, bytes(&s.Data()?)?);
+            let mut f = f2.lock().unwrap();
+            match f.as_ref() {
+                Some((k0, d0)) if *k0 == k && d.starts_with(d0) => {
+                    SAME.fetch_add(1, Relaxed);
+                }
+                None if !matches!(k, 8 | 9) && d.len() > 1 => *f = Some((k, d[..d.len().min(4)].to_vec())),
+                _ => {}
+            }
+        }
+        Ok(())
+    }));
+    static PATTERN: AtomicU32 = AtomicU32::new(0);
+    let mut check = None;
+    let mut kinds = std::collections::BTreeMap::<u8, u32>::new();
+    let mut companies = std::collections::BTreeMap::<u16, u32>::new();
+    let mut pods: Vec<(u64, Advert, u32, i32, i16)> = vec![];
+    let (mut n, mut pairing) = (0, 0);
+    while now() - t0 < secs {
+        if check.is_none() {
+            if let Some((k, d)) = first.lock().unwrap().clone() {
+                SAME.store(0, Relaxed);
+                println!("filter check: section type {k:02x}, its first {} bytes, after {:.1} s", d.len(), now() - t0);
+                let w = Scan::start(Some((k, &d)), |_, _, _, _| {}, || {});
+                if let Ok(w) = &w {
+                    let _ = w.w.Received(&TypedEventHandler::new(|_, _: Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
+                        PATTERN.fetch_add(1, Relaxed);
+                        Ok(())
+                    }));
+                }
+                check = w.ok();
+            }
+        }
+        match rx.recv_timeout(Duration::from_secs_f64((secs - (now() - t0)).clamp(0.001, 0.2))) {
+            Ok(Some((a, r, c, d))) => {
+                n += 1;
+                *companies.entry(c).or_default() += 1;
+                if c != APPLE {
+                    continue;
+                }
+                *kinds.entry(d.first().copied().unwrap_or(0)).or_default() += 1;
+                pairing += d.starts_with(&PAIRING[2..]) as u32;
+                if let Some(ad) = parse(&d) {
+                    match pods.iter_mut().find(|p| p.0 == a) {
+                        Some(p) => (p.1, p.2, p.3, p.4) = (ad, p.2 + 1, p.3 + r as i32, p.4.max(r)),
+                        None => pods.push((a, ad, 1, r as i32, r)),
+                    }
+                }
+            }
+            Ok(None) => {
+                println!("the scan stopped by itself: Bluetooth is off or missing");
+                break;
+            }
+            Err(_) => {}
+        }
+    }
+    if let Ok(more) = more {
+        let _ = all.w.RemoveReceived(more);
+    }
+    println!("filter check: {} such sections heard since, {} through the filter", SAME.load(Relaxed), PATTERN.load(Relaxed));
+    println!("{:.1} s, scan status {:?} (1 = running), {} messages, {n} with manufacturer data, by company: {companies:04x?}", now() - t0, all.w.Status().map(|s| s.0), HEARD.load(Relaxed));
+    drop((all, ours, check));
+    println!("Apple's, by type: {kinds:02x?}; pairing messages: {pairing}, through the filter: {}, understood: {} from {} addresses", FILTERED.load(Relaxed), pods.iter().map(|p| p.2).sum::<u32>(), pods.len());
+    let mine: Vec<u16> = look().iter().filter(|h| h.apple).map(|h| h.product).collect();
+    for (_, ad, n, sum, max) in &pods {
+        println!("  {n} x, {} dBm on average, {max} at best, paired model: {}, {ad:?}", sum / *n as i32, mine.contains(&ad.model));
+    }
+}
+
+fn probe() {
+    let t = now();
+    let Ok(en) = enumerator() else { return println!("no audio service") };
+    let l = ends(&en);
+    let heads = paired(&l);
+    println!("{} Bluetooth audio devices, {} pairs of headphones, read in {:.1} ms", l.len(), heads.len(), (now() - t) * 1000.0);
+    for (i, h) in heads.iter().enumerate() {
+        println!("pair {}: apple {} product {:04x} {:?} connected {} battery {:?} default output {}", i + 1, h.apple, h.product, h.shape, h.connected, h.battery, is_output(h.id));
+        for e in l.iter().filter(|e| e.owner == h.id) {
+            let t = now();
+            let r = filter(&en, &e.dev);
+            let ask = |id| match &r {
+                Ok(k) => match bt_property(k, id, KSPROPERTY_TYPE_BASICSUPPORT) {
+                    Ok(f) => format!("supported (flags {f:x})"),
+                    Err(e) => format!("no ({:08x})", e.code().0),
+                },
+                Err(e) => format!("no driver ({:08x})", e.code().0),
+            };
+            println!("  {} {}: connect {}, disconnect {} ({:.1} ms)", if e.output { "output" } else { "microphone" }, if e.calls { "for calls" } else { "for music" }, ask(KSPROPERTY_ONESHOT_RECONNECT), ask(KSPROPERTY_ONESHOT_DISCONNECT), (now() - t) * 1000.0);
+        }
+    }
+    println!("connect would take pair {:?}, disconnect {:?}", choose(&heads, true, None).and_then(|c| heads.iter().position(|h| h == c)).map(|i| i + 1), choose(&heads, false, None).and_then(|c| heads.iter().position(|h| h == c)).map(|i| i + 1));
+    println!("plays now: {}", session(|_, on| on).is_some());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sample: the bytes after "07 19 01", the encrypted rest filled with zeros.
+    fn ad(hex: &str) -> Advert {
+        parse(&raw(hex)).expect(hex)
+    }
+    fn raw(hex: &str) -> Vec<u8> {
+        let mut d = vec![0x07, 0x19, 0x01];
+        d.extend(hex.split(' ').map(|h| u8::from_str_radix(h, 16).unwrap()));
+        d.resize(27, 0);
+        d
+    }
+    fn pc(pct: u8) -> Cell {
+        Cell { pct: (pct != 255).then_some(pct), charging: false }
+    }
+    fn ch(pct: u8) -> Cell {
+        Cell { pct: Some(pct), charging: true }
+    }
+    const NONE: Pair = Pair { left: false, right: false };
+    const BOTH: Pair = Pair { left: true, right: true };
+    const L: Pair = Pair { left: true, right: false };
+    const R: Pair = Pair { left: false, right: true };
+
+    #[test]
+    fn published_samples() {
+        // (message, left, right, case, in the ears, in the case, lid open)
+        let list: [(&str, Cell, Cell, Cell, Pair, Pair, Option<bool>); 23] = [
+            // AirPods Pro: both in the open case, both charging
+            ("0E 20 54 AA B5 31 00 00", ch(100), ch(100), pc(50), NONE, BOTH, Some(true)),
+            ("0E 20 00 F3 8F 02 00 04", pc(255), pc(30), pc(255), NONE, NONE, None),
+            ("0E 20 2B 66 8F 01 00 05", pc(60), pc(60), pc(255), BOTH, NONE, None),
+            ("0E 20 0B 66 8F 01 00 05", pc(60), pc(60), pc(255), BOTH, NONE, None),
+            ("0E 20 03 66 8F 01 00 05", pc(60), pc(60), pc(255), R, NONE, None),
+            ("0E 20 01 66 8F 01 00 05", pc(60), pc(60), pc(255), NONE, NONE, None),
+            ("0E 20 09 66 8F 01 00 05", pc(60), pc(60), pc(255), L, NONE, None),
+            // the same moment told by the bud in the case and by the bud in the ear
+            ("0E 20 53 66 96 53 00 05", pc(60), ch(60), pc(60), L, R, Some(true)),
+            ("0E 20 33 66 A6 02 00 05", pc(60), ch(60), pc(60), L, R, None),
+            ("0E 20 2B 76 8F 02 00 05", pc(60), pc(70), pc(255), BOTH, NONE, None),
+            ("0E 20 0B F9 8F 03 00 05", pc(255), pc(90), pc(255), BOTH, NONE, None),
+            ("0E 20 51 9A 98 33 00 04", pc(90), ch(100), pc(80), NONE, R, Some(true)),
+            // just taken out: both say 9, "the speaking bud charges", which cannot be
+            ("0E 20 0B 98 94 52 00 05", pc(90), pc(80), pc(40), BOTH, NONE, None),
+            ("0E 20 2B 89 94 52 00 05", pc(90), pc(80), pc(40), BOTH, NONE, None),
+            // AirPods Pro 3 and AirPods 5
+            ("27 20 0B 99 8F 11 00 04", pc(90), pc(90), pc(255), BOTH, NONE, None),
+            ("27 20 53 AA 98 32 00 05", pc(100), ch(100), pc(80), L, R, Some(true)),
+            ("36 20 75 99 F9 51 00 04", ch(90), ch(90), ch(90), NONE, BOTH, Some(true)),
+            ("36 20 15 99 F9 59 00 04", ch(90), ch(90), ch(90), NONE, BOTH, Some(false)),
+            ("36 20 14 99 F9 58 00 00", ch(90), ch(90), ch(90), NONE, BOTH, Some(false)),
+            // Beats Fit Pro, Powerbeats Pro, the first AirPods
+            ("12 20 20 FA 8F 01 11 24", pc(100), pc(255), pc(255), NONE, NONE, None),
+            ("12 20 04 FA 92 54 11 24", pc(255), ch(100), pc(20), NONE, BOTH, Some(true)),
+            ("0B 20 21 AA 8F 02 44 24", pc(100), pc(100), pc(255), NONE, NONE, None),
+            ("02 20 55 AA 56 31 00 00", pc(100), ch(100), ch(60), NONE, BOTH, Some(true)),
+        ];
+        for (hex, left, right, case, worn, cased, lid) in list {
+            let a = ad(hex);
+            assert_eq!((a.left, a.right, a.case), (left, right, case), "{hex}");
+            assert_eq!((a.worn, a.cased, a.lid), (worn, cased, lid), "{hex}");
+        }
+    }
+
+    #[test]
+    fn charging_side() {
+        // who charges, and that the same bud is the one in the case
+        for (hex, side) in [("0E 20 51 89 94 52 00 00", R), ("0E 20 31 98 A4 01 00 00", R), ("0E 20 71 98 94 52 00 05", L), ("0E 20 11 89 A4 04 00 04", L)] {
+            let a = ad(hex);
+            assert_eq!(Pair { left: a.left.charging, right: a.right.charging }, side, "{hex}");
+            assert_eq!(a.cased, side, "{hex}");
+        }
+        let a = ad("0E 20 55 88 B4 59 00 05");
+        assert!(a.left.charging && a.right.charging && !a.case.charging);
+        let a = ad("0E 20 00 F8 8F 03 00 05");
+        assert!(!a.left.charging && !a.right.charging);
+    }
+
+    #[test]
+    fn headsets() {
+        let a = ad("0A 20 02 05 80 04 0F 44");
+        assert_eq!((a.one, a.worn, a.left, a.case), (pc(50), NONE, Cell::default(), Cell::default()));
+        let a = ad("0A 20 23 07 80 03 03 65");
+        assert_eq!((a.one, a.worn, a.colour), (pc(70), BOTH, 3));
+        assert_eq!(ad("0A 20 03 07 80 03 03 65").worn, NONE);
+        // the third AirPods Max has bit 5 set all the time and a sensor in each cup
+        assert_eq!(ad("2D 20 23 07 80 03 03 05").worn, BOTH);
+        assert_eq!(ad("2D 20 21 07 80 03 03 05").worn, NONE);
+        // Beats without a wear sensor never say "worn"
+        assert_eq!(ad("09 20 23 07 80 03 03 05").worn, NONE);
+    }
+
+    #[test]
+    fn broken_input() {
+        let good = raw("0E 20 54 AA B5 31 00 00");
+        assert!(parse(&good).is_some());
+        // every cut, every wrong length
+        for n in 0..good.len() {
+            assert_eq!(parse(&good[..n]), None, "{n} bytes");
+        }
+        assert_eq!(parse(&[]), None);
+        assert_eq!(parse(&[7]), None);
+        assert_eq!(parse(&[7, 255, 1]), None);
+        // a copy sends 19 bytes, a pair that waits for pairing starts with 0
+        let mut copy = good.clone();
+        copy[1] = 0x13;
+        assert_eq!(parse(&copy), None);
+        let mut waiting = good.clone();
+        waiting[2] = 0;
+        assert_eq!(parse(&waiting), None);
+        // behind another message in the same section
+        let mut two = vec![0x10, 0x05, 1, 2, 3, 4, 5];
+        two.extend(&good);
+        assert_eq!(parse(&two), parse(&good));
+        // noise never panics
+        let mut r = crate::util::Rng::seeded(7);
+        for _ in 0..20000 {
+            let n = r.pick(40);
+            let d: Vec<u8> = (0..n).map(|_| r.next_u64() as u8).collect();
+            let _ = parse(&d);
+            let mut d = good.clone();
+            let i = r.pick(d.len());
+            d[i] = r.next_u64() as u8;
+            if let Some(a) = parse(&d) {
+                assert!([a.left, a.right, a.case, a.one].iter().all(|c| c.pct.is_none_or(|p| p <= 100)));
+            }
+        }
+    }
+
+    #[test]
+    fn models() {
+        assert_eq!(model(0x200e).map(|m| (m.name, m.shape)), Some(("AirPods Pro", Shape::Tips)));
+        assert!(model(0x200a).unwrap().one && !model(0x2014).unwrap().one);
+        for (i, a) in MODELS.iter().enumerate() {
+            assert!(MODELS[..i].iter().all(|b| b.id != a.id), "{:04x} twice", a.id);
+        }
+        assert_eq!(shape_of("Redmi Buds 6 Active", 1), Shape::Buds);
+        assert_eq!(shape_of("WH-1000XM5", 1), Shape::Headphones);
+        assert_eq!(shape_of("JBL Flip 6", 5), Shape::Speaker);
+        assert_eq!(shape_of("Something", 6), Shape::Buds);
+    }
+
+    const OPEN: &str = "0E 20 54 AA B5 31 00 00";
+    const CLOSED: &str = "0E 20 54 AA B5 39 00 00";
+    const WORN: &str = "0E 20 2B AA 8F 01 00 05";
+    const LEFT_OUT: &str = "0E 20 03 AA 8F 01 00 05";
+
+    #[test]
+    fn near_once_per_opening() {
+        let mut f = Follow::default();
+        let near = |s: Vec<Step>| s.contains(&Step::Near);
+        assert!(near(f.hear(1, -50, &ad(OPEN), false, 0.0)));
+        for i in 1..50 {
+            assert!(!near(f.hear(1 + i % 2, -50, &ad(OPEN), false, i as f64 * 0.3)), "still open");
+        }
+        // shut and opened again
+        assert!(!near(f.hear(1, -50, &ad(CLOSED), false, 16.0)));
+        assert!(near(f.hear(1, -50, &ad(OPEN), false, 17.0)));
+        // silence counts as shutting it
+        assert_eq!(f.due(), Some(29.0));
+        assert!(f.quiet(20.0).is_empty());
+        assert_eq!(f.quiet(29.1), vec![Step::Update]);
+        assert_eq!(f.lid, Some(false));
+        assert!(near(f.hear(1, -50, &ad(OPEN), false, 30.0)));
+        // taken out, worn, and put back into the open case: no news
+        assert!(!near(f.hear(1, -50, &ad(WORN), false, 33.0)));
+        assert!(!near(f.hear(1, -50, &ad("0E 20 53 AA 95 33 00 05"), false, 34.0)));
+        assert!(!near(f.hear(1, -50, &ad(OPEN), false, 35.0)));
+        // gone, and back in a pocket that opens far away: only close by counts
+        assert_eq!(f.quiet(90.0), vec![Step::Update, Step::Gone]);
+        assert_eq!(f.due(), None);
+        assert!(!near(f.hear(3, -72, &ad(OPEN), false, 100.0)));
+        assert!(near(f.hear(3, -55, &ad(OPEN), false, 103.0)));
+        // opened far away and carried here half a minute later: too late
+        f.hear(3, -72, &ad(CLOSED), false, 110.0);
+        assert!(!near(f.hear(3, -72, &ad(OPEN), false, 111.0)));
+        assert!(!near(f.hear(3, -72, &ad(OPEN), false, 121.0)));
+        assert!(!near(f.hear(3, -50, &ad(OPEN), false, 122.0)));
+    }
+
+    #[test]
+    fn other_peoples_pairs() {
+        let mut f = Follow::default();
+        // far away: not even followed
+        assert!(f.hear(9, -85, &ad(OPEN), false, 0.0).is_empty() && !f.here);
+        assert!(f.hear(9, NO_SIGNAL, &ad(OPEN), false, 0.1).is_empty());
+        f.hear(1, -50, &ad(WORN), false, 1.0);
+        // the same model with other batteries, stronger, while ours still speaks
+        let other = ad("0E 20 2B 33 8F 01 00 05");
+        assert!(f.hear(2, -40, &other, false, 2.0).is_empty());
+        assert_eq!(f.left.cell.pct, Some(100));
+        // our own other bud, and ours after its address changed, one step emptier
+        assert!(f.ours(3, -58, &ad(WORN), false, 3.0));
+        assert!(f.ours(4, -58, &ad("0E 20 2B A9 8F 01 00 05"), false, 4.0));
+        // a known address is believed even when it gets weak
+        assert!(f.ours(4, -95, &ad(WORN), false, 5.0));
+        // ours has been quiet for a while, a much stronger other pair takes over...
+        assert!(!f.ours(2, -60, &other, false, 20.0), "not much stronger");
+        assert!(f.ours(2, -30, &other, false, 21.0));
+        // ...but never over a pair that plays for this PC
+        let mut f = Follow::default();
+        f.hear(1, -50, &ad(WORN), true, 1.0);
+        assert!(!f.ours(2, -30, &other, true, 30.0));
+        assert!(f.ours(5, -88, &ad(WORN), true, 31.0), "its owner went to the kitchen");
+        // another colour is another pair
+        assert!(!f.ours(6, -40, &ad("0E 20 2B AA 8F 01 01 05"), true, 32.0));
+    }
+
+    #[test]
+    fn batteries_are_kept() {
+        let mut f = Follow::default();
+        f.hear(1, -50, &ad(OPEN), false, 0.0);
+        assert_eq!((f.case.cell, f.left.cell), (pc(50), ch(100)));
+        // out of the case nobody knows its battery: the last word stands, without the bolt
+        assert!(f.hear(1, -50, &ad(WORN), false, 5.0).contains(&Step::Update));
+        assert_eq!((f.case.cell, f.left.cell), (pc(50), pc(100)));
+        // the left one fell silent
+        let r = ad("0E 20 00 FA 8F 02 00 04");
+        f.hear(1, -50, &r, false, 10.0);
+        assert_eq!(f.left.cell, pc(100));
+        for i in 0..5 {
+            f.hear(1, -50, &r, false, 20.0 + i as f64 * 3.0);
+        }
+        assert_eq!((f.left.cell, f.right.cell), (Cell::default(), pc(100)));
+        // nothing new: nothing said
+        assert!(f.hear(1, -50, &r, false, 40.0).is_empty());
+    }
+
+    #[test]
+    fn ears_need_two_messages() {
+        let mut f = Follow::default();
+        f.hear(1, -50, &ad(WORN), true, 0.0);
+        assert!(f.hear(1, -50, &ad(LEFT_OUT), true, 1.0).is_empty(), "one message is not enough");
+        assert!(f.hear(2, -50, &ad(WORN), true, 1.1).is_empty(), "the other bud does not know yet");
+        assert!(f.hear(1, -50, &ad(LEFT_OUT), true, 1.2).is_empty());
+        assert_eq!(f.hear(2, -50, &ad(LEFT_OUT), true, 1.3), vec![Step::Update, Step::Ear(BOTH, R)]);
+        assert!(f.hear(1, -50, &ad(LEFT_OUT), true, 1.4).is_empty());
+        f.hear(1, -50, &ad(WORN), true, 2.0);
+        assert_eq!(f.hear(1, -50, &ad(WORN), true, 2.1), vec![Step::Update, Step::Ear(R, BOTH)]);
+    }
+
+    #[test]
+    fn low_battery_once_each() {
+        let mut l = LowMark::default();
+        let say: Vec<Option<u8>> = [50, 30, 20, 20, 20, 10, 10, 20, 10, 0].iter().map(|&p| l.check(pc(p))).collect();
+        assert_eq!(say, vec![None, None, Some(20), None, None, Some(10), None, None, None, None]);
+        assert_eq!(l.check(ch(10)), None);
+        assert_eq!(l.check(pc(20)), Some(20), "after a charge it speaks again");
+        // found almost empty: only the lower mark
+        let mut l = LowMark::default();
+        assert_eq!((l.check(pc(10)), l.check(pc(20)), l.check(pc(10))), (Some(10), None, None));
+        // other brands count in single percents
+        let mut l = LowMark::default();
+        assert_eq!((l.check(pc(21)), l.check(pc(19)), l.check(pc(18)), l.check(pc(9))), (None, Some(19), None, Some(9)));
+        assert_eq!(l.check(pc(255)), None);
+    }
+
+    #[test]
+    fn ear_pause() {
+        let mut e = EarPause::default();
+        // out: pause; back: go on
+        assert_eq!(e.ear(BOTH, R, true, true, 0.0), Some(Press::Pause));
+        assert_eq!(e.ear(R, BOTH, false, true, 5.0), Some(Press::Resume));
+        // only once
+        assert_eq!(e.ear(R, BOTH, false, true, 6.0), None);
+        // both out: goes on when both are back
+        assert_eq!(e.ear(BOTH, R, true, true, 10.0), Some(Press::Pause));
+        assert_eq!(e.ear(R, NONE, false, true, 11.0), None);
+        assert_eq!(e.ear(NONE, L, false, true, 12.0), None);
+        assert_eq!(e.ear(L, BOTH, false, true, 13.0), Some(Press::Resume));
+        // listening with one bud
+        assert_eq!(e.ear(L, NONE, true, true, 20.0), Some(Press::Pause));
+        assert_eq!(e.ear(NONE, L, false, true, 21.0), Some(Press::Resume));
+        // nothing played, or the sound goes elsewhere: leave it alone
+        assert_eq!(e.ear(BOTH, R, false, true, 30.0), None);
+        assert_eq!(e.ear(R, BOTH, false, true, 31.0), None);
+        assert_eq!(e.ear(BOTH, R, true, false, 32.0), None);
+        assert_eq!(e.ear(R, BOTH, true, false, 33.0), None);
+        // resumed by hand in between
+        assert_eq!(e.ear(BOTH, R, true, true, 40.0), Some(Press::Pause));
+        assert_eq!(e.ear(R, BOTH, true, true, 45.0), None);
+        // too late
+        assert_eq!(e.ear(BOTH, R, true, true, 50.0), Some(Press::Pause));
+        assert_eq!(e.ear(R, BOTH, false, true, 651.0), None);
+        assert_eq!(e.ear(BOTH, R, true, true, 700.0), Some(Press::Pause));
+        // disconnected, or another output now
+        e.forget();
+        assert_eq!(e.ear(R, BOTH, false, true, 701.0), None);
+        assert_eq!(e.ear(BOTH, R, true, true, 710.0), Some(Press::Pause));
+        assert_eq!(e.ear(R, BOTH, false, false, 711.0), None);
+    }
+
+    fn head(n: u128, apple: bool, product: u16, connected: bool, last: u64) -> Head {
+        Head { id: GUID::from_u128(n), name: format!("Test {n}"), apple, product, shape: Shape::Tips, connected, last, battery: None }
+    }
+    fn core(o: Opts, h: Vec<Head>) -> Core {
+        let mut c = Core { o, ..Default::default() };
+        assert!(c.heads(h, 0.0).is_empty(), "the first look tells nothing");
+        c
+    }
+    const ALL: Opts = Opts { card: true, ear_pause: true, low_battery: true };
+    fn names(v: &[PodsEvent]) -> Vec<String> {
+        v.iter().map(|e| format!("{e:?}").split('(').next().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn only_paired_models() {
+        let mut c = core(ALL, vec![head(1, false, 0x000a, false, 1), head(2, true, 0x200e, false, 2)]);
+        assert!(c.wants_scan());
+        // somebody's AirPods Max next to the PC
+        assert!(c.advert(5, -40, &ad("0A 20 23 07 80 03 03 65"), 1.0).is_empty());
+        let ev = c.advert(1, -50, &ad(OPEN), 2.0);
+        assert_eq!(names(&ev), ["Near"]);
+        let PodsEvent::Near(p) = &ev[0] else { unreachable!() };
+        assert_eq!((p.left, p.case, p.lid, p.near, p.connected, p.model), (ch(100), pc(50), Some(true), true, false, 0x200e));
+        // the card is off: nobody has to know, and without a connected pair nobody listens
+        let mut c = core(Opts { card: false, ..ALL }, vec![head(2, true, 0x200e, false, 2)]);
+        assert!(!c.wants_scan());
+        assert_eq!(names(&c.advert(1, -50, &ad(OPEN), 2.0)), ["Update"]);
+        c.heads(vec![head(2, true, 0x200e, true, 2)], 3.0);
+        assert!(c.wants_scan());
+        // no pair of Apple's at all
+        assert!(!core(ALL, vec![head(1, false, 0x200e, true, 1)]).wants_scan());
+        assert!(!core(Opts::default(), vec![head(2, true, 0x200e, true, 2)]).wants_scan());
+    }
+
+    #[test]
+    fn connections() {
+        let mut c = core(ALL, vec![head(1, false, 10, false, 5), head(2, true, 0x200e, false, 9)]);
+        assert_eq!(c.units[0].head.id, GUID::from_u128(2), "the one used last comes first");
+        assert_eq!(names(&c.heads(vec![head(1, false, 10, true, 5), head(2, true, 0x200e, false, 9)], 1.0)), ["Connected"]);
+        assert_eq!(c.units[0].head.id, GUID::from_u128(1), "the one in use comes first");
+        // a profile change drops it for a moment: not worth a word
+        assert!(c.heads(vec![head(1, false, 10, false, 5), head(2, true, 0x200e, false, 9)], 2.0).is_empty());
+        assert_eq!(c.due(), Some(3.5));
+        assert!(c.tick(3.0).is_empty());
+        assert!(c.heads(vec![head(1, false, 10, true, 5), head(2, true, 0x200e, false, 9)], 3.2).is_empty());
+        assert!(c.tick(5.0).is_empty() && c.due().is_none());
+        // really gone
+        c.heads(vec![head(1, false, 10, false, 5), head(2, true, 0x200e, false, 9)], 6.0);
+        assert_eq!(names(&c.tick(7.6)), ["Disconnected"]);
+        // unpaired: forgotten
+        c.heads(vec![head(2, true, 0x200e, false, 9)], 8.0);
+        assert_eq!(c.units.len(), 1);
+        // a click, and the pair comes up: the sound goes there
+        let id = GUID::from_u128(2);
+        c.asked = Some((id, true, 10.0 + PATIENCE));
+        assert_eq!(names(&c.heads(vec![head(2, true, 0x200e, true, 9)], 12.0)), ["Connected"]);
+        assert_eq!((c.make_default.take(), c.asked), (Some(id), None));
+        // a click that leads nowhere
+        c.asked = Some((id, false, 30.0));
+        assert_eq!(c.due(), Some(30.0));
+        assert_eq!(names(&c.tick(30.0)), ["ConnectFailed"]);
+        assert!(c.tick(31.0).is_empty());
+        assert_eq!(names(&c.refused(id)), ["ConnectFailed"]);
+    }
+
+    #[test]
+    fn low_and_ears_only_in_use() {
+        let twenty = "0E 20 2B 22 8F 01 00 05";
+        let mut c = core(ALL, vec![head(2, true, 0x200e, false, 9)]);
+        assert_eq!(names(&c.advert(1, -50, &ad(twenty), 1.0)), ["Update"]);
+        for i in 0..4 {
+            assert!(!names(&c.advert(1, -50, &ad("0E 20 03 22 8F 01 00 05"), 2.0 + i as f64)).iter().any(|n| n.starts_with("Ear")), "not connected to this PC");
+        }
+        let ev = c.heads(vec![head(2, true, 0x200e, true, 9)], 8.0);
+        assert_eq!(names(&ev), ["Connected", "Low"]);
+        assert!(matches!(ev[1], PodsEvent::Low(_, 20)));
+        c.advert(1, -50, &ad(twenty), 9.0);
+        assert_eq!(names(&c.advert(1, -50, &ad(twenty), 9.1)), ["Update", "EarIn"]);
+        // ten percent; the bud that charges in the case does not count
+        assert_eq!(names(&c.advert(1, -50, &ad("0E 20 2B 12 8F 01 00 05"), 10.0)), ["Update", "Low"]);
+        // another brand: the number comes from Windows
+        let mut h = head(1, false, 10, true, 5);
+        h.battery = Some(15);
+        let mut c = core(ALL, vec![head(1, false, 10, false, 5)]);
+        assert_eq!(names(&c.heads(vec![h.clone()], 1.0)), ["Connected", "Low"]);
+        assert!(c.wants_battery());
+        h.battery = Some(80);
+        assert!(c.heads(vec![h], 2.0).is_empty());
+        assert_eq!(c.units[0].pods().level(), Some(80));
+    }
+
+    #[test]
+    fn which_pair_to_connect() {
+        let l = [head(1, false, 10, false, 5), head(2, true, 0x200e, false, 9), head(3, false, 11, true, 20), Head { shape: Shape::Speaker, ..head(4, false, 12, false, 99) }];
+        let id = |h: Option<&Head>| h.map(|h| h.id.to_u128());
+        assert_eq!(id(choose(&l, true, None)), Some(2), "used last, not connected, no speaker");
+        assert_eq!(id(choose(&l, true, Some(GUID::from_u128(1)))), Some(1), "its case was just opened");
+        assert_eq!(id(choose(&l, false, None)), Some(3));
+        assert_eq!(id(choose(&l[..2], false, None)), None);
+    }
+
+    #[test]
+    fn names_stay_out_of_the_log() {
+        let p = Pods { name: "Somebody's AirPods".into(), ..Default::default() };
+        assert!(!format!("{p:?} {:?}", PodsEvent::Near(p.clone())).contains("Somebody"));
+    }
+
+    /// The thread itself: starts, answers, stops, with every option off as well.
+    #[test]
+    fn thread_starts_and_stops() {
+        let a = Airpods::start(HWND::default(), 0, Opts::default());
+        let weak = Arc::downgrade(&a.out);
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(a.events().is_empty());
+        drop(a);
+        for _ in 0..100 {
+            if weak.strong_count() == 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the thread is still there");
+    }
 }
