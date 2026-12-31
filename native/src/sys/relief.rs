@@ -1273,6 +1273,36 @@ pub fn normalize(w: usize, h: usize, px: &[u8]) -> Option<Vec<u8>> {
     make(w, h, px).map(|x| x.0)
 }
 
+/// A tile or a disc taken apart: its plate fills the whole icon, what is on it stands on it.
+/// None if that cannot be done cleanly. `note` gets what was found, for the contact sheets.
+fn apart(p: &Pic, b: &Bounds, shape: Outline, full: &[bool], note: &mut String) -> Option<Vec<u8>> {
+    let (bw, bh) = (b.w() as f32, b.h() as f32);
+    let (cx, cy) = (b.x0 as f32 + bw / 2.0, b.y0 as f32 + bh / 2.0);
+    let side = bw.max(bh);
+    let square = side < bw.min(bh) * 1.12;
+    if shape == Outline::Free || side > bw.min(bh) * 1.5 {
+        return None;
+    }
+    // (a window or a card is a plate only if its ground runs all around)
+    let s = split(p, full, b).filter(|s| square || (s.touches < 0.01 && s.inset < side * 0.03))?;
+    // the plate takes the ground over, what stands on it keeps its place
+    let k = (HALF + 0.5) / (if square { bw.min(bh) } else { side } / 2.0 - s.inset);
+    let f = bounds(p.w, p.h, |i| s.top.px[i][3] > 0.5)?;
+    let m = f.w().max(f.h()) as f32 * k / (2.0 * HALF);
+    // (a tiny symbol on a big plate, as Windows' own tiles have it, grows to a Mac's size, one
+    // that nearly fills it keeps clear of the rounded edge)
+    let grow = match m {
+        _ if s.touches > 0.0 || s.seen.printed > 0.05 => 1.0,
+        m if m < 0.5 => (0.56 / m).min(1.6),
+        m if m > 0.8 => (0.8 + (m - 0.8) * 0.3) / m,
+        _ => 1.0,
+    };
+    *note += &format!(" split inset {:.0} top {:.2} touches {:.2} rms {:.3} share {:.2} printed {:.3}", s.inset, m, s.touches, s.seen.rms, s.seen.share, s.seen.printed);
+    // a symbol that runs into the rim of a disc runs on to the rim of the plate
+    let lay = |p: Pic| if shape == Outline::Disc && s.touches > 0.0 { p.place(N, cx, cy, k).stretch() } else { p.place(N, cx, cy, k * grow) };
+    Some(render(&Scene { plate: Plate::Ground(s.ground, k * bw / 2.0), print: s.print.map(lay), top: lay(s.top), high: 13.0, round: 6.0, bold: 0.8, pillow: 6.0 }))
+}
+
 fn make(w: usize, h: usize, px: &[u8]) -> Option<(Vec<u8>, Notes)> {
     if w == 0 || h == 0 || px.len() < w * h * 4 {
         return None;
@@ -1285,43 +1315,27 @@ fn make(w: usize, h: usize, px: &[u8]) -> Option<(Vec<u8>, Notes)> {
     let (cx, cy) = (b.x0 as f32 + bw / 2.0, b.y0 as f32 + bh / 2.0);
     let (shape, full) = outline(&p, &b);
     let square = side < bw.min(bh) * 1.12;
-    let empty = || Pic::new(N, N);
     let mut note = format!("{bw}x{bh} {shape:?}");
-    if shape != Outline::Free && side < bw.min(bh) * 1.5 && !small {
-        // (a window or a card is a plate only if its ground runs all around)
-        if let Some(s) = split(&p, &full, &b).filter(|s| square || (s.touches < 0.01 && s.inset < side * 0.03)) {
-            // the plate takes the ground over, what stands on it keeps its place
-            let k = (HALF + 0.5) / (bw.min(bh) / 2.0 - s.inset);
-            let k = if square { k } else { (HALF + 0.5) / (side / 2.0 - s.inset) };
-            let f = bounds(w, h, |i| s.top.px[i][3] > 0.5)?;
-            let m = f.w().max(f.h()) as f32 * k / (2.0 * HALF);
-            // (a tiny symbol on a big plate, as Windows' own tiles have it, grows to a Mac's size,
-            // one that nearly fills it keeps clear of the rounded edge)
-            let grow = match m {
-                _ if s.touches > 0.0 || s.seen.printed > 0.05 => 1.0,
-                m if m < 0.5 => (0.56 / m).min(1.6),
-                m if m > 0.8 => (0.8 + (m - 0.8) * 0.3) / m,
-                _ => 1.0,
-            };
-            note += &format!(" split inset {:.0} top {:.2} touches {:.2} rms {:.3} share {:.2} printed {:.3}", s.inset, m, s.touches, s.seen.rms, s.seen.share, s.seen.printed);
-            // a symbol that runs into the rim of a disc runs on to the rim of the plate
-            let lay = |p: Pic| if shape == Outline::Disc && s.touches > 0.0 { p.place(N, cx, cy, k).stretch() } else { p.place(N, cx, cy, k * grow) };
-            let scene = Scene {
-                plate: Plate::Ground(s.ground, k * bw / 2.0),
-                print: s.print.map(lay),
-                top: lay(s.top),
-                high: 13.0,
-                round: 6.0,
-                bold: 0.8,
-                pillow: 6.0,
-            };
-            return Some((render(&scene), Notes(note)));
+    if !small {
+        if let Some(o) = apart(&p, &b, shape, &full, &mut note) {
+            return Some((o, Notes(note)));
         }
-    }
-    if square && !small && !matches!(shape, Outline::Free | Outline::Disc) {
-        let k = (2.0 * HALF + 2.0) / bw.min(bh);
-        note += " art";
-        return Some((render(&Scene { plate: Plate::Art(p.place(N, cx, cy, k)), print: None, top: empty(), high: 0.0, round: 1.0, bold: 0.0, pillow: 0.0 }), Notes(note)));
+        if square && matches!(shape, Outline::Tile(_)) {
+            let k = (2.0 * HALF + 2.0) / bw.min(bh);
+            note += " art";
+            return Some((render(&Scene { plate: Plate::Art(p.place(N, cx, cy, k)), print: None, top: Pic::new(N, N), high: 0.0, round: 1.0, bold: 0.0, pillow: 0.0 }), Notes(note)));
+        }
+    } else if square && side >= 24.0 && shape != Outline::Free {
+        // a small one is enlarged first
+        let k = (N - 16) as f32 / side;
+        let mut e = p.place(N, cx, cy, k);
+        crisp(&mut e, k);
+        if let Some(b) = bounds(N, N, |i| e.px[i][3] >= 0.5) {
+            let (shape, full) = outline(&e, &b);
+            if let Some(o) = apart(&e, &b, shape, &full, &mut note) {
+                return Some((o, Notes(note)));
+            }
+        }
     }
     let (mut l, mut n) = (0.0, 0.0);
     for i in 0..w * h {
@@ -1334,7 +1348,7 @@ fn make(w: usize, h: usize, px: &[u8]) -> Option<(Vec<u8>, Notes)> {
     let accent = if light { accent(&p) } else { None };
     let mut k = N as f32 * 0.66 / side;
     if small {
-        k = k.min(3.2);
+        k = k.min(4.4);
     }
     let mut top = p.place(N, cx, cy, k);
     if small && k > 1.3 {
@@ -1405,8 +1419,9 @@ struct Shown {
     new: Option<crate::gfx::Image>,
 }
 
-/// `--icons-preview <dir> [part of a name,...]`: the installed apps' icons before and after.
-fn preview(out: &std::path::Path, only: Option<&str>) {
+/// `--icons-preview <dir> [part of a name,...] [px]`: the installed apps' icons before and
+/// after; with a size as if there were only a picture that small, like the ones windows have.
+fn preview(out: &std::path::Path, only: Option<&str>, small: Option<usize>) {
     use crate::gfx::{Align, C, R};
     let _ = std::fs::create_dir_all(out);
     let Ok(gpu) = crate::gfx::Gpu::new() else { return };
@@ -1416,7 +1431,13 @@ fn preview(out: &std::path::Path, only: Option<&str>) {
             continue;
         }
         let (old, new) = unsafe { (super::icons::jumbo(&a.icon_src), super::icons::Raw::of(&a.icon_src)) };
-        if let (Some((w, h, px)), Some(raw)) = (old, new) {
+        if let (Some((mut w, mut h, mut px)), Some(mut raw)) = (old, new) {
+            if let Some(n) = small {
+                let p = Pic::from_bgra(w as usize, h as usize, &px).place(n, w as f32 / 2.0, h as f32 / 2.0, n as f32 / w.max(h) as f32);
+                px = (0..n * n).flat_map(|i| { let c = p.col(i); [c[2], c[1], c[0], p.px[i][3]].map(|v| (v * 255.0 + 0.5) as u8) }).collect();
+                (w, h) = (n as u32, n as u32);
+                raw = super::icons::Raw::Picture(w, h, px.clone());
+            }
             list.push((format!("{n} {}", a.name), w as usize, h as usize, px, raw));
         }
     }
@@ -1524,7 +1545,7 @@ fn preview(out: &std::path::Path, only: Option<&str>) {
 pub fn cli(args: &[String]) -> bool {
     if let Some(i) = args.iter().position(|a| a == "--icons-preview") {
         let out = std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_else(|| ".".into()));
-        preview(&out, args.get(i + 2).map(|s| s.as_str()));
+        preview(&out, args.get(i + 2).map(|s| s.as_str()), args.get(i + 3).and_then(|s| s.parse().ok()));
         return true;
     }
     false
