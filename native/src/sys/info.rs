@@ -1,9 +1,7 @@
 // Network, radios, light/dark theme, media playing, monitor brightness, weather, system
 // stats and "About This PC". The slow ones are called from the worker thread.
 use windows::core::*;
-use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::NetworkManagement::WiFi::*;
 use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::System::Registry::*;
@@ -167,60 +165,6 @@ pub struct Monitor {
     pub min: u32,
     pub max: u32,
     pub value: u32,
-}
-
-unsafe extern "system" fn mon_cb(m: HMONITOR, _: HDC, _: *mut RECT, lp: LPARAM) -> BOOL {
-    (*(lp.0 as *mut Vec<HMONITOR>)).push(m);
-    TRUE
-}
-
-fn physical_monitors() -> Vec<PHYSICAL_MONITOR> {
-    let mut mons: Vec<HMONITOR> = vec![];
-    let mut out = vec![];
-    unsafe {
-        let _ = EnumDisplayMonitors(None, None, Some(mon_cb), LPARAM(&mut mons as *mut _ as isize));
-        for m in mons {
-            let mut n = 0u32;
-            if GetNumberOfPhysicalMonitorsFromHMONITOR(m, &mut n).is_ok() && n > 0 {
-                let mut v = vec![PHYSICAL_MONITOR::default(); n as usize];
-                if GetPhysicalMonitorsFromHMONITOR(m, &mut v).is_ok() {
-                    out.extend(v);
-                }
-            }
-        }
-    }
-    out
-}
-
-pub fn monitors() -> Vec<Monitor> {
-    let pm = physical_monitors();
-    let mut out = vec![];
-    for (i, p) in pm.iter().enumerate() {
-        let (mut mn, mut cur, mut mx) = (0u32, 0u32, 0u32);
-        unsafe {
-            if GetMonitorBrightness(p.hPhysicalMonitor, &mut mn, &mut cur, &mut mx) != 0 && mx > mn {
-                let desc = p.szPhysicalMonitorDescription;
-                let label = crate::util::from_wide(&desc);
-                out.push(Monitor { index: i, label: if label.is_empty() { format!("Display {}", i + 1) } else { label }, min: mn, max: mx, value: cur });
-            }
-        }
-    }
-    unsafe {
-        let _ = DestroyPhysicalMonitors(&pm);
-    }
-    out
-}
-
-pub fn set_monitor(index: usize, value: u32) {
-    let pm = physical_monitors();
-    if let Some(p) = pm.get(index) {
-        unsafe {
-            SetMonitorBrightness(p.hPhysicalMonitor, value);
-        }
-    }
-    unsafe {
-        let _ = DestroyPhysicalMonitors(&pm);
-    }
 }
 
 // ------------------------------------------------------------------ http (weather)

@@ -21,7 +21,7 @@ use crate::gfx::Gpu;
 use crate::settings::Settings;
 use crate::sys::apps::{self, Apps, DockItem, IndexApp};
 use crate::sys::icons::Icons;
-use crate::sys::{audio, games, ident, info, input, jump, tray, win};
+use crate::sys::{audio, brightness, games, ident, info, input, jump, tray, win};
 use crate::ui::dock::{Dock, Mode as DockMode};
 use crate::ui::launchpad::Launchpad;
 use crate::ui::menubar::{self, MenuBar};
@@ -44,6 +44,7 @@ pub const M_ELSEWHERE: u32 = 8; // a window is on another virtual desktop now (s
 pub const M_FAILED: u32 = 9; // something could not be opened (sys::win)
 pub const M_RENEW: u32 = 11; // start again in place (`--renew`)
 const M_HOT: u32 = 12; // a key of ours together with the Windows key
+const M_BRIGHT: u32 = 13; // the displays' brightness (sys::brightness)
 
 /// Live system values the Control Center and widgets show.
 #[derive(Default, Clone)]
@@ -161,7 +162,6 @@ pub enum Bg {
     Index(Vec<IndexApp>),
     Wifi(info::Wifi, bool),
     Bt(Option<bool>),
-    Mons(Vec<info::Monitor>),
     Media(Option<info::Media>),
     About(info::About),
     Weather(info::Weather),
@@ -457,6 +457,7 @@ pub struct App {
     wall_cfg: Option<wall::Config>,
     mons: Vec<Mon>,
     worker: Worker,
+    bright: brightness::Brightness,
     quit: bool,
     locked: bool,
     t_clock: f64,
@@ -582,6 +583,7 @@ impl App {
         }
         let icons = Icons::new(msg);
         let worker = Worker::new(msg);
+        let bright = brightness::Brightness::start(msg, WM_APP + M_BRIGHT);
         let popup = Popup::new(&gpu);
         let spot = Spotlight::new(&gpu);
         let pad = Launchpad::new(&gpu);
@@ -611,6 +613,7 @@ impl App {
             wall_cfg: None,
             mons: vec![],
             worker,
+            bright,
             quit: false,
             locked: false,
             t_clock: 0.0,
@@ -836,6 +839,7 @@ impl App {
             return;
         }
         self.mons = monitors;
+        self.bright.refresh();
         let all = self.settings.bool("menubar.allDisplays");
         let want = if all { self.mons.len() } else { 1 };
         while self.bars.len() > want {
@@ -1080,6 +1084,17 @@ impl App {
             Ev::App(M_HOT, vk, how) => {
                 self.hot_key(*vk as u32, how & 1 != 0, how & 2 != 0, &mut acts);
             }
+            Ev::App(M_BRIGHT, ..) => {
+                let n = self.st.info.mons.len();
+                self.st.info.mons = self.bright.displays();
+                if matches!(self.popup.kind, Some(Kind::Control)) {
+                    if self.st.info.mons.len() != n {
+                        self.popup.relayout(&self.gpu, &self.st);
+                    }
+                    self.popup.win.dirty = true;
+                }
+                return;
+            }
             Ev::App(M_RENEW, ..) => {
                 self.take_over("asked to");
                 return;
@@ -1196,6 +1211,7 @@ impl App {
             }
             Ev::Power => {
                 self.st.power = win::power_status();
+                self.bright.refresh(); // (a laptop dims on battery; after sleep all may differ)
                 self.dirty_bars();
                 return;
             }
@@ -1285,10 +1301,6 @@ impl App {
             Bg::Bt(b) => {
                 self.st.info.bt = b;
                 self.popup.win.dirty = true;
-            }
-            Bg::Mons(m) => {
-                self.st.info.mons = m;
-                self.popup.relayout(&self.gpu, &self.st);
             }
             Bg::Batteries(b) => {
                 // a device running low: a banner, once until it has been charged again
@@ -1525,7 +1537,7 @@ impl App {
                 self.st.info.mic = audio::volume(true);
                 self.st.info.outs = audio::devices(false);
                 self.worker.run(|| Bg::Bt(info::bluetooth()));
-                self.worker.run(|| Bg::Mons(info::monitors()));
+                self.bright.refresh();
                 self.worker.run(|| Bg::Media(info::media()));
                 self.worker.run(|| Bg::Batteries(info::device_batteries()));
                 self.refresh_net();
@@ -2062,14 +2074,9 @@ impl App {
                 self.dirty_all();
             }
             Act::Brightness(i, v) => {
-                if let Some(m) = self.st.info.mons.iter_mut().find(|m| m.index == i) {
-                    m.value = v;
-                }
+                self.bright.set(i, v);
+                self.st.info.mons = self.bright.displays();
                 self.popup.win.dirty = true;
-                self.worker.run(move || {
-                    info::set_monitor(i, v);
-                    Bg::Done
-                });
             }
             Act::WallKind(k) => {
                 self.st.wall_kind = k;
@@ -2529,11 +2536,27 @@ impl App {
         if !self.gaming && self.settings.get("dock.numbers").as_bool().unwrap_or(true) {
             keys.extend(0x30..=0x39); // 1 to 9 and 0, like the taskbar's buttons
         }
+        if self.settings.get("brightness.keys").as_bool().unwrap_or(true) {
+            keys.extend([VK_F1.0 as u32, VK_F2.0 as u32]); // where a Mac has them
+        }
         set_hot(&keys);
     }
 
+    /// The small panel that says how bright or loud it is now. Not over a game.
+    fn show_level(&mut self, _what: &str) {}
+
     /// One of those keys went down (`again`: it is held).
     fn hot_key(&mut self, vk: u32, shift: bool, again: bool, acts: &mut Vec<Act>) {
+        if vk == VK_F1.0 as u32 || vk == VK_F2.0 as u32 {
+            // Shift: in quarters, like on a Mac
+            let n = if shift { 0.25 } else { 1.0 };
+            if self.bright.step(if vk == VK_F1.0 as u32 { -n } else { n }) {
+                self.st.info.mons = self.bright.displays();
+                self.popup.win.dirty |= matches!(self.popup.kind, Some(Kind::Control));
+                self.show_level("brightness");
+            }
+            return;
+        }
         if let (0x30..=0x39, false) = (vk, again) {
             let n = if vk == 0x30 { 9 } else { vk as usize - 0x31 };
             if let Some(i) = self.st.dock.get(n) {
