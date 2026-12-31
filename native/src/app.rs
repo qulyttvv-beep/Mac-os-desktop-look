@@ -491,6 +491,8 @@ pub struct App {
     pub restarts: u32,
     started: f64,
     t_health: f64,
+    t_fit: f64,
+    fitted: Vec<isize>, // windows moved out from under the menu bar
     wall_fails: (u32, f64),      // how often its thread ended by itself, and when it last started
     wall_retry: Option<f64>,
 }
@@ -642,6 +644,8 @@ impl App {
             restarts: 0,
             started: now(),
             t_health: 0.0,
+            t_fit: 0.0,
+            fitted: vec![],
             wall_fails: (0, 0.0),
             wall_retry: None,
         };
@@ -1103,6 +1107,7 @@ impl App {
                 return;
             }
             Ev::App(M_FOREGROUND, h, _) => {
+                self.t_fit = self.t_fit.min(now() + 0.35);
                 self.update_fg(HWND(*h as *mut _));
                 self.t_apps = self.t_apps.min(now() + 0.3);
                 // a full-screen app that just came up: hide the menu bar now, not in a second
@@ -1683,11 +1688,14 @@ impl App {
                         defs.push(("-".into(), String::new(), None));
                     }
                     // what the program itself puts there: its lists, recent documents, tasks
+                    let mut tasks = false;
                     if self.st.settings["dock"]["recent"].as_bool().unwrap_or(true) {
                         let exe = self.apps.exe_of(&pinned, &id);
                         for g in jump::quick(self.apps.app_ids(&pinned, &id)) {
                             if !g.name.is_empty() {
-                                defs.push((g.name, String::new(), None));
+                                defs.push((g.name, ui::popup::HEAD.into(), None));
+                            } else {
+                                tasks = true;
                             }
                             for e in g.list {
                                 defs.push((e.title.clone(), String::new(), Some(Act::Jump(e, exe.clone()))));
@@ -1703,7 +1711,8 @@ impl App {
                             defs.push(("Keep in Dock".into(), String::new(), Some(Act::Pin(k.to_string()))));
                         }
                     }
-                    if n > 0 && self.apps.start_spec(&pinned, &id).is_some() {
+                    // (a program with tasks has "New Window" there when it makes sense)
+                    if n > 0 && !tasks && self.apps.start_spec(&pinned, &id).is_some() {
                         defs.push(("Open Another Window".into(), String::new(), Some(Act::NewWindow(id.clone()))));
                     }
                     if self.apps.admin_spec(&pinned, &id).is_some() {
@@ -2183,6 +2192,10 @@ impl App {
             b.tick();
         }
         self.tip.tick(&self.gpu, self.mons.iter().copied().find(|m| cx >= m.rc.left && cx < m.rc.right && cy >= m.rc.top && cy < m.rc.bottom));
+        if t >= self.t_fit {
+            self.t_fit = t + 3.0;
+            self.clear_title();
+        }
         if t >= self.t_input {
             self.t_input = t + 0.5;
             self.check_input();
@@ -2500,8 +2513,6 @@ impl App {
         self.mons.iter().find(|m| on_display(&r, &m.rc)).map(|m| m.rc).unwrap_or_default()
     }
 
-    /// Only a deliberate Win press can put the Dock in front of a game. The Dock
-    /// itself takes keyboard focus, so the game lets go of its pointer naturally.
     /// The keys taken together with the Windows key. In a game they stay Windows' own.
     fn sync_hot(&self) {
         let mut keys = vec![];
@@ -2521,6 +2532,35 @@ impl App {
         }
     }
 
+    /// A window that opened at the very top of the screen has its title and buttons under the
+    /// menu bar: like on a Mac it goes below. Only the window in front, a few times at most
+    /// (some put themselves back), and never a game.
+    fn clear_title(&mut self) {
+        let h = unsafe { GetForegroundWindow() };
+        if !self.settings.get("menubar.reserve").as_bool().unwrap_or(true) || win::any_button_down() || self.ours(h) || win::minimized(h) {
+            return;
+        }
+        let rc = self.display_of(h);
+        let Some((i, m)) = self.mons.iter().enumerate().find(|(_, m)| m.rc == rc) else { return };
+        if self.fullscreen_mon.get(i).copied().unwrap_or(true) || !self.bars.iter().any(|b| b.mon == i && b.win.shown) {
+            return;
+        }
+        let bar = m.rc.top + (menubar::H * m.scale).round() as i32;
+        let Some(to) = win::out_from_under(h, &m.rc, bar) else { return };
+        let key = h.0 as isize;
+        let tries = self.fitted.iter().filter(|x| **x == key).count();
+        if tries >= 3 || self.games.is_game(h) {
+            return;
+        }
+        if self.fitted.len() > 60 {
+            self.fitted.drain(..30);
+        }
+        self.fitted.push(key);
+        win::put(h, &to);
+    }
+
+    /// Only a deliberate Win press can put the Dock in front of a game. The Dock
+    /// itself takes keyboard focus, so the game lets go of its pointer naturally.
     fn game_key(&mut self) -> bool {
         let fg = unsafe { GetForegroundWindow() };
         if self.game_dock.is_some_and(|s| s.dock == fg) {

@@ -1005,6 +1005,39 @@ pub fn folder(which: &str) -> String {
     .unwrap_or(home)
 }
 
+/// Where a window with its title under a bar at the top of the display belongs; None: it is
+/// fine there, or it has no title to hide.
+fn under_bar(r: &RECT, mon: &RECT, bar: i32, style: u32, zoomed: bool) -> Option<RECT> {
+    let titled = style & WS_CAPTION.0 == WS_CAPTION.0 && style & WS_CHILD.0 == 0;
+    let covers = r.left <= mon.left && r.right >= mon.right && r.bottom >= mon.bottom;
+    if !titled || zoomed || covers || r.top < mon.top - 8 || r.top > bar - 4 {
+        return None;
+    }
+    let d = bar - r.top;
+    let mut bottom = r.bottom + d;
+    // what just fitted on the display before still does, if it can be made smaller
+    if style & WS_THICKFRAME.0 != 0 && r.bottom <= mon.bottom + 8 && bottom > mon.bottom + 8 {
+        bottom = mon.bottom;
+    }
+    Some(RECT { left: r.left, top: bar, right: r.right, bottom })
+}
+
+/// `under_bar` for a real window.
+pub fn out_from_under(h: HWND, mon: &RECT, bar: i32) -> Option<RECT> {
+    unsafe {
+        let mut r = RECT::default();
+        GetWindowRect(h, &mut r).ok()?;
+        under_bar(&r, mon, bar, GetWindowLongW(h, GWL_STYLE) as u32, IsZoomed(h).as_bool())
+    }
+}
+
+/// Move and size another program's window without taking the keyboard to it.
+pub fn put(h: HWND, r: &RECT) {
+    unsafe {
+        let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+    }
+}
+
 pub fn primary_down() -> bool {
     unsafe {
         let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
@@ -1046,6 +1079,21 @@ mod tests {
         for t in ["ms-settings:", "chrome", "taskmgr.exe", "C:\\x\\Steam.lnk", "shell:AppsFolder\\A!B"] {
             assert_eq!(start_dir(t), None, "{t}");
         }
+    }
+
+    #[test]
+    fn titles_come_out_from_under_the_menu_bar() {
+        let mon = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let rc = |l, t, r, b| RECT { left: l, top: t, right: r, bottom: b };
+        let win = WS_OVERLAPPEDWINDOW.0;
+        assert_eq!(under_bar(&rc(100, 0, 900, 700), &mon, 28, win, false), Some(rc(100, 28, 900, 728)));
+        assert_eq!(under_bar(&rc(100, 10, 900, 1440), &mon, 28, win, false), Some(rc(100, 28, 900, 1440)), "made to fit");
+        assert_eq!(under_bar(&rc(100, 10, 900, 1440), &mon, 28, WS_CAPTION.0, false), Some(rc(100, 28, 900, 1458)), "cannot be sized");
+        assert_eq!(under_bar(&rc(100, 28, 900, 700), &mon, 28, win, false), None);
+        assert_eq!(under_bar(&rc(100, 0, 900, 700), &mon, 28, WS_POPUP.0, false), None, "no title");
+        assert_eq!(under_bar(&rc(-8, -8, 2568, 1448), &mon, 28, win, true), None, "maximized");
+        assert_eq!(under_bar(&rc(0, 0, 2560, 1440), &mon, 28, win, false), None, "full screen");
+        assert_eq!(under_bar(&rc(100, -300, 900, 400), &mon, 28, win, false), None, "its title is on the display above");
     }
 
     #[test]

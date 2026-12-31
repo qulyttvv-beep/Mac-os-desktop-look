@@ -151,7 +151,7 @@ impl Popup {
                     } else {
                         h += ROW;
                         let lw = gpu.measure(&i.label, 13.3, 400).0.min(420.0);
-                        let sw = if i.sc.is_empty() { 0.0 } else { gpu.measure(&i.sc, 13.3, 400).0 + 30.0 };
+                        let sw = if i.sc.is_empty() || i.sc == HEAD { 0.0 } else { gpu.measure(&i.sc, 13.3, 400).0 + 30.0 };
                         w = w.max(lw + sw + 34.0);
                     }
                 }
@@ -340,6 +340,11 @@ impl Popup {
                         if on {
                             p.rrect(r, 5.0, MENU_HI);
                         }
+                        if item.sc == HEAD && !enabled {
+                            p.text_in(&item.label, R::new(r.x + 10.0, r.y + 2.0, r.w - 20.0, r.h - 2.0), 11.5, 600, th.text2(), Align::Left);
+                            y += ROW;
+                            continue;
+                        }
                         let c = if on { C::white(1.0) } else if enabled { th.text() } else { th.text3() };
                         p.text_in(&item.label, R::new(r.x + 10.0, r.y, r.w - 20.0, r.h), 13.3, 400, c, Align::Left);
                         if !item.sc.is_empty() {
@@ -367,6 +372,9 @@ impl Popup {
         self.content_h = content_h;
     }
 }
+
+/// In place of a shortcut: this row is the heading of the ones below it.
+pub const HEAD: &str = "#";
 
 fn monitor_rect_at(x: i32, y: i32) -> RECT {
     monitors().into_iter().find(|m| x >= m.rc.left && x < m.rc.right && y >= m.rc.top && y < m.rc.bottom).map(|m| m.rc).unwrap_or(RECT { left: 0, top: 0, right: 1920, bottom: 1080 })

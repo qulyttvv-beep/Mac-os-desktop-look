@@ -231,6 +231,24 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
         pop.close();
     }
 
+    // an icon's menu with the lists a program has (made up)
+    let row = |t: &str| (t.to_string(), String::new(), Some(crate::app::Act::ClosePopup));
+    let line = || ("-".to_string(), String::new(), None);
+    let head = |t: &str| (t.to_string(), crate::ui::popup::HEAD.to_string(), None);
+    let defs = vec![
+        row("notes.txt - Editor"), line(),
+        head("Recent"), row("shopping list.txt"), row("a rather long file name that does not fit into the menu at all, not even nearly.txt"), line(),
+        row("New Window"), row("New Private Window"), line(),
+        row("Remove from Dock"), row("Open Another Window"), row("Open as Administrator"), row("Show in Explorer"), line(),
+        ("Application Not Responding".into(), String::new(), None), row("Quit"), row("Force Quit"),
+    ];
+    pop.open_list(&gpu, &st, Kind::DockMenu("sample".into()), defs, cx, m0.rc.bottom - 90);
+    pop.paint(&gpu, &st);
+    pop.event(&gpu, &st, &Ev::Move(pop.win.hwnd, 60.0, 26.0 + 5.0 + 22.0 * 3.0 + 11.0), &mut vec![]);
+    pop.win.capture = Some(save("menu-dock"));
+    pop.paint(&gpu, &st);
+    pop.close();
+
     // Spotlight with a query
     let mut sp = Spotlight::new(&gpu);
     sp.show(&gpu, &m0);
