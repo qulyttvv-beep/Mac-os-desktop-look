@@ -1,0 +1,590 @@
+; Croatian sentences with nothing in them for Bagley to do. Templates like hr.txt; $vpm is a
+; masculine participle phrase (gen.py makes the feminine one, $vpf, from it).
+
+$sm = {brat|tata|susjed|prijatelj|frend|kolega|sef|profesor|djed|ujak|decko|pas|doktor|konobar|vozac|trener|stric|moj rodak|ucitelj|postar|on|marko|ivan|luka|taj lik|vlasnik|predsjednik|majstor|kum|sin|stari|razrednik|suplent}
+$sf = {sestra|mama|susjeda|prijateljica|frendica|kolegica|sefica|profesorica|baka|teta|cura|macka|doktorica|konobarica|vozacica|trenerica|ona|ana|petra|ivana|njegova zena|vlasnica|uciteljica|kci|stara|razrednica|punica|tajnica|moja bivsa}
+$ago = {jucer|danas|jutros|sinoc|prosli tjedan|prosle godine|prekjucer|prije dva dana|nedavno|u petak|u subotu|ljetos|lani|cijeli dan|maloprije|prosli mjesec|preko vikenda|kao dijete|jednom|opet|konacno|slucajno|na kraju|dok sam cekao}
+$vpm = {kupio novi auto|kupio cipele|prodao stari bicikl|otisao na posao|dosao kuci kasno|zaboravio kljuceve|zaboravio torbu u vlaku|izgubio novcanik|nasao mobitel u travi|zaspao na kaucu|razbio casu|razbio prozor loptom|polozio ispit|pao na ledu|pao s bicikla|skuhao rucak|skuhao juhu|pojeo cijelu pizzu|popio previse kave|popravio perilicu|oprao auto|otvorio restoran|otvorio obrt|zatvorio trgovinu|zatvorio vrata|ugasio svjetlo|ugasio cigaretu|upalio svijecu|upalio pec|zakljucao stan|otkljucao vrata|pojacao grijanje|smanjio plamen|procitao roman|napisao knjigu|gledao utakmicu|gledao zvijezde|slusao radio|pjevao u zboru|svirao violinu|svirao na vjencanju|trcao maraton|plivao do otoka|vozio cijelu noc|putovao u japan|radio do ponoci|ucio za maturu|cekao autobus|zakasnio na vlak|propustio let|sreo starog prijatelja|upoznao njene roditelje|posvadio se s bratom|pomirio se sa sestrom|dobio otkaz|dobio povisicu|promijenio posao|preselio u zagreb|vjencao se u lipnju|slomio ruku|razbolio se|otisao doktoru|izvadio zub|popio tabletu|dobio temperaturu|pobijedio u kartama|izgubio okladu|osvojio medalju|zabio gol|igrao nogomet|igrao sah s djedom|bacio staru lampu|posadio drvo|pokosio travu|ulovio ribu|nahranio macku|prosetao psa|usvojio psa|obojio zid|sastavio ormar|poslao paket|primio pismo|potpisao ugovor|platio racun za struju|posudio novac|vratio knjigu u knjiznicu|pokvario frizider|spojio kablove|iskljucio struju|ukljucio bojler|resetirao ruter|probudio se rano|sanjao cudan san|kihnuo tri puta|nasmijao cijeli razred|ispekao kruh|naucio kuhati|prestao pusiti|poceo trenirati|odustao od fakulteta|skrenuo desno kod crkve|parkirao lijevo od zgrade|smanjio troskove|povecao prodaju|kliknuo na krivi link|snimio pjesmu|slikao zalazak sunca|slikao svadbu|zapisao njen broj|otkazao putovanje|obrisao prasinu|ocistio kuhinju|sakrio poklon|zamolio za pomoc|rekao istinu|lagao cijelo vrijeme|navio stari sat|kupio novu tipkovnicu|kupio monitor|kupio laptop|promijenio ulje|promijenio frizuru|spustio roletne|digao utege|digao novac s bankomata|spojio motor|podijelio letke|dodao previse soli|preskocio dorucak|preskocio ogradu|pustio brkove|pustio psa u dvoriste|vratio se s mora|vratio jaknu u trgovinu|stisnuo krivi gumb|zapeo u prometu|zapeo u liftu|bio kod zubara|bio na koncertu|bio na moru|bio bolestan|bio u bolnici|bio umoran|zvao servis|zvao policiju|isao na planinu|vidio medvjeda|vidio nesrecu|cuo cudan zvuk|cuo dobru pjesmu|cuo glasnu glazbu iz kafica|shvatio gresku|poslusao savjet|nagovorio ekipu|pobjegao s nastave|dobio peticu|dobio jedinicu iz matematike|dobio kaznu za parking|otkrio tajnu|izmislio pricu|uspavao dijete|zaspao na poslu|ispraznio perilicu|ispraznio dzepove|napunio rezervoar|dovrsio projekt|poceo s dijetom|kupio kisobran|naucio pjesmu napamet|promijenio lozinku|izbrisao sve slike}
+$vpr = {kasni na posao|ne voli ribu|uci kineski|spava cijeli dan|trazi novi posao|prodaje kucu|svira klavir|vozi prebrzo|kuha odlicno|hrce kao medvjed|zivi u njemackoj|radi u banci|radi nocnu smjenu|ima upalu pluca|misli da je najpametniji|stalno place|puno prica|nikad ne slusa|zeli psa|boji se mraka|putuje po svijetu|pise doktorat|trenira judo|pije previse kave|gleda serije|ide u prvi razred|slavi rodendan u petak|ima novu curu|ne zna plivati|dolazi u nedjelju|voli glasnu muziku|stalno nesto trazi|ne otvara vrata nikome|uvijek ostavi upaljeno svjetlo|cesto zaboravi podsjetnike|ima dubok glas|stalno gasi grijanje|zatvara obrt|otvara novu trgovinu|uvijek kasni pola sata|ne radi nista|igra lutriju|navija za hajduk|navija za dinamo|jede samo povrce|ima alergiju na orahe|uci svirati bubnjeve}
+$v1 = {kasnim na posao|ne volim ribu|ucim kineski|spavam cijeli dan|trazim novi posao|prodajem kucu|sviram klavir|ne znam plivati|kuham rucak|radim u banci|imam temperaturu|bojim se pauka|putujem sutra u bec|pisem seminar|treniram boks|pijem previse kave|gledam seriju|cekam autobus|idem u ducan|idem na trening|idem kod doktora|slavim rodendan u petak|nemam vremena|nemam novca|imam ispit u ponedjeljak|imam sastanak popodne|imam previse posla|jedem salatu|ne razumijem matematiku|ne vjerujem mu|ne mogu zaspati|volim zimu|volim kisu|volim svoj posao|mrzim guzve|mrzim ustajati rano|planiram putovanje|stedim za auto|ucim voziti|cistim sobu|perem sude|vodim psa kod veterinara|trebam odmor|trebam pomoc s fizikom|trebam nove cipele|razmisljam o selidbi|razmisljam o zivotu|zelim biti pilot|zelim naucit svirat|zelim promijeniti posao|bolestan sam|umoran sam|gladan sam|zedan sam|tuzan sam|sretan sam|nervozan sam|ljut sam|sam sam doma|na poslu sam|u skoli sam|u tramvaju sam|na moru sam|zaljubljen sam|kod bake sam|bez posla sam|spreman sam za put|gotov sam s fakultetom|dosadno mi je|hladno mi je|vruce mi je|zima mi je|muka mi je|zlo mi je|tesko mi je|zao mi je|drago mi je|lijepo mi je|boli me zub|boli me trbuh|boli me koljeno|bole me leda|bole me noge|boli me grlo|svrbi me nos|curi mi nos|smrzavam se|znojim se|pada mi mrak na oci|nemam pojma sto da radim|ne da mi se uciti|ne da mi se raditi|ne da mi se kuhati|jedva cekam ljeto|jedva cekam vikend|ide mi se na more|ide mi se u kino|pije mi se kava|jede mi se burek|spava mi se}
+$thing = {kava|kruh|benzin|stan u zagrebu|novi iphone|playstation|karta za koncert|avionska karta|psa|auto|kuca na moru|zubar|litra mlijeka|tesla|bicikl|haljina|prsten|vjencanje|vozacki ispit|teretana|nova kuhinja|graficka kartica|laptop|zimske gume|kilogram zlata|bitcoin|struja|registracija auta|jedan sat instrukcija}
+$who_did = {predsjednik amerike|predsjednik hrvatske|izumio telefon|izumio zarulju|otkrio ameriku|otkrio penicilin|napisao romea i juliju|napisao dundo maroje|naslikao mona lisu|osvojio svjetsko prvenstvo|osvojio ligu prvaka|pobijedio jucer|pobijedio na euroviziji|bio tesla|bio napoleon|bio prvi covjek na mjesecu|izgradio piramide|glumio u titaniku|glumio u kumu|najbogatiji covjek na svijetu|najbolji igrac svijeta|najvisi covjek na svijetu|trener reprezentacije|gradonacelnik zagreba|najstariji covjek|komponirao mjesecevu sonatu|rezirao gladijatora|pojeo zadnji kolac|ostavio svjetlo upaljeno|kupio twitter|vlasnik nike a|bio cezar|ubio kennedyja}
+$which = {glavni grad francuske|glavni grad kanade|glavni grad turske|najveci grad u europi|najduza rijeka na svijetu|najvisa planina|najveci ocean na svijetu|najmanja drzava|najbrza zivotinja|najbrzi auto|najbolji film svih vremena|najbolji mobitel|najgluplja izjava|najtezi sport|smisao zivota|razlog rata|tvoj najdrazi film|tvoj najdrazi grad|najbolja knjiga|najzdravije voce|kemijski simbol zlata|najtvrdi mineral|pravi put|recept za sarmu|najpoznatija slika|najljepsi otok|najpopularnija igra|najskuplji grad|najbolji fakultet|glavni sastojak piva}
+$howto = {ispeci kruh|ispeci pizzu|nauciti voziti auto|nauciti engleski|skinuti mrlju od vina|smrsavjeti brzo|smrsaviti|popraviti slavinu|popraviti bicikl|napraviti avion od papira|zaraditi novac|ustedjeti novac|pozvati curu van|prekinuti s deckom|vezati kravatu|presaditi biljku|otvoriti konzervu bez otvaraca|otvoriti vino|otvoriti firmu|zatvoriti firmu|ugasiti pozar|ugasiti vatru|ugasiti plin|upaliti auto na guranje|upaliti vatru|zakljucati bicikl|spojiti perilicu|promijeniti zarulju|promijeniti gumu na autu|pojacati imunitet|smanjiti stres|smanjiti tlak|povecati misice|izracunati porez|napisati zivotopis|napisati ljubavno pismo|kuhati rizu|skuhati jaje|ocistiti tepih|ocistiti srebro|dresirati psa|prestati grickati nokte|prestati pusiti|preziviti fakultet|spavati bolje|zaspati brzo|postati programer|postati pilot|naci posao|naci pravu ljubav|podnijeti zalbu|prijaviti porez|posaditi rajcice|spremiti sarmu|napraviti palacinke|napraviti kolac bez jaja|napraviti web stranicu|programirati igru|nacrtati konja|svirati ukulele|svirati gitaru|plesati valcer|voziti rucni mjenjac|voziti romobil|hakirati wifi|ispraviti kosu|rijesiti rubikovu kocku|meditirati|zavrsiti skolu|dobiti drzavljanstvo|pobijediti u sahu|zbuniti protivnika|biti sretan}
+$whyw = {je nebo plavo|je more slano|je trava zelena|macke predu|psi laju|ljudi lazu|sanjamo|kihamo|pada kisa kad operem auto|je noc tamna|imamo vikend|je sve tako skupo|je struja skupa|kasni vlak|me boli glava|ne mogu zaspati|ptice lete|zvijezde svijetle|je krv crvena|je zivot tezak|me ne voli|me nitko ne slusa|je tako glasno u kaficu|je brod potonuo|je pocinuo rat|je dinosaurus izumro|led pluta|zuti lisce|djeca vole slatko|je moj komp spor|mi komp koci|mi se komp grije|mi internet stalno puca|mi mobitel ne radi|mi se auto ne pali|mi tipkovnica preskace|je tesla umro siromasan|je rim pao|nema leta|kosa ispada|je dan dug ljeti|ne postoji lijek|uvijek kasnis|si takav|si tako spor}
+$concept = {kvantna fizika|crna rupa|inflacija|blockchain|fotosinteza|demokracija|gravitacija|umjetna inteligencija|ljubav|sreca|dna|entropija|bdp|kredit|hipoteka|recesija|dijabetes|migrena|empatija|sarkazam|metafora|imenica|glagol|pridjev|derivacija|integral|atom|molekula|supernova|vulkan|tsunami|potres|evolucija|karma|jin i jang|api|algoritam|kompajler|rekurzija|mitohondrij|rimsko carstvo|renesansa|barok|sizif|homonim|poslovica|smisao zivota}
+$obj_home = {svjetlo|svjetla|svjetlo u kuhinji|svjetla u sobi|svjetlo u hodniku|klimu|grijanje|televizor|tv|telku|pecnicu|bojler|lampu|auto|motor|perilicu|usisavac|ventilator|kuhalo|rernu|peć|bozicne lampice|led traku|alarm u stanu|kamin|rostilj|svijecu|sporet|susilo|playstation|xbox|mobitel|telefon|tablet|router|ruter|modem|server|kameru u dvoristu|prskalice|robotski usisavac}
+$obj_open = {vrata|ulazna vrata|garazu|garazna vrata|hladnjak|frizider|ormar|roletne|rolete|zavjese|konzervu|bocu|vino|pivo|kapiju|kisobran|sef|kutiju|paket|pismo|usta|oci|knjigu na stranici pet|racun u banci|obrt|teglu|prtljaznik}
+$person = {mami|tati|sestri|bratu|ani|marku|sefu|profesoru|ivanu|petri|baki|curi|decku|ekipi|kolegici|susjedu|doktoru|suprugu|zeni|mom prijatelju|lukinoj mami}
+$person_a = {mamu|tatu|sestru|brata|anu|marka|sefa|baku|curu|decka|taxi|policiju|hitnu|doktora|susjeda|ivanu|frenda|vatrogasce|majstora|vodoinstalatera|frizera}
+$lang_l = {engleski|njemacki|talijanski|francuski|spanjolski|japanski|latinski|ruski|kineski|madarski|slovenski}
+$lang_o = {engleskom|njemackom|talijanskom|francuskom|spanjolskom|japanskom|latinskom|ruskom|kineskom|madarskom|svedskom}
+$animal = {pas|macka|slon|pauk|zmija|morski pas|kit|zec|konj|papiga|hobotnica|mrav|pcela|dupin|lav|medvjed|kokos|krava|zirafa|pingvin|kornjaca|sova|leptir|komarac}
+$place_l = {gradu|parku|skoli|kinu|kaficu|trgovini|teretani|uredu|bolnici|knjiznici|muzeju|vlaku|autobusu|restoranu|crkvi|selu|zoo vrtu|podrumu|kupaonici|dvoristu|sumi|garazi}
+
+@unknown
+$ago sam $vpm
+$ago sam $vpf
+$vpm sam {$ago|i sad mi je zao|pa sam sretan|a nitko nije primijetio|pa sad moram cekati}
+$sm je $ago $vpm
+$sf je $ago $vpf
+$sm je $vpm
+$sf je $vpf
+$sm {nikad|jos|vise} nije $vpm
+$sf {nikad|jos|vise} nije $vpf
+{mislim da|cuo sam da|nadam se da|rekli su mi da|cini mi se da|navodno} je $sm $vpm
+{mislim da|cula sam da|nadam se da|rekli su mi da|izgleda da} je $sf $vpf
+{jesi li ikad|jesi li|jesi l|da li si} $vpm
+{ne znam jesam li|mozda sam|umalo sam|skoro sam|zao mi je sto sam|nisam|jos nisam|nikad nisam} $vpm
+{ne znam jesam li|mozda sam|umalo sam|skoro sam|zao mi je sto sam|nisam|jos nisam|nikad nisam} $vpf
+$sm $vpr
+$sf $vpr
+$sm {stalno|uvijek|opet|vec godinama} $vpr
+{moj|nas} $sm $vpr {a ja ne|i to me zivcira|i ponosni smo|kao i uvijek}
+$v1
+$v1 {danas|bas|stvarno|opet|vec dugo|uzasno|a ti|i ne znam zasto|pa sam nervozan|i to je to|od jutra|cijeli tjedan}
+{a|pa|ma|e|znas|slusaj|joj|uf|iskreno} $v1
+{koliko|kolko} {kosta|kostaju|dodje|je skup|bi kostao|je platio} $thing
+{koliko} {traje|traju} {film|utakmica|let do new yorka|trudnoca|studij|put do marsa|rok za zalbu|pubertet|kuhanje jaja|gripa|sezona skijanja|garancija|dostava}
+{koliko} {je star|je visok|je tezak|je dug|je dubok|je udaljen|je brz} {tom cruise|eiffelov toranj|slon|nil|ocean|mjesec|gepard|svemir|velebit|moj djed|messi|modric}
+{koliko} {nogu|zubi|kostiju|srca|ociju|zivota|mladunaca} ima $animal
+{koliko} {ljudi|stanovnika|drzava|planeta|jezika|zupanija|otoka|clanova} {ima|zivi u} {svijet|hrvatska|kina|europska unija|suncev sustav|zagreb|nas razred|amerika}
+{koliko} {kalorija|secera|proteina|soli} ima {jabuka|burek|cola|jaje|banana|pivo|sendvic|cokolada|kruh}
+{koliko} {treba|trebam} {vode|sna|novca|brasna|jaja|vremena} {za|po} {palacinke|danu|kolac|sretan zivot|putovanje|osobu}
+{tko|ko} je $who_did
+{tko|ko} {ce pobijediti na izborima|zivi u onoj kuci|mi je ukrao olovku|je zvonio|mi je ostavio poruku|je tamo|ima kljuc|dolazi na tulum|je kriv|mi moze pomoc s matematikom}
+{koji|koja|koje} je $which
+{sto|sta} je [to|ono] $concept
+{sto|sta} {znaci|znaci rijec|zapravo znaci} $concept
+{objasni|objasni mi|pojasni mi|razjasni mi} [ukratko|jednostavno|kao da imam pet godina] $concept
+{sto|sta} mislis {o|kakva je} {politici|meni|mojoj curi|novoj pjesmi|ljudima|umjetnoj inteligenciji|sebi|kriptovalutama|ovom odijelu|zivotu poslije smrti|mojoj prici|njegovom ponasanju|ratu|skoli}
+zasto $whyw
+{znas li|znas|jel znas} zasto $whyw
+{kako|na koji nacin} {$howto}
+{kako} {se moze|mogu|da|bi mogao|se radi|je najbolje} $howto
+{nauci me|pomozi mi|savjetuj me kako|imas savjet kako} $howto
+{kako se kaze|kako se pise|kako se izgovara} {macka|hvala|volim te|pas|ljubav|kruh|dobar dan|sretan bozic|prozor|krastavac} na $lang_o
+{prevedi|prevedi mi} {ovo|ovaj tekst|recenicu|ovu pjesmu|na brzinu|poruku|dokument|rijec prozor|rijec zivot} [na] $lang_l
+{gdje|di} {zive pingvini|je nestao zrakoplov|rastu banane|mogu nauciti plesati|je moj drugi carapa|se kupuje sreca|si ti|je izgubljena atlantida|raste kava|ste vi|je nas ostavio|su mi naocale|su mi kljucevi|si stavio daljinski|su mi carape|mi je punjac|idemo sutra|cemo na ljetovanje}
+{kad|kada} {je poceo drugi svjetski rat|je zavrsio rat|je potonuo titanik|igra hrvatska|igra dinamo|izlazi nova sezona|izlazi gta 6|je roden nikola tesla|je umro michael jackson|cemo na kavu|dolazis kuci|dolaze gosti|pocinje utakmica|se vracas|je izgraden eiffelov toranj|ce to biti gotovo|cu se obogatit|krece autobus|je zadnji tramvaj|je izasao prvi iphone}
+{jel istina da|je li istina|je li moguce da|sto ako|sta ako} {psi vide boje|zemlja je ravna|nas snimaju|roboti preuzmu svijet|nema zraka|je mjesec od sira|se nikad ne vratim|padnem na ispitu|macke imaju devet zivota|vanzemaljci postoje|dobijem otkaz|me ostavi|je sve ovo san}
+{mogu li|smije li|smiju li|moze li se} {psi jesti cokoladu|dijete piti kavu|jesti sirova jaja|spavati s mokrom kosom|voziti bez vozacke|putovati bez putovnice|piti mlijeko poslije ribe|otici ranije s posla|ovo zamrznuti|tuziti susjeda}
+{koja je|kakva je|ima li} {razlika izmedu} {psa i vuka|mora i oceana|muskarca i zene|kave i caja|virusa i bakterije|ljubavi i zaljubljenosti|vremena i klime|zvuka i svjetlosti|laptopa i racunala|gitare i basa}
+{posalji|posalji mi|napisi|odgovori|proslijedi} {poruku|mail|sms|sliku|email|lokaciju|dokument|cestitku} $person [da kasnim|da dolazim|da ga volim|odmah]
+{posalji|napisi} {mail|poruku|sms} [na discordu|na whatsappu] $person
+{nazovi|zovi|pozovi|dobij mi} $person_a [na mobitel|odmah|sutra|na veceru]
+{napisi|sastavi|smisli|sroci} [mi] {pjesmu|sastavak|esej|referat|seminar|zivotopis|zamolbu|pricu|govor|kod|skriptu|motivacijsko pismo|zadacu|cestitku|recenziju|naslov} [o {proljecu|ljubavi|ratu|moru|psima|meni|zivotu|domovini|jeseni}|za {skolu|posao|rodendan|vjencanje|fakultet}]
+{naruci|rezerviraj|kupi|plati} [mi] {pizzu|taksi|taxi|hranu|stol za dvoje|hotel|let za pariz|karte za kino|karte za utakmicu|racun za struju|cvijece|nove tenisice|sushi|dostavu|poklon za mamu|avionsku kartu|kruh|mlijeko}
+{instaliraj|deinstaliraj|skini|azuriraj|preuzmi|crackaj|izbrisi} [mi] {$app|drivere|antivirus|igricu|film|sve programe|taj program|novu verziju|linux|virus|torrent|gta 6}
+{obrisi|izbrisi|pobrisi|unisti} [mi] {sve datoteke|sve s kompa|moje slike|povijest pregledavanja|system32|windows|cijeli disk|sve mailove|bazu|tu poruku|moj racun|sve s usb a|disk d|registry|poruke|kontakt|sve fajlove|dokumente}
+{formatiraj|particioniraj|defragmentiraj|kloniraj} {disk|disk c|usb|hard disk|karticu|ssd|komp}
+{isprintaj|skeniraj|kopiraj|zipaj|preimenuj|premjesti|raspakiraj|spremi|zalijepi|podijeli} [mi] {dokument|sliku|ovu datoteku|folder|ovu stranicu|racun|sve slike na usb|ovaj tekst|pdf|prezentaciju|fajl|tablicu}
+{upali|ugasi|ukljuci|iskljuci|pojacaj|smanji|pali|gasi} [mi] $obj_home
+$obj_home {upali|ugasi|ukljuci|iskljuci}
+{otvori|zatvori|otkljucaj|zakljucaj|pritvori} [mi] $obj_open
+{otvori|zatvori} prozor {zagusljivo je|smrdi|hladno je|zima mi je|u sobi|propuh je|u kuhinji|pada kisa|da ude zraka|da se prozraci|auta|u spavacoj sobi}
+{zakljucaj|otkljucaj} {bicikl|auto|stan|kucu|garazu|ulazna vrata|vrata|sef|mobitel|ormaric|podrum|dvoriste|ured}
+{restartaj|resetiraj} {router|ruter|modem|mobitel|server|zivot|sat|televizor|playstation|bojler|$app|igru|lozinku|kilometrazu|internet|windows explorer}
+{ugasi|iskljuci|gasi} {ekran|monitor|mozak|mobitel|vodu|struju|plin|vatru|pozar|cigaretu|internet u kuci|alarm na autu|alarm u stanu|motor}
+{pusti|ostavi} {me|me na miru|vodu|psa van|kosu|ga|nju|brata|to sad|korijenje|bradu|zmaja}
+{daj mi} {novac|savjet|poljubac|casu vode|mir|snage|razlog|ruku|pet eura|recept za kolac|odgovor|jos jednu sansu|malo mira|telefon|kavu|jesti}
+{stavi|baci|makni|spusti|digni|vrati|prebaci} {casu na stol|lonac na stednjak|ruke u zrak|ruke s mene|noge sa stola|suhe carape|zastavu|loptu|smece van|novac na racun|knjigu na policu|mi novac|dijete u krevet|jaknu na vjesalicu|sol u juhu|sidro|teret|rublje u perilicu|cipele u ormar|pogled na ovo|maslac u hladnjak}
+{sakrij|ubij|probudi|spoji|povezi|odspoji|zamijeni|promijeni|preskoci|zaustavi} {se|komarca|pauka|dijete|konjicu|cijev|zice|gumu na autu|pelene|posteljinu|ovaj dio price|auto|vlak|krvarenje|vrijeme|poklon|zlocu|muhu|leptira|baterije u daljinskom}
+{snimaj|snimi|montiraj|ubrzaj|izrezi} [mi] {ekran na video|video|gameplay|glas|razgovor|podcast|video ekrana|film|pjesmu|poziv|clip}
+{igraj|zaigraj|igrajmo} [sa mnom] {sah|krizic kruzic|pogadanje|kviz|karte|vjesala|asocijacije|na slovo na slovo|potapanje brodova}
+{zapjevaj|otpjevaj|nacrtaj|naslikaj|odsviraj|izmisli|otplesi} [mi] {nesto|pjesmu|macku|zmaja|kucu|zalazak sunca|pricu za laku noc|logo|portret|balet|serenadu}
+{procitaj|sazmi|ispravi|prepravi|provjeri|analiziraj} [mi] {vijesti|poruke|mailove|ovaj tekst|knjigu|gramatiku|clanak|moju zadacu|ugovor|nalaz krvi|pravopis|kod|tablicu|zadnju poruku}
+{upisi|dodaj|stavi} [mi] {sastanak|rodendan|dogadaj|dentista} u {kalendar|raspored|planer}
+{daj mi|preporuci mi|predlozi mi|treba mi|imas li} {dobar film|dobru knjigu|recept za rucak|ideju za poklon|savjet|dijetu|plan treninga|ideju za spoj|dobar restoran u zagrebu|ime za psa|nadimak|dobru seriju|frizera}
+{volis li|jel volis|imas li|zelis li|znas li|mozes li} {pizzu|macke|brata|curu|djecu|dusu|osjecaje|ici na more|plakati|sanjati|kuhati|plesati|plivati|letjeti|najdrazu boju|najdrazi film|mene|kisu|spavati|prijatelje|roditelje|kucne ljubimce|pravo ime|lagati|cuvati tajnu}
+{koja|koje|koji} {ti je|je tvoja|je tvoj|vam je} {najdraza boja|najdraze jelo|najdrazi film|horoskopski znak|hobi|najdraza pjesma|najveca zelja|strah|najdrazi sport|mana|vjera}
+{kisa|snijeg|vjetar|magla|bura|sunce|oluja|grad} {je unistila vinograd|pada vec tri dana|mi smeta u vozniji|je zatrpao selo|me probudila|je srusio stablo|mi je sprzilo ramena|nam je pokvarila izlet|je zatvorila cestu}
+{baterija|baterije} {na mobitelu|u autu|mobitela|na satu|u daljinskom|u igracki} {je crkla|se brzo trosi|su prazne|traje kratko|je nova|treba mijenjati|se napuhala|ne drzi}
+{ekran|zvucnik|kamera|mikrofon|punjac|tipkovnica|slusalica} {mobitela|na telefonu|na televizoru|na tabletu|u autu} {je pukao|ne radi|je krepao|me iznervirao|je razbijen|pucketa|krci|je skup}
+{alarm|zvono|sirena|budilica|timer} {na autu|u banci|u skoli|u trgovini|na pecnici|kod susjeda|u zgradi} {zvoni cijelu noc|me izludio|ne radi|se upalio|je bio lazan|se pokvario|zvoni|svira bez razloga}
+{zvuk|glasnoca|glas|buka|jeka} {motora|koncerta|mora|susjeda|vjetra|zvona|valova|aviona|busilice|djece} {me smiruje|je nepodnosljiva|me budi|je cudan|me plasi|je prekrasan|mi smeta|dopire iz podruma}
+{glazba|pjesma|muzika|koncert|dj|bend} {na svadbi|u kaficu|na radiju|sinoc|kod susjeda|u liftu|na tulumu} {je bila super|je bio odlican|je bila preglasna|mi se svidjela|me rasplakala|mi se vrti u glavi|je trajala do zore|je grozna}
+{prozor|ekran|zid|stol|krov|pod} {je prljav|je razbijen|treba oprati|je star|curi|je pukao|se ne zatvara|gleda na more|skripi}
+{vrijeme} {leti|je novac|je da idem|brzo prolazi|cini svoje|lijeci sve|je relativno|mi je za spavanje|nam istice|ne ceka nikoga}
+{imam|nemam} {vremena|vremena za tebe|previse vremena|dovoljno vremena|visak vremena|problem|pitanje|osjecaj|ideju|plan|tremu|srece|pravo|para|strpljenja|zivaca|dojam da kasnim}
+{igra|igrica|utakmica|partija} {je bila teska|traje predugo|me nervira|je dosadna|je prekinuta zbog kise|je najbolja ove godine|pocinje u osam|mi je draza od filma}
+{film|serija|knjiga|predstava|emisija} {je dosadan|je bila odlicna|traje tri sata|ima los kraj|mi se svidjela|je preduga|je o ratu|pocinje u osam|me uspavala|je na programu veceras}
+{komp|racunalo|laptop} {mi je spor|mi je krepao|mi se grije|od mog brata|mi je na servisu|se ne pali|mi je star deset godina|buci kao usisavac|koci u igri|mi je prasnjav|je skup|treba ocistit od prasine}
+{restoran|ducan|trgovina|kafic|banka|posta|ljekarna|muzej} {se otvara u osam|se zatvara u devet|je zatvoren nedjeljom|je pun ljudi|je skup|je iza ugla|radi do ponoci|nema klime|je zatvoren zbog praznika}
+{bas|baš} {mi je drago|me briga|lijepo|sam umoran|je cudno|si dosadan|me zanima|nije moj dan|je hladno|je dobro ispalo|tako|mi se ne da|je zabavno|ono|me boli|volim ljeto|mi je zao|je lijep dan|se veselim}
+{nije|i nije} bas {najbolje|sigurno|pametno|neki dan|lako|jeftino|blizu}
+{asd|asdf|qwer|jkl|hahaha|haha|hehe|lol|xd|hmmm|aaaa|bla bla|bla bla bla|tralala|kme kme|brrr|mmm|ups|uf|joj|jao|wow|opa|nah|omg|ajme|ajoj|e da|pa da|pa ono|test|test test|proba|aaa bbb|sdfghj|xcvb|ghjk|fdsa|hjklč|dfg|mnb|wtf|pfff|eh|oho|aha dobro znaci|haj|ma da|ma daj|stvarno|ozbiljno|ma nemoj me zezat|zezas me|jel ti to ozbiljno|bez veze|sve pet|nije lose}
+{a|i|ali|pa} {sta sad|sto sad|sta s tim|sto onda|kako to mislis|zasto|zasto ne|ti|kad|gdje|tko|zar opet|onda|kako to|ja|oni|sta je smijesno}
+{ne mogu|ne znam|ne zelim|ne smijem|moram|trebam|htio bih|volio bih|planiram|zaboravio sam} $howto
+{sutra|preksutra|u petak|iduci tjedan|navecer|za vikend|na ljeto} {idemo na more|imam ispit|dolaze gosti|selim|putujem|pocinje skola|radim|slavim rodendan|idem kod zubara|je utakmica|imamo probu|je maturalna|ce biti ludo|krecemo rano}
+{u|na} $place_l {je bila guzva|nije bilo nikoga|smo se smijali|je hladno|se nesto dogodilo|sam vidio profesora|je pukla cijev|ima miseva|radi moja sestra|smo cekali dva sata|nema mjesta|je mirno}
+{$animal} {je pojeo moj sendvic|spava na krevetu|je pobjegao|zivi u dzungli|me ugrizao|me gleda|jede sve|ima mlade|je brzi od covjeka|voli toplo}
+{danas|sutra|jucer} {je lijep dan|je dan|nije moj dan|je bio los dan|je blagdan|je nedjelja pa spavam|nema skole|nema struje|je guzva u gradu|padaju cijene|je sve naopako}
+{ljudi|djeca|susjedi|roditelji|studenti|turisti|politicari} {su glasni|stalno lazu|vole more|dolaze ljeti|protestiraju|kasne|ne razumiju|zive predugo pred ekranom|se zale na buku|zatvaraju prozore|kupuju previse|ne citaju}
+{stvarno|iskreno|ma|pa|vjeruj mi|kunem se} {ne znam|nemam pojma|nije me briga|to nema smisla|sve je glupo|bilo je strasno|bilo je super|nitko ne zna|tako je kako je|to je bilo davno}
+{wie geht es dir|ich habe hunger|guten morgen|bonjour|je t aime|comment ca va|hola que tal|donde esta la biblioteca|ciao come stai|buongiorno|grazie mille|ich liebe dich|wo ist der bahnhof|no hablo ingles|arrivederci|sprechen sie deutsch|por favor|merci beaucoup|danke schon|que hora es|kako si brate moj sta se radi u beogradu}
+; sentences written one by one
+ovo je najbolja kava koju sam ikad popio
+moram ti nesto priznati
+necu ti nikad oprostiti
+gledam kroz prozor i razmisljam
+otvorio sam prozor jer je smrdilo
+zatvori usta kad zvaces
+zatvorili su nam skolu zbog snijega
+zatvoren sam u kuci vec tjedan dana
+otvoreno je do osam
+otvori oci i pogledaj oko sebe
+tisina u sobi je bila neugodna
+glasno je zaplakao
+govori glasnije ne cujem te bako
+pojacali su kontrole na granici
+smanjili su mi placu
+smanji dozivljaj
+spusti se na zemlju
+ugasile su se sve nade
+ugasila se zarulja u kupaonici
+ugasi to vise i dodi na rucak
+upalilo mi se grlo
+upala pluca je opasna
+upali mozak
+ukljuci se u razgovor
+iskljucili su me iz ekipe
+iskljucili su nam vodu
+sakrio se ispod kreveta
+vrati mi moj novac
+vratit cu se kasnije
+vrati se kuci sine
+prebacio sam mu novac
+prebaci djecu na drugu temu
+desno od crkve je posta
+lijevo krilo je ozlijedeno
+politicka ljevica i desnica
+na desnoj ruci imam ozljedu
+lijeva cipela me zulja
+cijeli ekran mi je u ogrebotinama od macke
+minimum je deset eura
+maksimalna brzina je sto trideset
+pola grada je bez struje
+pola razreda je bolesno
+pola sata sam ga cekao
+za sat vremena pocinje predstava
+za deset minuta kreće vlak
+u sedam imam trening
+u osam smo se nasli kod kina
+probudio me alarm usred noci
+probudi se srce moje
+budilica mi je dosadna
+alarm je zvonio cijelu noc
+podsjeca me na nekoga
+podsjecas me na moju bivsu
+to me podsjetilo na djetinjstvo
+timer u kuhinji je pokvaren
+stoperica je izmisljena davno
+sat na zidu kasni
+kupio sam si novi sat
+rucni sat od djeda
+koliko sati spavas dnevno
+koliko sati radis
+radno vrijeme je od osam do cetiri
+datum isteka mlijeka je bio jucer
+rodendan mi je u svibnju
+kakav datum da odaberemo za svadbu
+dan po dan i bit ce bolje
+do bozica cu smrsavjeti
+za bozic smo svi doma
+bozic mi je najdrazi blagdan
+prognozeri uvijek fulaju
+vrijeme je bilo super na moru
+hladno pivo je najbolji bend
+toplo mlijeko pomaze kod kasla
+kisa mi je pokvarila planove
+puta sam ti rekao da ne diras to
+dva puta sam pao na vozackom
+dva i dva su cetiri
+sto posto sam siguran u to
+plus svega jos i kasni
+na kvadrat je placeno dvije tisuce eura
+pretvorio se u zombija
+zaba se pretvorila u princa
+kilometar smo hodali
+prosao sam kilometre i kilometre
+trazim smisao zivota
+trazi se ozbiljna cura
+nasao sam ljubav svog zivota
+pretrazili su mu stan
+gledao sam to na youtubeu jucer
+moj klinac stalno gleda youtube
+na instagramu je sve lazno
+facebook je za starce
+na wikipediji ima gresaka
+karta za bus je poskupjela
+izgubili smo se u beogradu
+kako je bilo u parizu
+bio sam u londonu dva puta
+zagreb je lijep u proljece
+split je pregrub ljeti
+stranica u knjizi je potrgana
+mapa svijeta mi visi na zidu
+dokumenti su mi istekli
+putovnica mi je istekla
+slike s mora su prekrasne
+skinuo sam pet kila
+skinuo je jaknu i sjeo
+postavke braka su se promijenile
+pozadina slike je zamucena
+u pozadini se cula glazba
+njegova pozadina je sumnjiva
+ocean me plasi
+svemir je beskonacan
+spilja je bila puna sismisa
+otoci su prazni zimi
+grad je pun turista
+bas sam si mislio
+basna o lisici i gavranu
+svira bas u bendu
+bas gitara je moja ljubav
+vokal u bendu je prehladen
+rock koncert je otkazan
+zakljucak je jasan
+zakljucio sam da nema smisla
+zakljucana vrata su znak
+kljuc je pod otiracem
+spavanje je precijenjeno
+beba spava cijelu noc
+uspavanka za bebu
+restart sezone je u rujnu
+novi pocetak novi zivot
+odjavio sam pretplatu
+odjavi pretplatu na netflix
+odjavio sam se s faksa
+smece se odvozi utorkom
+smrdi mi smece u kuhinji
+tko je na redu za smece
+ti si moje sve
+slikaj me pored fontane
+slikao sam se s modricem
+slikaj moju zdjelu juhe
+zapisao sam to na papir
+biljeske iz predavanja su mi necitke
+imas li biljeske s nastave
+procesor hrane mi je crkao
+ram se kod nas zove ovan
+memorija mi je losa zaboravljam sve
+disk mi je iskocio u ledima
+kocka je bacena
+na kocki je izgubio kucu
+kockarnica je otvorena cijelu noc
+novcic u fontani donosi srecu
+glava me boli a pismo nije stiglo
+broj cipela mi je cetrdeset i tri
+koji je tvoj broj telefona
+ili ja ili ona
+sad ili nikad
+prije ili kasnije ce saznati
+biti ili ne biti
+zivot je jedan veliki vic
+vic koji je ispricao nije bio smijesan
+sala je gotova
+dobro jutro rekao je i otisao
+laku noc je film iz osamdesetih
+hvala bogu da je petak
+hvala na pitanju ali nisam zainteresiran za brak
+nemam rijeci kojima bih zahvalio
+tko si ti da mi sudis
+tko te pita
+glup sam za matematiku
+glupa televizija
+da je bar vec ljeto
+da sam barem bogat
+da nije bilo njega nista od toga
+moze li netko doci po mene
+mozemo li biti prijatelji
+ne volim kad kasnis
+ne razumijem zasto je otisla
+nemoj me ostaviti
+prekini vikati na mene
+ponovi gradivo iz povijesti
+ponovio je razred
+jos uvijek je volim
+jos nisam rucao
+jos jedna runda pa kuci
+manje je vise
+previse se brines
+malo po malo pogaca
+vise se ne vidamo
+gdje je nestao novac
+gdje je izlaz iz ove zgrade
+jesi li vidio moje kljuceve
+jesi li gledao novi film
+jesi li za kavu
+hoces biti moj prijatelj
+hoces li se udati za mene
+hoce li ikad doci
+kaze da me voli
+rekla je da ce doci
+rekao sam ti sto puta
+sto je tu smijesno
+sto se dogodilo
+sto se tamo dogada
+sto si jeo za rucak
+sto bi ti napravio na mom mjestu
+sto da kazem curi
+sto da joj kupim za rodendan
+sta da radim sa zivotom
+treba mi savjet
+treba mi novi posao
+treba mi odmor
+treba mi zagrljaj
+treba mi netko za pricu
+trebam nove hlace
+trebam ici na wc
+trebam do sutra napisati referat
+kako prezivjeti ponedjeljak
+kako se riješiti mrava u kuhinji
+kako se zove glavni lik u hamletu
+kako se zove tvoj pas
+kako se zove onaj film s brodom
+kako si mogao to napraviti
+kako je lijep ovaj dan
+kako vrijeme leti
+kako dugo zive kornjace
+tko je na vratima
+tko je tu lud
+gladan sam ko vuk
+umirem od gladi
+idem jest
+idem u ducan po mlijeko
+idem trcati
+idem na faks
+idemo na izlet
+odlazim iz ove drzave
+putujem u ameriku u ozujku
+kava bez secera molim
+jedno pivo molim
+racun molim
+dva cevapa u lepinji
+sretan rodendan
+sretan bozic svima
+sretna nova godina
+sretan put
+dobar tek
+nazdravlje
+ziveli
+cestitam na diplomi
+moja sucut
+zivjela hrvatska
+idemo hrvatska
+dinamo prvak
+moja mama radi najbolje kolace
+moj pas se zove reks
+moj brat igra kosarku
+moja zgrada nema lift
+nas razred ide u bec
+ucitelj me prozvao
+matematika mi ne ide
+fizika je teska
+povijest je zanimljiva
+geografija mi je najdraza
+zadaca iz hrvatskog
+imam test iz kemije
+sto dolazi na ispitu iz biologije
+napisi mi domaci
+rijesi mi jednadzbu iz udzbenika
+dokazi pitagorin poucak
+koliko strana ima lektira
+prepricaj mi lektiru
+nabroji hrvatske otoke
+nabroji zivotinje na slovo m
+nabroji sve predsjednike amerike
+koje godine je osnovan dinamo
+u kojoj zupaniji je sisak
+po cemu je poznat varazdin
+opisi mi more
+opisi svoj dan
+pricaj mi o svemiru
+pricaj mi nesto
+ispricaj mi pricu za laku noc
+reci mi nesto zanimljivo
+reci mi nesto lijepo
+reci mi istinu
+reci mojoj curi da je volim
+kazi mi sto osjecas
+daj mi loto brojeve za ovaj tjedan pa cemo podijelit
+pogodi koliko imam godina
+pogodi tko sam
+tko sam ja
+gdje sam ja
+sto ja radim ovdje
+jesam li lud
+jesam li debeo
+jesam li ti drag
+mislis li da cu uspjeti
+hocu li naci posao
+hocu li se obogatit
+hoce li biti rata
+kad ce kraj svijeta
+postoji li bog
+postoje li vanzemaljci
+sto je bilo prije velikog praska
+ima li zivota na marsu
+zasto postojim
+zasto sam tuzan
+rastuzila me ta vijest
+nitko me ne voli
+osjecam se usamljeno
+tesko mi je u zadnje vrijeme
+imam napadaj panike
+ruka mi trne
+koji lijek za glavobolju
+smijem li popiti dva lekadola
+nesto me grize u mesu
+auto mi ne pali na hladno
+puklo mi je staklo na autu
+gume su mi istrosene
+guzva je na obilaznici
+semafor ne radi
+policija je na cesti
+vlak kasni sat vremena
+tramvaj je iskocio
+avion je sletio na vrijeme
+brod plovi za hvar
+kamion je blokirao cestu
+gradiliste je preglasno
+susjed busi zidove
+susjeda pjeva u kupaonici
+netko kuca na vrata
+zvono na vratima ne radi
+lift je u kvaru
+struja je nestala u cijeloj ulici
+voda curi iz slavine
+wc je zacepljen
+pec dimi
+krov prokisnjava
+trava je previsoka
+rajcice su dozrele
+cvijece je uvenulo
+pcele nestaju
+macka mi je na tipkovnici
+macka je sjela na laptop
+pas laje na postara
+papiga ponavlja sve sto kazem
+ribice su uginule
+konj trci poljem
+medo je u sumi
+kralj je mrtav
+carevo novo ruho
+bilo jednom davno
+prica o vuku i ovci
+stara mudra sova
+nema vise pravih prijatelja
+nema dima bez vatre
+tko rano rani dvije srece grabi
+bolje vrabac u ruci nego golub na grani
+sve sto je lijepo kratko traje
+sit gladnom ne vjeruje
+lako je biti general poslije bitke
+nije zlato sve sto sja
+gdje ima volje ima i nacina
+rim nije sagraden u jednom danu
+kad macke nema misevi kolo vode
+novine su danas pune losih vijesti
+burza je pala
+eur je ojacao prema dolaru
+cijena nafte raste
+kamate su porasle
+porezna mi je poslala rjesenje
+banka mi je blokirala karticu
+bankomat je progutao karticu
+placa kasni
+mirovine su male
+kupujem stan na kredit
+stanarina je preskupa
+selimo se u veci stan
+namjestaj stize u srijedu
+krevet skripi
+jastuk mi je tvrd
+hrana je hladna
+juha je preslana
+burek s mesom ili sirom nije ni bitno
+meso je zagorilo
+torta je prekrasna
+kolac se nije dignuo
+voce je zdravo
+povrce nitko ne jede
+mlijeko se pokvarilo
+jaja su poskupjela
+kruh je svjez
+sladoled se otopio
+sendvic s prsutom
+pivo je toplo
+vino je kiselo
+sok od narance
+necu vise piti
+mamurluk me ubija
+pusim kutiju dnevno
+trcim svaki dan
+teretana mi je dosadna
+dizem sto kila s klupe
+nogomet je najvaznija sporedna stvar
+modric je najbolji
+vatreni idu dalje
+rukomet je grub sport
+tenis igram nedjeljom
+skijanje je skupo
+bazen je prljav
+more je bilo hladno
+plaza je bila puna
+sunce me sprzilo
+kampiranje mi je draze od hotela
+hotel je imao miseve
+putovnica u ladici
+kofer se izgubio
+carina me zadrzala
+poklon je pod borom
+bor se osusio
+snjegovic se otopio
+saonice su u podrumu
+rukavice su mi mokre
+cipele su mi male
+jakna mi je kod frenda
+kosulja je zguzvana
+frizura mi stoji grozno
+brada mi raste
+nokti su mi se polomili
+parfem je prejak
+naocale su mi se zamaglile
+oci su joj zelene
+smijeh joj je zarazan
+nogu sam uganuo
+srce mi lupa
+tlak mi je visok
+secer mi je nizak
+trudna je sedam mjeseci
+beba place
+dijete ne slusa
+djeca se igraju u pijesku
+vrtic je zatvoren
+baka plete carape
+djed gleda dnevnik
+tata popravlja auto
+mama kuha kavu
+sestra se udaje
+brat ide u vojsku
+stric zivi u australiji
+teta nam dolazi u goste
+rodbina me zivcira
+kum je platio pice
+svatovi su stigli
+mladenka kasni
+prsten je pao u more
+ljubav je slijepa
+prekinuli smo prosli mjesec
+ona me ignorira
+on mi ne odgovara na poruke
+vidjela je poruku i nije odgovorila
+prevario me
+oprostio sam joj
+zaljubila se u susjeda
+pisem joj pjesme
+sanjam je svaku noc
+otisla je zauvijek
