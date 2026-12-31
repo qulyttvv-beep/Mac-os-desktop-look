@@ -5,8 +5,8 @@
 // the headphones say about themselves, and never takes the focus.
 //
 // The model is a distance field, marched by a pixel shader while the card is up; everything
-// is given back when it has gone. Its first compilation takes a second or two: `warm` does it
-// on a quiet thread, a flat drawing stands in until then.
+// is given back when it has gone. Its first compilation takes two seconds: `warm` does it on a
+// quiet thread, a flat drawing stands in until then.
 use super::*;
 use crate::app::State;
 use crate::gfx::{Align, Effect, Glass, ACCENT};
@@ -60,6 +60,9 @@ const LINGER: f64 = 2.0;
 const FORGOTTEN: f64 = 60.0;
 /// Nobody answered the click.
 const PATIENCE: f64 = 15.0;
+/// The graphics driver translates a new shader in threads of its own, and whoever draws with
+/// it before that is done waits: measured at up to 0.2 s, with 0.3 s of patience at 2 ms.
+const SETTLES: f64 = 0.5;
 const OPENS_AT: f64 = 0.30;
 const OPENING: f32 = 1.6;
 const CLOSING: f32 = 1.0;
@@ -365,13 +368,24 @@ pub struct PodsCard {
     win: Option<Win>,
     card: Option<Card>,
     hits: Hits<Hit>,
-    fx: Option<Effect>,
+    fx: Option<Model>,
     /// a thread compiles the shader; true when it has finished
     baking: Option<Arc<AtomicBool>>,
+    /// the driver has met these shaders before (buds, headsets)
+    known: [bool; 2],
     mon: Option<Mon>,
     /// the line it stands on, in pixels: where it is, where it goes
     floor: (f32, f32),
 }
+
+struct Model {
+    fx: Effect,
+    over: bool,
+    /// made at
+    at: f64,
+}
+/// `warm` has put both shaders on the disk.
+static WARM: AtomicBool = AtomicBool::new(false);
 
 impl Default for PodsCard {
     fn default() -> Self {
@@ -381,7 +395,7 @@ impl Default for PodsCard {
 
 impl PodsCard {
     pub fn new() -> PodsCard {
-        PodsCard { win: None, card: None, hits: Hits::default(), fx: None, baking: None, mon: None, floor: (0.0, 0.0) }
+        PodsCard { win: None, card: None, hits: Hits::default(), fx: None, baking: None, known: [false; 2], mon: None, floor: (0.0, 0.0) }
     }
 
     /// Bring it up at the bottom of display `m`, above `m.work.bottom`. For a pair that is on
@@ -392,10 +406,6 @@ impl PodsCard {
         }
         let win = self.win.get_or_insert_with(|| Win::new(gpu, Style::Bar, "Headphones"));
         let old = self.card.take().filter(|_| win.shown);
-        let over = over_ear(p.shape);
-        if old.as_ref().is_some_and(|c| over_ear(c.pods.shape) != over) {
-            self.fx = None;
-        }
         let card = match old {
             Some(mut c) if c.pods.id == p.id => {
                 c.update(p, t);
@@ -509,9 +519,13 @@ impl PodsCard {
     /// The model's shader: from the disk, or from a thread that compiles it.
     fn bake(&mut self, gpu: &Gpu) {
         let Some(c) = &mut self.card else { return };
+        let over = over_ear(c.pods.shape);
+        if self.fx.as_ref().is_some_and(|m| m.over != over) {
+            self.fx = None;
+        }
         if self.fx.is_none() && self.baking.as_ref().is_none_or(|b| b.load(Ordering::Acquire)) {
-            let src = source(over_ear(c.pods.shape));
-            self.fx = gpu.effect_cached(&src);
+            let src = source(over);
+            self.fx = gpu.effect_cached(&src).map(|fx| Model { fx, over, at: c.last });
             if self.fx.is_none() && self.baking.is_none() {
                 let done = Arc::new(AtomicBool::new(false));
                 self.baking = Some(done.clone());
@@ -522,23 +536,46 @@ impl PodsCard {
                 });
             }
         }
-        if self.fx.is_some() && !c.model {
-            c.model = true;
-            // from the first picture on there is no need to fade
-            if c.last - c.born < 0.05 {
-                c.solid = 1.0;
+        if let Some(m) = self.fx.as_ref().filter(|m| self.known[over as usize] || c.last - m.at > SETTLES) {
+            self.known[m.over as usize] = true;
+            if !c.model {
+                c.model = true;
+                // from the first picture on there is nothing to fade from
+                if c.last - c.born < 0.05 {
+                    c.solid = 1.0;
+                }
             }
         }
     }
 
-    /// True when it drew something.
-    pub fn paint(&mut self, gpu: &Gpu, st: &State) -> bool {
-        if self.card.is_none() {
-            // the window's buffers are two pictures of its size: give them back
-            if let Some(w) = self.win.as_mut().filter(|w| w.w > 8) {
-                w.place(gpu, 0, 0, 8.0, 8.0, 1.0);
-                w.dirty = false;
+    /// Nothing is up. The window's buffers, two pictures of its size, go back; and once `warm`
+    /// has done its part, the driver gets to know both shaders, one after the other.
+    fn rest(&mut self, gpu: &Gpu) {
+        if let Some(w) = self.win.as_mut().filter(|w| w.w > 8) {
+            w.place(gpu, 0, 0, 8.0, 8.0, 1.0);
+            w.dirty = false;
+        }
+        if let Some(m) = &self.fx {
+            if crate::util::now() - m.at > SETTLES {
+                self.known[m.over as usize] = true;
+                self.fx = None;
             }
+        } else if self.known != [true; 2] && WARM.load(Ordering::Acquire) {
+            let over = self.known[0];
+            self.fx = gpu.effect_cached(&source(over)).map(|fx| Model { fx, over, at: crate::util::now() });
+            // nothing on the disk: no use in asking again and again
+            self.known[over as usize] = self.fx.is_none();
+        }
+    }
+
+    /// True when it drew something. Call it every time round, also while nothing is up: it
+    /// gives the memory back.
+    pub fn paint(&mut self, gpu: &Gpu, st: &State) -> bool {
+        self.draw(gpu, st.dark, st.liquid_glass)
+    }
+    fn draw(&mut self, gpu: &Gpu, dark: bool, liquid: bool) -> bool {
+        if self.card.is_none() {
+            self.rest(gpu);
             return false;
         }
         if !self.win.as_ref().is_some_and(|w| w.shown && w.dirty) {
@@ -547,10 +584,10 @@ impl PodsCard {
         self.bake(gpu);
         self.place(gpu);
         let (Some(w), Some(c)) = (&mut self.win, &self.card) else { return false };
-        let (hits, fx) = (&mut self.hits, self.fx.as_ref());
-        w.draw(gpu, st.dark, &mut |p| {
+        let (hits, fx) = (&mut self.hits, self.fx.as_ref().map(|m| &m.fx));
+        w.draw(gpu, dark, &mut |p| {
             hits.clear();
-            sheet(p, PAD, PAD, c, fx, st.liquid_glass, hits);
+            sheet(p, PAD, PAD, c, fx, liquid, hits);
         });
         true
     }
@@ -570,6 +607,7 @@ pub fn warm() {
     for over in [false, true] {
         crate::gfx::warm_effect(&source(over));
     }
+    WARM.store(true, Ordering::Release);
 }
 
 // ------------------------------------------------------------------ drawing
@@ -967,6 +1005,136 @@ mod tests {
         let mut c = come(PodsInfo { lid: Some(false), connected: true, ..sample(Shape::Tips) });
         to(&mut c, 4.0);
         assert_eq!((c.stage, c.link), (0.0, Link::Done));
+    }
+
+    /// The real window, on a desktop nobody sees: it takes neither the focus nor more room than
+    /// it needs, hears a click, and gives everything back.
+    #[test]
+    fn the_window() {
+        use windows::Win32::System::StationsAndDesktops::*;
+        unsafe {
+            let desk = CreateDesktopW(w!("MacDesktopPodsTest"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1ff, None).unwrap();
+            SetThreadDesktop(desk).unwrap();
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+            register_class();
+            let gpu = Gpu::new().unwrap();
+            // somebody else's window under it, with the focus
+            let plain = CreateWindowExW(WINDOW_EX_STYLE(0), w!("MacDesktopUI"), w!("under"), WS_POPUP, 0, 0, 2560, 1440, None, None, None, None).unwrap();
+            let _ = ShowWindow(plain, SW_SHOW);
+            let _ = SetActiveWindow(plain);
+            let _ = SetFocus(Some(plain));
+            assert_eq!(GetFocus(), plain);
+            let rc = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+            let m = Mon { rc, work: RECT { bottom: 1340, ..rc }, primary: true, scale: 1.25 };
+            let mut c = PodsCard::new();
+            let mut t = 50.0;
+            let mut worst = [0.0f64; 2];
+            let mut run = |c: &mut PodsCard, t: &mut f64, secs: f64| {
+                let to = *t + secs;
+                let mut drawn = 0;
+                while *t < to {
+                    *t += 1.0 / 60.0;
+                    c.tick(*t);
+                    let t0 = std::time::Instant::now();
+                    drawn += c.draw(&gpu, true, true) as u32;
+                    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                    let k = (*t > 50.2) as usize;
+                    worst[k] = worst[k].max(ms);
+                }
+                drawn
+            };
+            assert!(c.shows().is_none() && run(&mut c, &mut t, 0.1) == 0);
+            c.show(&gpu, &m, sample(Shape::Tips), t);
+            let h = c.win.as_ref().unwrap().hwnd;
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            for (bit, on) in [(WS_EX_NOACTIVATE, true), (WS_EX_TOPMOST, true), (WS_EX_TOOLWINDOW, true), (WS_EX_TRANSPARENT, false)] {
+                assert_eq!(ex & bit.0 != 0, on, "{ex:x}");
+            }
+            assert_eq!(SendMessageW(h, WM_MOUSEACTIVATE, Some(WPARAM(0)), Some(LPARAM(0))).0, MA_NOACTIVATE as isize);
+            assert!(run(&mut c, &mut t, 0.2) > 8);
+            // the shader comes from the disk or from the thread; the flat drawing until then
+            assert_eq!(c.card.as_ref().map(|c| c.solid), Some(0.0));
+            for _ in 0..600 {
+                if c.fx.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                run(&mut c, &mut t, 0.01);
+            }
+            // time runs faster in here than for the driver
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            run(&mut c, &mut t, 1.0);
+            assert_eq!(c.card.as_ref().map(|c| c.solid), Some(1.0), "the model never came");
+            run(&mut c, &mut t, 2.0);
+            assert!(IsWindowVisible(h).as_bool() && GetFocus() == plain);
+            let mut r = RECT::default();
+            GetWindowRect(h, &mut r).unwrap();
+            let card_low = r.bottom as f32 - PAD * 1.25;
+            assert!((card_low - (1340.0 - GAP * 1.25)).abs() <= 1.0, "{card_low}");
+            assert_eq!((r.left + r.right) / 2, 1280);
+            // the pointer finds it, but not the room beside its window
+            assert_eq!(WindowFromPoint(POINT { x: 1280, y: r.top + 100 }), h);
+            assert_eq!(WindowFromPoint(POINT { x: r.left - 5, y: r.top + 100 }), plain);
+            // the Dock comes up: out of its way
+            c.stand_on(1300);
+            run(&mut c, &mut t, 0.8);
+            GetWindowRect(h, &mut r).unwrap();
+            assert!((r.bottom as f32 - PAD * 1.25 - (1300.0 - GAP * 1.25)).abs() <= 1.0);
+            // a click on the button, as Windows sends it
+            let b = c.hits.rect_of(|h| *h == Hit::Button).unwrap();
+            let at = LPARAM((((b.cy() * 1.25) as isize) << 16) | (b.cx() * 1.25) as isize);
+            let _ = take_events();
+            let mut act = None;
+            for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                SendMessageW(h, msg, Some(WPARAM(0)), Some(at));
+                for e in take_events() {
+                    act = act.or(c.event(&e, t));
+                }
+            }
+            assert_eq!(act, Some(CardAct::Connect(GUID::from_u128(7))));
+            assert_eq!((GetFocus(), GetCapture()), (plain, HWND::default()));
+            c.update(PodsInfo { connected: true, ..sample(Shape::Tips) }, t);
+            // news of another pair does not concern it
+            c.update(PodsInfo { id: GUID::from_u128(8), ..sample(Shape::Max) }, t);
+            c.tick(t);
+            assert_eq!(c.card.as_ref().map(|c| (c.link, c.pods.shape)), Some((Link::Done, Shape::Tips)));
+            // the pointer has left it by now (Windows said so, it was never there)
+            c.event(&Ev::Leave(h), t);
+            run(&mut c, &mut t, 6.0);
+            assert!(!c.animating() && !IsWindowVisible(h).as_bool() && GetFocus() == plain);
+            assert!(c.fx.is_none() && c.win.as_ref().unwrap().w == 8, "everything is given back");
+            // the driver knows it now: the model is there from the first picture
+            c.show(&gpu, &m, sample(Shape::Short), t);
+            run(&mut c, &mut t, 0.02);
+            assert_eq!(c.card.as_ref().map(|c| c.solid), Some(1.0));
+            // another pair, another model, taken away at once
+            c.show(&gpu, &m, PodsInfo { id: GUID::from_u128(9), ..sample(Shape::Max) }, t);
+            run(&mut c, &mut t, 0.1);
+            assert!(c.fx.as_ref().is_some_and(|m| m.over) && c.card.as_ref().is_some_and(|c| !c.model));
+            c.hide();
+            assert!(!IsWindowVisible(h).as_bool() && !c.animating());
+            // a loudspeaker is no news for this card
+            c.show(&gpu, &m, sample(Shape::Speaker), t);
+            assert!(!c.animating());
+            println!("longest picture: {:.1} ms at first, {:.1} ms later", worst[0], worst[1]);
+            let _ = DestroyWindow(h);
+            let _ = DestroyWindow(plain);
+            // at the start of the app: both shaders are made once, one after the other, and dropped
+            let mut c = PodsCard::new();
+            c.draw(&gpu, true, true);
+            assert!(c.fx.is_none(), "not before `warm`");
+            std::thread::spawn(warm).join().unwrap();
+            let t0 = std::time::Instant::now();
+            let mut most = 0.0f64;
+            while c.known != [true; 2] && t0.elapsed().as_secs() < 10 {
+                let t1 = std::time::Instant::now();
+                assert!(!c.draw(&gpu, true, true));
+                most = most.max(t1.elapsed().as_secs_f64() * 1000.0);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(c.known == [true; 2] && c.fx.is_none() && c.win.is_none());
+            println!("getting to know both: {:.1} s, {most:.1} ms at a time", t0.elapsed().as_secs_f32());
+        }
     }
 
     #[test]
