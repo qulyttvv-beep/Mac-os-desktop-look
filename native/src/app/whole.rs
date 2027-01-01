@@ -141,6 +141,13 @@ fn inside() {
     until(&mut a, 5.0, "open again", |a| !a.covered && !a.lock.is_up());
     assert!(a.waiting.is_empty() && a.bars.iter().any(|b| b.win.shown));
 
+    // the pictures of the Launchpad's other pages do not stay, those of its first one do
+    let first = a.imgs.map.len();
+    a.imgs.map.extend((0..200).map(|i| (format!("page {i}"), None)));
+    a.shed_icons(now() + 60.0);
+    println!("{} of {} pictures stay", a.imgs.map.len(), first + 200);
+    assert!(a.imgs.map.len() > 20 && a.imgs.map.keys().all(|k| !k.starts_with("page ")));
+
     // and then it is quiet
     run(&mut a, 3.0);
     let n = run(&mut a, 3.0);

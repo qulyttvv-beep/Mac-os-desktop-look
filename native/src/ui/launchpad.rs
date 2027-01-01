@@ -49,6 +49,10 @@ impl Launchpad {
     pub fn count(&self) -> usize {
         self.all.len()
     }
+    /// Where the pictures of its first page come from.
+    pub fn first_page(&self) -> impl Iterator<Item = &String> {
+        self.all.iter().take(COLS * ROWS).map(|a| &a.icon)
+    }
     pub fn set_apps(&mut self, apps: &Apps) {
         let mut v: Vec<AppIcon> = apps.index.iter().filter(|a| !a.name.is_empty()).map(|a| AppIcon { id: a.id.clone(), name: a.name.clone(), icon: a.icon_src.clone() }).collect();
         v.sort_by_key(|a| a.name.to_lowercase());

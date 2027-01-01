@@ -71,6 +71,11 @@ pub struct Dock {
 }
 
 impl Dock {
+    /// Where the pictures of its apps come from.
+    pub fn pictures(&self) -> impl Iterator<Item = &String> {
+        self.items.iter().filter_map(|i| i.icon_src.as_ref())
+    }
+
     pub fn new(gpu: &Gpu) -> Dock {
         let mut win = Win::new(gpu, Style::Bar, "Dock");
         // clicks pass through until the pointer is over the shelf

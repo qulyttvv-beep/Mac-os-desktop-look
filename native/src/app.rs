@@ -536,6 +536,7 @@ pub struct App {
     diag_noglass: bool,
     diag: String,
     t_diag: f64,
+    t_pad: f64, // the Launchpad or Spotlight was up
     fps_at: (u64, f64),
     census0: Option<crate::selftest::Census>,
     census: Option<crate::selftest::Census>,
@@ -709,6 +710,7 @@ impl App {
             diag_noglass: false,
             diag: String::new(),
             t_diag: 0.0,
+            t_pad: 0.0,
             fps_at: (0, 0.0),
             census0: None,
             census: None,
@@ -2525,6 +2527,7 @@ impl App {
         if t >= self.t_diag {
             self.t_diag = t + 3.0;
             self.apply_diag();
+            self.shed_icons(t);
         }
         if t >= self.t_mem {
             self.t_mem = t + if self.diag.split_whitespace().any(|w| w == "census") { 120.0 } else { 600.0 };
@@ -2560,6 +2563,17 @@ impl App {
         }
         for a in acts {
             self.act(a);
+        }
+    }
+
+    /// The Launchpad loads a picture for every app of the PC. Some time after it is gone only
+    /// its first page's stay (it comes back at once), and the Dock's.
+    fn shed_icons(&mut self, t: f64) {
+        if self.pad.win.shown || self.spot.win.shown {
+            self.t_pad = t;
+        } else if t - self.t_pad > 20.0 && self.imgs.map.len() > 60 {
+            let keep: std::collections::HashSet<&String> = self.docks.iter().flat_map(|d| d.pictures()).chain(self.pad.first_page()).collect();
+            self.imgs.map.retain(|src, _| keep.contains(src));
         }
     }
 
