@@ -1,0 +1,890 @@
+; What people say to Bagley in English, as templates (gen.py expands them). Same rules as
+; hr.txt: {a|b} one of, [a|b] maybe one of, <verb> takes a polite frame (can you .. / please ..),
+; $name a list from below or gen.py. No apostrophes: the model drops them.
+
+; ---------- lists ----------
+$pc = {pc|pc|computer|computer|computer|laptop|machine|system|windows|my pc|this pc|desktop pc|rig|workstation}
+$snd = {volume|volume|volume|sound|sound|audio|the volume|the volume|the sound|the audio|speakers|the speaker|sound level|speaker volume|system volume|loudness}
+$mus = {music|music|the music|the music|the song|this song|it|it|this|the track|that|my music|the tunes}
+$bri = {brightness|brightness|brightness|the brightness|the brightness|screen brightness|display brightness|monitor brightness|the screen brightness|backlight|the backlight|my brightness|the light of the screen}
+$scr = {screen|screen|the screen|my screen|display|the display|monitor|my monitor|the monitor|this screen}
+$bit = {a bit|a bit|a little|a little bit|slightly|a notch|a tad|some more|a lot|way|a touch|just a little|by $n10|a couple of notches|even more|two notches}
+$to = {to|to|to|at|on}
+$pct = {$num|$num|$num percent|$num percent|$num %|$numw|$numw percent|half|max|maximum|minimum|full|the max|the maximum|the minimum|zero|fifty fifty|a quarter|three quarters|a hundred|one hundred percent|the lowest|the highest|half way|halfway|full blast}
+$hp = {headphones|headphones|my headphones|the headphones|airpods|airpods|my airpods|the airpods|earbuds|my earbuds|buds|galaxy buds|headset|the headset|my headset|bluetooth headphones|wireless headphones|earphones|the bluetooth speaker|my speaker|airpods pro|the jbl|beats|bose headphones|bluetooth headset}
+$hp_n = {headphones|my headphones|airpods|my airpods|the airpods|earbuds|my earbuds|mouse|my mouse|the mouse|keyboard|my keyboard|headset|my headset|laptop|my laptop|controller|the controller|gamepad|bluetooth speaker|this laptop|wireless mouse|buds}
+$song = {song|song|track|track|tune|one}
+$tim = {timer|timer|timer|a timer|a timer|a timer|countdown|a countdown|the timer|stopwatch|a stopwatch|an egg timer|a kitchen timer}
+$alm = {alarm|alarm|an alarm|an alarm|an alarm|the alarm|my alarm|a wake up alarm|a wakeup call|alarm clock|the alarm clock}
+$rem = {a reminder|a reminder|a reminder|reminder|new reminder|a new reminder|an alert}
+$wp = {wallpaper|wallpaper|the wallpaper|the wallpaper|background|the background|my background|desktop background|my wallpaper|desktop wallpaper|the desktop background|the backdrop|desktop picture}
+$wp_live = {live wallpaper|the live wallpaper|the live wallpaper|animated wallpaper|the animated wallpaper|moving wallpaper|the moving background|live background|the animated background|wallpaper animation|the wallpaper|wallpaper|the background animation}
+$eq = {equalizer|equalizer|the equalizer|eq|eq|the eq|equaliser|the equaliser|equalizer preset|eq preset}
+$preset = {flat|flat|normal|neutral|bass|bass plus|bass boost|vocal|vocals|voice|treble|loudness|rock|electronic|podcast|speech|default}
+$bas = {bass|bass|the bass|the bass|the bass|low end|the low end|the lows|low frequencies|the subwoofer|the bass level}
+$scene = {flux|flux|neon dancers|dancers|the dancers|space|space|outer space|the galaxy|stars|planets|islands|the islands|floating islands|city|neon city|the neon city|the city|cyberpunk city|cave|crystal cave|the cave|crystals|ocean|ocean|the ocean|underwater|the sea|waves|deep sea}
+$away = {for lunch|out|for a coffee|to a meeting|to the toilet|to the store|for a walk|out for a bit|for a sec|to grab a coffee|home|to bed|afk|to walk the dog|to dinner|to work|away for a minute|to the kitchen}
+$desk = {desktop|the desktop|my desktop|the desktop icons|desktop icons|my desktop icons}
+$left = {left|left|to the left|to the left|to the left side|on the left|on the left side|to the left half|on the left half of the screen|to the left half of the screen|to the left side of the screen|on the left half|all the way left|to the left edge|leftwards|left side|left half}
+$right = {right|right|to the right|to the right|to the right side|on the right|on the right side|to the right half|on the right half of the screen|to the right half of the screen|to the right side of the screen|on the right half|all the way right|to the right edge|rightwards|right side|right half}
+$full = {full screen|full screen|fullscreen|fullscreen|to full screen|to fullscreen|to the whole screen|the whole screen|to the entire screen|as big as possible|to full size|across the whole screen|full size|bigger}
+$this = {this|this window|this window|the window|the window|this app|the current window|the active window|this program|that window|it|window|my window|$app|$app|$app|the $app window|my browser|the browser}
+$day = {today|tomorrow|tomorrow|tomorrow morning|tonight|this evening|this afternoon|on $wd|on $wd|the day after tomorrow|in the morning|tomorrow evening|tomorrow night|next $wd|this $wd|tomorrow afternoon|early tomorrow}
+$wd = {monday|tuesday|wednesday|thursday|friday|saturday|sunday}
+$when = {in $dur|in $dur|in $dur|at $clock|at $clock|$day at $clock|at $clock $day|$day|$day|later|around $clock|before bed|on the weekend|when i get home|in a week|every day at $clock|by $clock|before i leave|after lunch|after work}
+$cook = {for the eggs|for pasta|for the pasta|for pizza|for the pizza|for tea|for my tea|for the oven|for rice|for the workout|for my workout|for studying|for a break|for the soup|for the laundry|for a nap|for my nap|for the cake|for the chicken|for coffee|for meditation|for the bread|for homework}
+$event = {christmas|christmas|christmas eve|new year|new years|new years eve|easter|summer|winter|spring|autumn|the weekend|halloween|valentines day|my birthday|my birthday|$date_n|$date_n|$wd|thanksgiving|the end of the year|the holidays|summer break|the end of the month|black friday|boxing day|graduation|st patricks day|the first day of school|exam week|my wedding|the new year}
+$weekend = {this weekend|on the weekend|on $wd|this week|next week|on saturday|on sunday|for the week}
+$rain = {rain|rain|rain|be raining|snow|snow|be sunny|be cold|be hot|be windy|be warm|storm|get cold|be foggy|be cloudy|freeze|hail|thunder|be nice}
+$cold = {cold|cold|hot|warm|sunny|raining|raining|rainy|snowing|windy|cloudy|foggy|chilly|freezing|humid|nice|icy|stormy}
+$folder = {downloads|downloads|my downloads|the downloads folder|downloads folder|documents|my documents|the documents folder|documents folder|pictures|my pictures|the pictures folder|photos folder|music folder|my music folder|videos folder|videos|my videos|my files|this pc|c drive|the c drive|the d drive|the recycle bin|recycle bin|my trash|the trash|home folder|the home folder|desktop folder|user folder|file explorer downloads}
+$page = {sound|display|bluetooth|wifi|wi fi|network|internet|mouse|keyboard|language|notification|notifications|power|battery|privacy|apps|accounts|account|date and time|background|personalization|storage|update|windows update|printer|microphone|camera|vpn|gaming|headphone|location|theme|color|startup|lock screen|security|monitor|touchpad|accessibility|region|proxy|hdr|game mode|screen|resolution|audio}
+$chg = {the resolution|my resolution|the screen resolution|the language|the keyboard layout|my windows password|mouse sensitivity|mouse speed|the time zone|notifications|the default browser|startup programs|startup apps|the refresh rate|my hertz|the audio output|the accent color|the printer|the wifi network|the orientation|text size|the scaling|display scaling|my pin|the output device|the clock}
+
+; ---------- apps ----------
+@app_open
+<open|open|open|open|launch|launch|start|start|run|fire up|boot up|bring up|load|pull up|open up|start up> $app
+<open|launch|start|run|fire up> [up] {the|my|that|a} $app [app|program|application|game]
+<open|launch|start|run> $app {for me|please|now|real quick|again|right now|app|then}
+{i want|i need|i wanna use|i would like|id like|i want to use|i need to use|give me|get me|gimme} $app
+{switch|switch over|go|go back|jump|take me|flip|move|get back|bring me|return|swap|hop} to $app
+<open|launch|start|load> [up] {the game|my game|the app|the program} $app
+{lets|i want to|i wanna|time to|lets go|gonna} play [some|a bit of|a round of] $game
+{play|launch|start|run} $game
+$app
+$app {please|pls|now|open|open it|start|launch}
+{show|show me|bring up|get} $app
+{where is|wheres} $app [open it]
+<open|start> {a new|another|a second} $app window
+<open|launch|start> $newapp
+{put|get|throw} $app {on|up on} {the screen|my screen|screen}
+{could i get|can i have|can i get|may i have} $app [open|up|please]
+<bring> {up|back} $app
+<bring> $app {back|up|to the front|to the foreground|forward}
+{i need to|i want to|let me|i have to} {check|use|see|get into|look at} $app
+<open> {the browser|my browser|a browser|the calendar|the calculator|the clock|my email|the camera|a text editor|a program|an app|the app store|the store|the music player|my mail}
+$app {time|lets go}
+get {into|in} $app
+{unhide|unminimize|restore} $app
+<open> $app so i can {work|check something|write something|see my messages|draw}
+
+@app_close
+<close|close|close|close|quit|quit|exit|kill|kill|shut|shut down|terminate|end|stop|turn off|force quit|force close|close out|get out of|get rid of|nuke> $app
+<close|quit|kill|exit> {the|my|that|this|that stupid} $app [app|window|program|game]
+<close|quit|exit|kill|shut> {this|this window|this app|the app|the window|the current window|this program|that|it|this game|the game|that window|the active window|this tab|the tab|the current app|the program|the frozen app|the front window}
+{i dont need|im done with|i am done with|im finished with|enough of|no more} $app [anymore|now] [close it|quit it|kill it]
+{shut|turn|power|close} $app {down|off|out}
+$app {is frozen|froze|is not responding|isnt responding|stopped responding|is stuck|hangs|crashed} [kill it|close it|force quit it|end it]
+{end task|kill task|taskkill|end the process|kill the process} $app
+$app {close|quit|exit|off}
+{close|close it|quit|exit|quit this app}
+{get me out of|get out of|leave|log out of} $app
+{im done playing|enough gaming|done gaming} [close the game|close $game|quit $game]
+{close|quit} $newapp
+<shut> {it|this|the window} down
+make $app {go away|stop|quit}
+
+@app_hide
+<hide|hide|hide> $app
+<hide> {this|this window|this app|the window|the current window|it|that window|the app|the current app|the active window|my window}
+<hide> {everything|all|all windows|all apps} {else|except this|but this|except $app|but $app|except this one|besides $app|other than this}
+<hide> {the others|the other windows|other windows|other apps|the other apps|all other windows|the rest|every other window|all the other programs|the other programs|others}
+<hide|put|get> $app {quickly|fast|away|out of sight|out of the way|before someone sees|from view|real quick|for now}
+{make|have} {$app|this window} {disappear|vanish|invisible}
+{get|put} {this|this window|$app} {out of sight|out of my sight|out of view}
+{only|just} {show|keep} {this window|this|$app} [visible|hide the rest]
+{someone is coming|boss is coming|quick} hide {this|it|$app}
+$app hide
+dont show {$app|this window} {on the screen|right now}
+
+@close_all
+<close|close|quit|kill|exit|shut|shut down|end|terminate> {all|all|every|all the|all of the|all my} [open|running|other] {apps|apps|windows|programs|applications|tabs and windows|games}
+<close|quit|kill|shut|exit> {everything|everything|everything down|everything that is open|everything thats running|all of it|all|all of them|them all|every single app|every window|every app|every program|all this stuff|the whole lot|it all}
+<close|quit|kill> {all|everything|every window} {except|but|apart from|besides} {$app|this|this one|this window}
+{all apps|all windows|all programs|everything} {off|closed|close|quit}
+{clear out|clean up|wipe out} all {the|my} {apps|windows|programs}
+{get rid of|end|stop} {all the open windows|all open apps|all running apps|every open window|everything running}
+i want {everything|all windows|all apps} closed
+
+@show_desktop
+<show|show|reveal|display|bring up|see> [me] $desk
+{go|take me|bring me|get me|get back|return|back|jump} to {the desktop|desktop|my desktop}
+<minimize|minimise|hide|clear|move|put away|drop|collapse> {all windows|everything|all the windows|every window|all of the windows|all my windows|all apps|all open windows|it all|all}
+{desktop|desktop please|the desktop|show desktop|home screen|desktop now}
+{i want to|let me|i need to|i wanna} see {my|the} {desktop|desktop icons|icons on my desktop|wallpaper behind the windows}
+<clear|clean> {the screen|my screen|all windows off the screen|the view}
+{get|move|push} {everything|all windows|all these windows} {out of the way|off the screen|aside|down}
+{whats on|what is on|what do i have on} my desktop
+empty screen
+
+@win_left
+<put|move|snap|send|dock|tile|push|place|drag|shift|throw|stick|pin|slide> $this $left
+$this $left [please|side|half|pls]
+{left half|left side|snap left|left|move left|half screen left|left half of the screen|to the left|tile left|dock left|window to the left|left side please|left half please}
+<put|move|snap> $app $left {so i can|and} {watch a video|write|work}
+<make> $this {fill|take|cover|use} the left half
+<snap|tile> $this {left|to the left}
+i want $this $left
+
+@win_right
+<put|move|snap|send|dock|tile|push|place|drag|shift|throw|stick|pin|slide> $this $right
+$this $right [please|side|half|pls]
+{right half|right side|snap right|right|move right|half screen right|right half of the screen|to the right|tile right|dock right|window to the right|right side please|right half please}
+<put|move|snap> $app $right {so i can|and} {watch a video|write|work}
+<make> $this {fill|take|cover|use} the right half
+<snap|tile> $this {right|to the right}
+i want $this $right
+
+@win_full
+<make|put|set|get|turn|bring|switch> $this $full
+<maximize|maximise|maximize|enlarge|expand|blow up|zoom> $this
+<maximize|expand|stretch|enlarge> $this {to the whole screen|to full screen|to fill the screen|across the screen|to the entire display}
+{full screen|fullscreen|maximize|maximise|go full screen|go fullscreen|full screen please|fullscreen please|whole screen|make it big|enter full screen|full window|maximized|full screen mode|toggle full screen}
+$this {full screen|fullscreen|maximized|in full screen|on the whole screen}
+{watch|see|view|i want|show me} {this|it|the video|the movie|$app} {in|on} {full screen|fullscreen|the whole screen}
+<make> $this {fill|cover|take up|use} {the screen|the whole screen|the entire screen|everything|all the space}
+<open> $app {in full screen|in fullscreen|maximized}
+
+@win_min
+<minimize|minimize|minimise|minimise|collapse> $this
+{minimize|minimise|minimize that|minimize please|send it down|window down}
+<send|put|drop|push|shrink|tuck|move> $this {to the dock|into the dock|down|in the dock|to the taskbar|down to the dock|down to the taskbar|to the bottom}
+<put|get> $this {down|away for now}
+$this {minimize|minimized|down to the dock}
+<minimize> {just this window|only this window|only this one|the front window|the active one}
+<make> {this window|the window} {small|smaller|minimized|go to the dock}
+
+; ---------- sound ----------
+@vol_set
+<set|set|set|put|turn|change|adjust|bring|get|make|drop|raise|lower|move|switch|crank> $snd {to|to|to|at|up to|down to} $pct
+$snd $to $pct
+$snd $pct
+$snd {at|to} {full|max|half|zero|the max|fifty}
+<turn|crank|bring|put|set> {it|the music|this|the song} {to|up to|down to|at} $pct
+$num percent {volume|sound|loudness}
+{full|max|maximum|minimum|half|lowest|highest} volume [please|now]
+{max out|maximize|max} $snd
+<turn|crank|pump|bring> {it|$snd|the music} {all the way up|up all the way|to the max|up to the max|to full blast|up to eleven|to maximum}
+i want $snd $to $pct
+{give me|gimme} $num percent {volume|sound}
+<turn|bring> $snd {all the way down|down to the minimum|to the lowest}
+$snd {half|halfway|max|full|minimum}
+<cut> {the volume|the sound} {in half|by half|to half}
+{play|have} {it|the music} at $num percent
+
+@vol_up
+<turn|turn|turn|crank|bring|pump|push> $snd up [$bit]
+<turn|turn|crank|bring|pump> up $snd [$bit]
+<turn|crank|pump|bring> {it|this|that|the music|the song|the tv|the movie} up [$bit|please|more]
+<turn> up {the music|the song|this song|the tunes|the movie|the noise}
+<raise|raise|increase|increase|boost|up|amplify|lift> $snd [$bit]
+<raise|increase|boost> $snd by $n10 [percent]
+<make> {it|this|the music|the sound|the song} [$bit|much] louder
+{louder|louder please|a bit louder|a little louder|much louder|louder louder|way louder|make it loud|even louder|go louder|more volume|some more volume|louder music|more sound|volume plus|crank it|pump it up|turn it up}
+{its|it is|this is|that is|thats|the music is|the sound is|the video is|the movie is|the volume is} {too|way too|a bit too|so|really} {quiet|low|silent|soft|faint} [turn it up|louder|make it louder]
+{i cant hear|i can barely hear|i can hardly hear|cant hear|barely hear} {it|this|anything|a thing|the music|the video|the song|the movie|them} [turn it up|louder|make it louder|volume up]
+$snd {up|up|up a bit|up a little|up please|higher|louder|up up|up a notch}
+{i love this song|great song|this is my jam|best part} {turn it up|louder|crank it up|pump it up}
+{more|higher} {volume|sound}
+give {it|me} {some more|a little more|more} volume
+{speak up|the sound needs to be louder|it needs to be louder}
+
+@vol_down
+<turn|turn|turn|bring|take> $snd down [$bit]
+<turn|turn|bring> down $snd [$bit]
+<turn|bring|tone|take> {it|this|that|the music|the song|the tv|the movie} down [$bit|please|more]
+<turn> down {the music|the song|this song|the tunes|the movie|the noise|the racket}
+<lower|lower|decrease|decrease|reduce|drop|soften|dim> $snd [$bit]
+<lower|decrease|reduce> $snd by $n10 [percent]
+<make> {it|this|the music|the sound|the song} [$bit|much] {quieter|softer|less loud}
+{quieter|quieter please|a bit quieter|a little quieter|softer|softer please|much quieter|less volume|less noise|not so loud|less loud|volume minus|tone it down|keep it down|even quieter|go quieter|turn it down|way quieter}
+{its|it is|this is|that is|thats|the music is|the sound is|the video is|the movie is|the volume is} {too|way too|a bit too|so|really} {loud|noisy|high} [turn it down|quieter|lower it|make it quieter]
+{my ears hurt|my ears are bleeding|you are killing my ears|im going deaf|the baby is sleeping|everyone is asleep|its late} [turn it down|quieter|lower the volume|lower it]
+$snd {down|down|down a bit|down a little|down please|lower|quieter|down down|down a notch}
+{less|lower} {volume|sound}
+{not that loud|dont play it so loud|dont be so loud}
+
+@mute
+<mute|mute|mute|silence> [$snd|the sound|everything|it|this|the pc|my computer|the computer|all sound|all sounds|the speakers|the music|audio|that]
+<turn|switch|shut|cut> {the sound|sound|the audio|the volume|audio|all sound|the speakers|speakers} off
+<turn|switch|shut|cut> off {the sound|sound|the audio|the volume|audio|all sound|the speakers|all sounds}
+<kill|cut|disable|stop> {the sound|the audio|all sound|sound|the volume|all audio|the speakers}
+{silence|quiet|be quiet|mute please|mute now|mute it|mute that|go silent|total silence|no sound|no sound please|silent mode|sound off|audio off|volume off|speakers off|shush the sound|put it on mute|put the pc on mute|zero sound|volume zero mute}
+{i dont want to hear anything|i dont want any sound|make it silent|make the pc silent|make no sound}
+{my mom is coming|someone is calling|im on the phone|phone call} {mute|mute it|mute the sound|turn off the sound}
+
+@unmute
+<unmute|unmute|unmute> [$snd|the sound|everything|it|this|the pc|my computer|the computer|the speakers|the music|audio|that]
+<turn|switch|put> {the sound|sound|the audio|audio|the speakers|the volume} {back on|back on|on|on again}
+<turn|switch> {on|back on} {the sound|sound|the audio|audio|the speakers|the volume} [again]
+<bring|give me> {the sound|sound|the audio|my sound} back
+{sound on|audio on|speakers on|sound back on|volume on|sound back|unmute please|unmute now|un mute|mute off|disable mute|turn off mute|turn mute off|get off mute|remove mute|take it off mute|undo the mute|end mute|enable sound|enable the sound|restore the sound|restore audio}
+{i want to hear|let me hear} {sound|something|it|the sound} again
+
+@mic_mute
+<mute|mute|mute|turn off|switch off|disable|cut|kill|silence|shut off> {my mic|my mic|the mic|mic|my microphone|the microphone|microphone|my mike|the headset mic|my headset mic|my own mic}
+<turn|switch|shut> {my mic|the mic|mic|my microphone|the microphone|microphone} off [now|please|for a second|for a moment]
+{mic off|microphone off|mute mic|mic mute|mic muted|mike off|mute me|mute myself|mute my voice|mute me on discord|mute me in the call|put me on mute|put my mic on mute|microphone mute}
+{i dont want them to hear me|dont let them hear me|they shouldnt hear me|so they cant hear me|stop them from hearing me|i need to cough|i have to sneeze} [mute my mic|mute me|turn off my mic]
+<mute> {my mic|me} {while i eat|for a sec|quickly|while im talking|real quick}
+{nobody should hear me|no one can hear me right} mute {me|my mic}
+
+@mic_unmute
+<unmute|unmute|unmute|turn on|switch on|enable|reactivate|activate> {my mic|my mic|the mic|mic|my microphone|the microphone|microphone|my mike|the headset mic|my headset mic}
+<turn|switch|put> {my mic|the mic|mic|my microphone|the microphone|microphone} {on|back on|on again} [now|please]
+{mic on|microphone on|unmute mic|mic unmute|unmute me|unmute myself|mic back on|mike on|unmute me on discord|unmute me in the call|take me off mute|take my mic off mute|get my mic back|mic live|microphone back on|open my mic}
+{i want them to hear me|let them hear me|they need to hear me|they cant hear me|so they can hear me again|i need to talk} [unmute me|unmute my mic|turn on my mic|turn my mic on]
+{why cant they hear me|nobody hears me} {unmute me|turn on the mic}
+
+; ---------- screen ----------
+@bright_set
+<set|set|set|put|turn|change|adjust|bring|get|make|drop|raise|lower> $bri {to|to|to|at|up to|down to} $pct
+$bri $to $pct
+$bri $pct
+{screen|display|monitor} {at|to} {full|max|half|$num percent|minimum|maximum} brightness
+$num percent brightness
+{full|max|maximum|minimum|half|lowest|highest} {brightness|screen brightness} [please]
+<turn|crank|bring> $bri {all the way up|up all the way|to the max|all the way down|to the lowest}
+{max out|maximize|max} $bri
+i want $bri $to $pct
+$bri {half|halfway|max|full|minimum}
+<dim|brighten> $scr to $num [percent]
+give me $num percent brightness
+
+@bright_up
+<turn|turn|crank|bring|push> $bri up [$bit]
+<turn|bring|crank> up $bri [$bit]
+<raise|increase|increase|boost|up|lift> $bri [$bit]
+<raise|increase|boost> $bri by $n10 [percent]
+<brighten|brighten|light up|lighten> [up] $scr [$bit]
+<make> {$scr|it|this} [$bit|much] {brighter|lighter}
+{brighter|brighter please|a bit brighter|a little brighter|brighter screen|much brighter|more brightness|more light|even brighter|screen brighter|make it bright}
+{$scr is|its|it is|this screen is|my display is} {too|way too|a bit too|so|really} {dark|dim|dull} [brighten it|turn it up|make it brighter]
+{i cant see|i can barely see|i can hardly see} {the screen|anything on the screen|whats on the screen|the display|my screen} [brighten it|make it brighter|turn up the brightness]
+$bri {up|up|up a bit|up a little|higher|up a notch|more}
+$scr {brighter|a bit brighter}
+the sun is on {my screen|the screen} {make it brighter|brighter}
+
+@bright_down
+<turn|turn|bring|take> $bri down [$bit]
+<turn|bring> down $bri [$bit]
+<lower|decrease|reduce|drop|cut> $bri [$bit]
+<lower|decrease|reduce> $bri by $n10 [percent]
+<dim|dim|dim|darken|tone down> $scr [$bit]
+<make> {$scr|it|this} [$bit|much] {darker|dimmer|less bright}
+{dimmer|dimmer please|darker screen|a bit dimmer|a little dimmer|a bit darker|darker please|much dimmer|less brightness|less light|even dimmer|screen darker|not so bright|less bright|dim it|dim the lights on the screen}
+{$scr is|its|it is|this screen is|my display is} {too|way too|a bit too|so|really} bright [dim it|turn it down|make it darker|lower it]
+{my eyes hurt|my eyes are burning|the screen is blinding me|this screen is killing my eyes|the light hurts my eyes|im being blinded by the monitor} [dim it|dim the screen|turn it down]
+$bri {down|down|down a bit|down a little|lower|down a notch|less}
+$scr {dimmer|a bit dimmer|darker}
+
+@dark_on
+<turn|switch> {dark mode|night mode|the dark theme|dark theme} on
+<turn on|switch on|enable|activate|start|use|give me|set|put on|apply> {dark mode|dark mode|the dark mode|night mode|the dark theme|dark theme|a dark theme|black theme|the black theme|darkmode}
+<switch|go|change|move|flip|turn> [windows|everything|the theme|the interface|it] to {dark mode|dark|dark|the dark theme|night mode|black|the dark side|a dark theme}
+{dark mode|dark mode|dark theme|night mode|dark|darkmode|dark ui|the dark theme|black theme|dark interface} [please|on|now|pls|activate]
+{i want|i prefer|i like|id like|i need} {dark mode|the dark theme|a dark theme|a dark interface|night mode}
+<make> {everything|windows|the interface|the theme|it all|the ui|the menus} {dark|black}
+{go dark|go to dark mode|turn everything dark|dark mode my eyes|time for dark mode}
+
+@dark_off
+<turn|switch> {dark mode|night mode|the dark theme|dark theme} off
+<turn off|switch off|disable|deactivate|stop|exit|leave|remove|get rid of|end> {dark mode|dark mode|the dark mode|night mode|the dark theme|dark theme|the black theme|darkmode}
+<turn on|switch on|enable|activate|use|give me|set|put on|apply> {light mode|light mode|the light mode|the light theme|light theme|day mode|a light theme|white theme|lightmode}
+<switch|go|change|move|flip|turn> [windows|everything|the theme|the interface|it] [back] to {light mode|light|light|the light theme|day mode|white|a light theme|the bright theme}
+{light mode|light mode|light theme|day mode|lightmode|light ui|white theme|the light theme|light interface} [please|on|now|pls|activate]
+{i want|i prefer|i like|id like|i need} {light mode|the light theme|a light theme|a light interface|day mode}
+<make> {everything|windows|the interface|the theme|the ui} {light|white|bright} [again]
+{dark mode off|dark theme off|no dark mode|no more dark mode|i hate dark mode|i dont like dark mode|night mode off|enough dark mode|stop being dark}
+
+; ---------- bluetooth, headphones, battery ----------
+@bt_on
+<turn on|turn on|switch on|enable|activate|start|power on> {bluetooth|bluetooth|bluetooth|the bluetooth|blue tooth|bt|my bluetooth|bluetooth again}
+<turn|switch|get|put> {bluetooth|the bluetooth|bt|blue tooth} {on|back on|on again}
+{bluetooth|bt|blue tooth} {on|on please|enable|enabled|activate|back on|start}
+{i need|i want} {bluetooth|bluetooth on|bluetooth turned on|bluetooth enabled}
+
+@bt_off
+<turn off|turn off|switch off|disable|deactivate|kill|stop|shut off|power off> {bluetooth|bluetooth|bluetooth|the bluetooth|blue tooth|bt|my bluetooth}
+<turn|switch|shut> {bluetooth|the bluetooth|bt|blue tooth} off
+{bluetooth|bt|blue tooth} {off|off please|disable|disabled|deactivate}
+{i dont need|no more|no} bluetooth [anymore|turn it off]
+
+@hp_on
+<connect|connect|connect|pair|hook up|link|join|reconnect|attach> $hp [please|now|again|to the pc|to my computer|to this computer|over bluetooth]
+<connect|pair|link> {to|with} $hp
+<connect> me to {my headphones|the airpods|my earbuds|the headset}
+<switch|move|send|route|put|play|change> {the sound|audio|sound|the audio|music|the music|sound output|the output} {to|through|on|over} $hp
+$hp {connect|connect please|reconnect|pair}
+{i want to|let me|i wanna} {listen on|listen with|use|hear it on} {my headphones|my airpods|the airpods|my earbuds|my headset|the headphones}
+{i put|ive put|im wearing|ive got} {my airpods in|my headphones on|my earbuds in} [connect them|connect]
+$hp {didnt connect|wont connect|are not connected|arent connected|is not connected} [connect them|connect it|try again]
+<use> $hp {for sound|as output|for the audio|instead of the speakers}
+
+@hp_off
+<disconnect|disconnect|disconnect|unpair|unlink|detach|drop|unhook> $hp [please|now|from the pc|from my computer]
+<disconnect> {from my headphones|from the airpods|from the headset|from my earbuds}
+$hp {disconnect|disconnect please|off}
+<turn off|switch off> {the headphones|my headphones|my airpods|the headset}
+{i dont need|im done with|i am not using} {my headphones|my airpods|the headset|the earbuds} [anymore] [disconnect them|disconnect it]
+<cut|end|stop|break> the {connection to|bluetooth connection to|connection with} $hp
+{stop using|let go of} {my headphones|the airpods|the headset}
+
+@battery
+{how much} {battery|charge|juice|power} {do|does|is left in|is left on|is there in|have} $hp_n [have|have left|got|left]
+{whats|what is|check|show me|tell me|show|give me} {the battery|the battery level|battery level|the battery status|the battery percentage|battery status|the charge} [of $hp_n|on $hp_n|for $hp_n|in $hp_n]
+{battery|battery level|battery status|battery percentage|battery life|battery left|charge level} [of $hp_n|on $hp_n|for $hp_n|please]
+{are|is} $hp_n {charged|full|fully charged|empty|low|dead|running low|out of battery|almost empty|low on battery}
+{do i need to|should i|do i have to} charge $hp_n [soon|now|today]
+{when|how soon} {do i need to|should i|will i have to} charge $hp_n
+$hp_n {battery|battery level|battery status|charge|battery percentage|battery life}
+{how charged|how full} {are|is} $hp_n
+how long will $hp_n last [on this charge]
+{check|show} {all my batteries|battery levels|all batteries|the batteries|the battery of my devices}
+{whats|hows} my battery [doing|like|looking]
+how {long|many hours} {can i|will i be able to} {listen|use} $hp_n
+
+; ---------- music ----------
+@play
+<play|play|play|resume|resume|start|continue|unpause|put on> {music|music|the music|the song|my music|the track|playback|some music|some music|some tunes|the video|the movie|the podcast|a song|something}
+{play|play it|resume|continue|continue playing|keep going with the music|unpause it|hit play|press play|play please|play on|go on playing|start playing|play that again from where we stopped|carry on playing|play something|music|music please|music on|let it play|play now|continue where i left off|continue the song|start the music back up|resume playback|resume it|back to the music}
+{i want|i need|i feel like} {some|a bit of} music
+<turn|switch|put|get> {the music|music} {on|back on|going|on again}
+<turn on|switch on> {the music|music|some music}
+{let there be|bring on|bring back|we need} [some] music
+{put|start} {something|anything|some music} [on] [to listen to|in the background]
+
+@pause
+<pause|pause|pause|stop|stop|halt|freeze|suspend> {music|music|the music|the song|it|playback|this song|the track|the video|the movie|the podcast|this|playing|the playback|spotify playback|whatever is playing}
+{pause|pause please|pause it|pause now|stop|stop it|stop playing|stop playback|stop music|music stop|music off|music pause|pause that|hold on pause|pause for a second|pause for a sec|wait pause it|stop singing|stop the tunes|no more music|enough music|quit playing|stop the noise|put it on pause|give it a pause|stop for a second}
+<turn|switch|shut> {the music|music|the song|the video} off
+<turn off|switch off|shut off|kill|cut> {the music|music|the song|that song|the tunes}
+{someone is calling|my mom is calling|phone is ringing|i need to talk to someone|brb} {pause|pause it|stop the music|pause the music}
+{i dont want music|i dont want to hear music|thats enough music} [now|right now|anymore|pause]
+
+@next
+{next|next|next one|next please|next $song|next $song please|the next $song|next track|next song|skip|skip it|skip this|skip that|skip this $song|skip the $song|skip ahead|skip forward|skip please|another one|another $song|new song|different song|go next|forward one track|one track forward|onto the next|on to the next one|next next}
+<play|go to|jump to|skip to|move to|put on|give me|start> {the next $song|next $song|the next one|another $song|a different $song|something else|the following $song|a new song}
+<skip|change> {this|the song|this song|that song|this track|it|this boring song|this crap|the track|the current song}
+{i dont like|i hate|im tired of|im bored of|not a fan of|i cant stand|im sick of} {this|this $song|that $song|this one} [next|skip|skip it|change it|play another]
+{this song|this track|this one} {sucks|is bad|is boring|is terrible|is awful|is lame} [next|skip|skip it|change it]
+{enough of|no more of} this $song [next|skip]
+
+@prev
+{previous|previous $song|previous track|previous song|the previous one|last $song|the last song|last song again|prev|previous please|one track back|back one song|go back a $song|go back one $song|back a track|the song before|the one before|the one before this|song before this one|rewind a song|one song back|previous one please}
+<play|go to|go back to|jump to|put on|return to|give me|jump back to> {the previous $song|previous $song|the last $song|the song before this|the one before|the last one|that last song|the previous one|the earlier song}
+<play> {that last|the last|the previous} {$song|song} {again|once more|one more time}
+{go|skip|jump|step} back {a song|one song|a track|one track|one|to the previous song|to the last song}
+{what was that last song|that last one was good|i liked the last song|i liked the previous one} [play it again|go back|go back to it]
+play {the song|the track|the one} {before|from before|that was on before}
+
+@now_playing
+{whats|what is|whats this|what is this} {playing|playing now|playing right now|this song|this song called|this track|on|currently playing|that song|the song|song|song called|song is this|tune|the name of this song|the name of the song|the title of this song|this music}
+{what|which} {song|track|tune|music|artist|band|album} {is this|is that|is playing|is it|is on|is this one|am i listening to|are we listening to|is this from}
+{who|whos} {sings|sings this|is singing|is singing this|is this|is this by|is the artist|made this song|plays this|performs this|is playing|sang this|wrote this song|singing}
+{whats|what is} {the name|the title|the artist} [of|of this|for this] {song|this song|track|the song}
+{name|title|artist} {of this|of the|of that} {song|track|tune}
+{tell me|do you know|you know|any idea} {what this song is|what song this is|whats playing|what is playing|the name of this song|who sings this|who this is by|the song name|what im listening to}
+{song name|song title|now playing|current song|current track|song info|identify this song|identify the song|name this tune|name that song|track name|what am i listening to|what are we listening to}
+{i like|i love|great|nice} {this song|this one|song|tune} {whats it called|who is it|who sings it|what is it}
+
+; ---------- timers ----------
+@timer_set
+<set|set|set|start|start|put on|make|create|run|give me|begin|add|launch|set up> $tim {for|for|for|of|at} $dur [$cook]
+<set|start|make|give me|create> {a $dur|$dur} {timer|timer|countdown} [$cook]
+{timer|countdown|stopwatch} [for|of] $dur [$cook|$cook|please|pls]
+$dur {timer|timer|countdown|on the timer|on the clock|timer please|timer $cook}
+{count down|countdown|count|time me for|time} [from|for] $dur
+<set|start|begin> $tim [$cook]
+{timer|start timer|set timer|new timer|set a new timer|another timer|timer please|start counting}
+{i need|i want|i would like} {a timer|timer|a countdown} [for|of] $dur [$cook]
+<put|give me> $dur on {the clock|the timer|a timer}
+<set|start> {another|a second|two|one more} {timer|timers} [for $dur|for $dur and $dur]
+$cook $dur {timer|on the timer}
+{time|timer} {the eggs|the pasta|the pizza|the rice|my tea|the oven|my nap|my workout} for $dur
+$dur starting now
+{ring|beep|buzz|ding} {in|after} $dur
+<set> $tim $cook for $dur
+
+@alarm_set
+<set|set|set|set|make|create|add|put on|give me|schedule|start|set up> $alm {for|for|for|at} $clock [$day]
+<set|make|create> $alm [for] $day {at|for} $clock
+<set|make> {a $clock alarm|my alarm to $clock|the alarm to $clock}
+$alm {for|at} $clock [$day]
+{alarm|alarm clock} $clock [$day]
+{$clock alarm|$clock alarm please|$clock alarm $day}
+{wake|wake|wake|get} me [up] {at|at|by|around|before} $clock [$day]
+{wake me|wake me up|get me up} $day {at|around} $clock
+{wake me|wake me up|get me up} in $dur
+{i need to|i have to|i want to|i must|i gotta|i should} {wake up|get up|be up|be awake|rise} {at|by|around} $clock [$day]
+{i need|i want|i would like} $alm {for|at} $clock [$day]
+<set|make|create|add> $alm [for $day|$day|please]
+{alarm|set alarm|new alarm|set the alarm|wake me up|set an alarm for me|another alarm}
+{dont let me|make sure i dont} {sleep past|oversleep past|sleep in past} $clock
+<set> $alm {for work|for school|for the gym|for my flight|to wake me up} {at|for} $clock
+
+@remind_set
+{remind|remind|remind} me {to|to|to} $task $when
+{remind|remind} me $when {to|to|to|that i need to|that i have to|about} $task
+{remind} me about $task_n [$when|$when]
+{remind} me $when {about|of} $task_n
+<set|make|create|add|put|schedule> $rem {to $task|for $when|for $when to $task|to $task $when|about $task_n|about $task_n $when|$when to $task|for $task_n|for $task_n $when}
+{reminder|new reminder} [to|for] {$task|$task_n} [$when]
+{reminder} [for] $when [to] $task
+{tell|notify|alert|ping|warn|nudge|poke} me {in $dur|at $clock|$when} {to|that i should|that i have to|about} $task
+{dont let me forget|make sure i dont forget|help me remember|dont let me forget again} {to $task|$task_n|about $task_n} [$when]
+{i need to|i have to|i must} $task $when {remind me|dont let me forget|set a reminder}
+{remind me|set a reminder|reminder|remind me later|remind me about something|add a reminder|create a reminder|new reminder|remind me of something}
+$when {remind me|tell me|let me know} {to $task|about $task_n}
+{remind} me to $task
+{ping me|tell me|let me know} when {$dur is up|$dur have passed|it is $clock} [to $task]
+
+@timer_list
+{what|which} {timers|alarms|reminders} {do i have|are set|are running|are active|are on|are there|did i set|have i set|do i have set|are coming up} [today|tomorrow|for tomorrow|right now]
+{show|list|read|give|tell} [me] {my|all my|all|the|my active} {timers|alarms|reminders|alarms and timers|active timers|upcoming alarms}
+{how much time|how much longer|how long|how many minutes|how many seconds} {is left|left|remains|remaining|do i have left|is remaining} [on|for] {the timer|my timer|the countdown|timer|the alarm|the pasta timer}
+{how long|how much time} {until|till|before} {the timer|my timer|my alarm|the alarm|my next alarm} [goes off|rings|ends|is done|finishes]
+{when|what time} {does|is|will} {my alarm|the alarm|my next alarm|the timer|the next reminder|my alarm set for|my next reminder} [go off|ring|set|set for|end]
+{do i have|are there|have i got|is there} {any|an|a} {alarms|timers|reminders|alarm|timer|reminder} [set|running|on|active|today|tomorrow|for tomorrow|for today]
+{my timers|my alarms|my reminders|active timers|all alarms|all timers|timer status|timers|alarms|reminders|list of alarms|status of the timer|reminder list|alarm list|pending reminders}
+{is|are} {the timer|my timer|my alarm|the alarm|my timers} {done|still running|still going|set|on|over|finished|running}
+{what did i ask you to remind me of|what am i supposed to remember|whats left on the timer|timer time left|time left on the timer|check the timer|check my timers|check my alarms|check the alarm}
+
+@timer_cancel
+<cancel|cancel|cancel|stop|stop|delete|delete|remove|remove|clear|kill|turn off|turn off|switch off|dismiss|end|scrap|get rid of|drop|disable> {the timer|the timer|my timer|the alarm|the alarm|my alarm|the reminder|my reminder|all timers|all alarms|all reminders|all my timers|all my alarms|the countdown|this timer|that alarm|that reminder|timers|alarms|reminders|the last timer|the first alarm|every alarm|the stopwatch|timer|alarm|reminder|both timers}
+<cancel|delete|remove|turn off|stop|clear> {the|my|that} {$clock alarm|alarm for $clock|alarm at $clock|$dur timer|reminder for $day|alarm for tomorrow|alarm tomorrow|reminder about $task_n|reminder to $task|timer $cook|pasta timer|egg timer|morning alarm|reminder for $clock}
+{timer|alarm|reminder|countdown} {off|cancel|stop|delete|remove}
+<turn|switch|shut> {the timer|the alarm|my alarm|that alarm|the ringing|the beeping} off
+{i dont need|never mind|nevermind|forget|no need for} {the timer|the alarm|the reminder|that timer|that alarm|that reminder|my alarm|a timer} [anymore|any more|tomorrow|now]
+{stop|make it stop} {ringing|beeping|the ringing|the beeping|that beeping|the buzzing}
+{i dont have to|no need to} {wake up|get up} {early|tomorrow} [cancel the alarm|delete the alarm|turn off the alarm]
+{no alarm|no alarm tomorrow|no more alarms|no more reminders}
+
+; ---------- time ----------
+@time
+{what|what|what|whats|what is} {time is it|time is it|the time|time|time is it now|time is it right now|the time now|the time right now|time it is|the current time|the exact time|time do we have|time is it over there|the time please}
+{tell|give|show} me {the time|the current time|the exact time|what time it is|the time please}
+{time|time please|time now|current time|the time|time check|clock|exact time|local time|time right now|check the time} [bagley]
+{do you know|do you have|you know|got|have you got|can you tell me|could you tell me|any idea|you got} {the time|what time it is}
+{is it} {noon|midnight|past midnight|lunchtime|$clock} [yet|already]
+{what time is it|whats the time|time} in {tokyo|new york|london|sydney|los angeles|moscow|dubai|paris}
+{how late is it|how late is it now|is it late|what hour is it|what does the clock say|read me the clock|i lost track of time what time is it}
+
+@date
+{whats|what is|tell me|give me} {the date|todays date|the date today|the date|the day|the day today|the current date|tomorrows date|the full date}
+{what|which} {day|date|day of the week|weekday|month|year} {is it|is it today|is today|is it now|is tomorrow|are we|are we on|was yesterday|is it tomorrow|do we have today}
+{date|date please|todays date|the date|current date|day and date|date today|today|day of the week|what day|date and day|todays day}
+{is it|is today|is tomorrow|was yesterday} {monday|tuesday|wednesday|thursday|friday|saturday|sunday} [today|already|yet]
+{what|which} day {is|is|was|will} {$date_n|christmas|new year|$event|$date_n be}
+{what day of the week|on what day|which weekday} {is|does|was} {$date_n|christmas fall on|$date_n fall on|new years eve|my birthday}
+{what week|which week|what week number|what week of the year} is {it|this}
+{do you know|remind me} {what day it is|the date|what the date is}
+{when is today|what is today|what day is today}
+
+@days_until
+{how many|how many} {days|days|weeks|months|sleeps} {until|until|till|to|before|are left until|left until|left till|are there until|to go until|is it until} $event
+{how long|how far|how much longer|how much time} {until|till|is it until|is it till|away is|off is|do we have until|before} $event
+{days|weeks|countdown|time|the number of days} {until|till|to|left until} $event
+{when|when} {is|is|does|do} $event [this year|start|come]
+{is} $event {soon|far|far away|close|coming up|near}
+$event {in how many days|is in how many days|countdown}
+{how many days} {since|has it been since|ago was} $event
+{tell me|count} {the days|how many days} {until|to|left until} $event
+{how many days are left|days left} {this year|this month|in the year|in this year|until the end of the year}
+
+; ---------- weather ----------
+@weather
+{whats|what is|hows|how is|what will|check|tell me|show me|give me} {the weather|the weather like|weather|the weather today|the forecast|the weather forecast|the weather looking|the weather outside|the weather be like} [today|tomorrow|right now|now|outside|in $city|$day|$weekend|tonight]
+{weather|the weather|forecast|weather forecast|weather report|weather update|weather please|local weather} [today|tomorrow|in $city|for $city|for tomorrow|$city|$day|$weekend|now|for today|outside]
+{will|is|is} it {going to|gonna} $rain [today|tomorrow|tonight|in $city|$day|$weekend|later|this afternoon]
+{will} it $rain [today|tomorrow|tonight|in $city|$day|$weekend|later|this afternoon]
+{is it} $cold [outside|out|today|out there|in $city|right now|tomorrow]
+{how} {cold|hot|warm|windy|many degrees} {is it|is it outside|will it be|is it out|will it get} [today|tomorrow|now|right now|in $city|outside|tonight]
+{do i need|should i bring|should i take|will i need|do i need to take|should i wear|should i grab} {an umbrella|a jacket|a coat|umbrella|my umbrella|a sweater|sunglasses|sunscreen|a scarf|gloves|a raincoat|a hat} [today|tomorrow|tonight|outside]
+{temperature|the temperature|outside temperature|current temperature|whats the temperature|what is the temperature|temp|the temp outside|temperature outside} [outside|today|in $city|now|tomorrow|tonight|right now]
+{what should i wear|how should i dress} [today|tomorrow|outside]
+{any|is there|will there be} {rain|snow|sun|wind|storms|clouds|fog} [today|tomorrow|coming|in the forecast|this weekend|in $city]
+{whats it like|hows it|what is it like|how does it look|hows it looking} {outside|outside today|out there}
+{can i|is it a good day to} {go for a run outside today|hang the laundry outside|go to the beach today|have a picnic today}
+{high and low|the high|the low} for {today|tomorrow}
+
+; ---------- sums and units ----------
+@calc
+{whats|what is|whats|how much is|calculate|compute|work out|solve|tell me} $expr
+$expr
+$expr {equals|equals what|is what|is how much|makes what|=}
+{whats|what is|how much is|calculate|give me} $num {percent|%} of $big
+$num {percent|%} of $big
+{add|sum up} $big {and|to|plus} $big
+{multiply} $big {by|times|with|and} $num
+{divide} $big by $num
+{subtract|take} $num from $big
+{whats|what is|calculate|how much is} [the] {square root of|root of|sqrt of} $big
+{square root of|sqrt|sqrt of|root of} $big
+{whats|what is|how much is} $num {squared|cubed|to the power of $n10|to the third|to the $n10}
+$num {squared|cubed|to the power of $n10}
+{half|a third|a quarter|two thirds|a fifth|three quarters|double|twice} [of] $big
+{whats|what is|how much is} {half of|a third of|a quarter of|two thirds of|double|twice|a tenth of} $big
+{$big plus $num percent|$big minus $num percent|$big plus $num % tax|$num percent off $big|$num % off $big|$num percent tip on $big|tip of $num percent on $big}
+{math|quick math|do the math|maths} $expr
+$big {less|minus|plus|increased by|decreased by|reduced by} $num {percent|%}
+{the sum of|the product of} $big and $num
+
+@convert
+{whats|what is|how much is|convert|how many} $num $ua {in|to|into} $ub
+{convert|turn|change|translate} $num $ua {to|into|in} $ub
+{convert} $ua {to|into} $ub
+$num $ua {in|to|into} $ub
+$num $ua {is how many|equals how many|is how much in|makes how many|as} $ub
+{how many|how much} $ub {is|are|in|are in|is in|are there in|makes|equal|do you get from} $num $ua
+{how many} $ub {in a|in one|in an|are in a|are in one|make a|make up a|is one|is a} $un
+{how many} $ub $num $ua is
+{one|a|an} $un {in|to} $ub
+$un {in|to} $ub
+{whats|what is} {a|one} $un in $ub
+
+; ---------- web ----------
+@web_search
+<google|google|google|search google for|search for|search for|search|search the web for|search the internet for|look up|look up|look online for|find online|search online for|look on the web for|web search for|web search|do a web search for|bing|find out about|look for> $q
+<search|look|look up|check|find> $q {on google|online|on the web|on the internet|on the net|in google|with google}
+$q {google|on google|google it|google that|search}
+{find|get|show} me {info on|information on|information about|info about|results for|something about|articles about|stuff about|websites about} $q {online|on the web|on the internet|on google}
+{what does|what does the} {google|internet|web} say about $q
+{open google and|open chrome and|go to google and|go online and|use google and} {search|search for|look up|look for|type|find} $q
+{google|search the web|web search|search online|search the internet|look something up|google something|search something for me|search google|internet search}
+{check|see|find out} {online|on the web|on the internet} {if|how much|where to buy|whether there is|when is} $q
+{type|enter|put|throw} $q {into google|in google|into the search bar|in the search bar|into the browser}
+can i get {search results|google results} for $q
+
+@youtube
+<play|play|find|search|search for|open|look for|show me|put on|watch|pull up> $media {on youtube|on youtube|on yt|in youtube|from youtube|on you tube|using youtube}
+<search|check|open> {youtube|yt|youtube for|on youtube for} {for|for|and find|with} $media
+{youtube|yt|you tube} $media
+$media {youtube|on youtube|yt}
+<play|play|play|put on|throw on|blast|start> [some|a bit of|something by|the new|songs by|music by|a song by|the album by|anything by|me some] $artist
+<play|play|put on|start|throw on> [the song|me|that song|a song called|the track|my favourite song] $songname
+<play|play|put on|throw on|start|give me> [some|a bit of|me some|a little|good|some good|nice] $genre
+{i want to|i wanna|let me|id like to|i feel like|can we} {listen to|hear|listening to|watch|see} {$artist|some $genre|$songname|some $artist}
+{i want to|i wanna|let me|id like to} {watch|see} {$vid|a video about $vid|videos about $vid|a video of $vid}
+<show|find|play|get|put on> [me] {a video|videos|a clip|a youtube video|the video|the trailer|a trailer|a tutorial|some clips} {of|about|on|for|from} {$vid|$game|$songname|$artist}
+<play|watch|find> {$game gameplay|a $game walkthrough|the $game trailer|a $game tutorial|a review of $game} [on youtube]
+lets {listen to|watch} {$artist|$vid|some $genre}
+
+@wikipedia
+$topic {wikipedia|wiki|on wikipedia|wikipedia page|wikipedia article}
+<open|find|search|show me|look up|read|get|pull up|check|bring up> {the wikipedia page|wikipedia article|the wikipedia article|wikipedia|the wiki page|the wiki|wikipedia page} {for|about|on|of} $topic
+<look up|search|find|search for|read about|check> $topic {on wikipedia|on wiki|in wikipedia|in the wiki}
+{wikipedia|wiki|wikipedia for|wikipedia about|wiki on} $topic
+{what does} {wikipedia|wiki|the wiki} say about $topic
+<search|open|check> {wikipedia|wiki} [for $topic|for $topic|and find $topic]
+{read|give|tell} me {the wikipedia article on|the wikipedia summary of|the wiki on|what wikipedia says about} $topic
+i want to read about $topic on wikipedia
+
+@maps
+<show|find|open|look up|locate|pull up|see> [me] $place {on the map|on google maps|on maps|on a map|in google maps|in maps|on the maps}
+<open|show me|pull up|bring up> {google maps|maps|the map|a map} [for $place|and find $place|of $place|of the city|of the world|of europe]
+{how do i|how can i|how do we|how to|whats the best way to|whats the fastest way to|the quickest way to} {get|drive|go|walk|travel} {to $place|to $place by car|from $place to $place|to $place by bus}
+{directions|route|navigation|way|path|the route|driving directions|walking directions|the way} {to|to|from here to} $place
+<give me|get|show me|find|get me> {directions|the route|a route|the way|driving directions} {to $place|from $place to $place}
+{navigate|take me|drive me|guide me|start navigation} to $place
+{wheres|where is|find|show me|find me|locate} {the nearest|the closest|a nearby|a|the next} $poi
+{is there|are there} {a|any|an} $poi {nearby|near me|around here|close by|in the area|close to here}
+{nearest|closest} $poi
+$poi {near me|nearby|around here|close to me|in $city}
+{where|wheres} {is|exactly is|on the map is} $place [located|on the map]
+{map|maps|google maps} {of|for} $place
+{how far|how far away|how many miles|how many kilometers} {is|is it to|to} $place [from here|by car]
+{how long|how many hours} {does it take to|to} {get|drive|walk} to $place
+which {road|way} {goes|leads} to $place
+
+@site_open
+<open|go to|visit|load|take me to|bring up|pull up|head to|browse to|navigate to|show me|get> [the] $site [website|site|page|web page|homepage]
+<open|go to|visit|load|take me to|browse to> {the website|the site|the page|website|site} $site
+<open|go to|visit|load|navigate to|browse to> $domain
+$domain
+$site {website|site|web page|homepage|online}
+<open|load> {$site|$domain} in {chrome|the browser|a new tab|my browser|edge|firefox}
+{whats new on|whats on|anything new on|check} $site
+{i want to|let me|i need to|i wanna} {go to|visit|see|check|read|look at} {$site|$domain|the news on $site}
+{log me into|sign me into|get me on|get on} $site
+
+@folder_open
+<open|open|show|show me|go to|bring up|take me to|pull up|browse> $folder
+<open|show|go to> {the|my} {downloads|documents|pictures|music|videos|desktop|photos|home} {folder|directory|folder please|folder now}
+{downloads|documents|pictures|videos|music} folder [please]
+{where are|wheres|where is|where do i find|show me|find} {my downloads|my documents|my pictures|my files|my photos|the files i downloaded|the file i downloaded|my videos|what i downloaded|the stuff i downloaded|my downloaded files|my screenshots|the last download|my saved files}
+{whats|what is} in {my downloads|the downloads folder|the trash|my documents|the recycle bin|the bin|my pictures folder}
+{downloads|my downloads|my documents|documents folder|my files|my pictures}
+<open> {the folder with|a folder with|the directory with} {my pictures|my photos|my downloads|my documents|my music|my movies|my videos}
+<open> {explorer in|file explorer at|a window with} {downloads|documents|pictures|my files}
+<open> {the trash|trash|the recycle bin|the bin|recycle bin}
+{look|look at} {in my downloads|at my pictures folder|in the documents folder|at my downloaded files}
+
+@settings_open
+<open|open|show|show me|go to|bring up|launch|take me to|pull up> {settings|the settings|windows settings|system settings|the control panel|control panel|system preferences|the system settings|my settings|preferences|pc settings|options}
+{settings|settings please|system settings|windows settings|control panel|preferences|system preferences}
+<open|show|show me|go to|take me to|bring up> [the|my] $page {settings|settings|settings page|options|preferences|setup}
+$page {settings|settings|options|preferences|settings please|setup}
+{settings for|options for} $page
+{where|how} {can i|do i|to|do you} {change|adjust|set|configure|set up|tweak|find} $chg
+{i want to|i need to|let me|id like to} {change|adjust|set|configure} $chg
+{check for updates|windows update|update windows|check for windows updates|are there any updates|install updates|any windows updates|system update}
+<open> {device manager|the device manager|the settings of the dock|dock settings|mac desktop settings|your settings|bagley settings|menu bar settings|wallpaper settings|the settings of this program|widget settings}
+<change> {the resolution|the screen resolution|the language|the refresh rate|the time zone|the default browser}
+
+; ---------- wallpaper ----------
+@wall_set
+<set|set|change|switch|put|turn|make> $wp {to|to|to|as|on} $scene
+<set|put|use|make|show|apply> $scene {as|as the|as my|for the|on the|on my} {wallpaper|background|desktop background|desktop wallpaper|wallpaper please|desktop}
+$scene {wallpaper|background|as wallpaper|as background|as the background|on the desktop|scene|theme for the desktop}
+{wallpaper|background} $scene
+{i want|give me|id like|i would like|show me|i feel like} [the|a|an] $scene {wallpaper|background|scene|as my wallpaper|as the background|as the wallpaper}
+<set|switch|change> $wp {to the|to the one with the|to one with|to something with} {ocean|city|cave|islands|stars|dancers|planets|waves|crystals|fish|flux}
+{put|bring} the {ocean|city|cave|islands|stars|dancers|planets} {on|back on} {the desktop|my desktop|the wallpaper|the background}
+<use|start|show> the {flux|ocean|space|city|islands|dancers|cave} {wallpaper|scene|background}
+
+@wall_next
+<change|change|switch|swap|replace|rotate|shuffle|cycle> $wp [please|up|again]
+{next|another|a new|new|different|a different|random|a random|some other|surprise} {wallpaper|wallpaper|background|scene|desktop background} [please]
+<give me|show me|set|put on|pick|choose|use|find|get me|i want|switch to|go to> {another|the next|a new|a different|a random|some other|a fresh|a nicer|any other|some random} {wallpaper|background|scene|desktop background|desktop picture}
+{im bored of|im tired of|im sick of|i dont like|i hate|enough of} {this wallpaper|this background|the wallpaper|my wallpaper|this scene} [change it|next|switch it|give me another]
+{surprise me} with {a wallpaper|a background|a new wallpaper|a new background|the wallpaper}
+{wallpaper|background} {next|random|change|shuffle}
+{randomize|shuffle|rotate} {the wallpaper|my background|wallpapers|the wallpapers}
+
+@wall_on
+<turn on|turn on|switch on|enable|start|activate|resume|unpause|bring back|play|run> $wp_live [again|back|please]
+<turn|switch|put> $wp_live {on|back on|on again}
+{live wallpaper|animated wallpaper|wallpaper|background animation|moving background} {on|on please|enable|start|activate}
+{i want} {the live wallpaper back|a live wallpaper|an animated wallpaper|a moving background|my wallpaper to move}
+<make> {the wallpaper|the background|my wallpaper} {move|move again|animated|come alive|live}
+<animate> {the wallpaper|the background|my desktop}
+
+@wall_off
+<turn off|turn off|switch off|disable|stop|deactivate|pause|kill|freeze|remove|get rid of|end> $wp_live
+<turn|switch|shut> $wp_live off
+{live wallpaper|animated wallpaper|wallpaper|background animation|moving background} {off|off please|disable|stop|pause}
+{i dont want|no more|no|i dont need} {live wallpaper|animated wallpaper|a live wallpaper|the live wallpaper|the moving background|wallpaper animation} [anymore|please]
+{the wallpaper|the background|live wallpaper} {is using too much|eats|drains|uses too much} {battery|gpu|cpu|power|my gpu} [turn it off|stop it]
+<make> {the wallpaper|the background} {stop moving|still|static|stop}
+stop {animating|moving} {the wallpaper|the background|my wallpaper}
+
+; ---------- equalizer ----------
+@eq_preset
+<set|set|change|switch|put|turn> $eq {to|to|to|on|on the} $preset [preset|mode]
+$eq {$preset|to $preset|on $preset}
+$preset {eq|equalizer|preset|eq preset|equalizer preset|sound preset}
+<use|apply|load|select|choose|pick|give me|enable> [the] $preset {preset|equalizer|eq|sound preset|eq preset|sound profile}
+<turn on|turn off|enable|disable|reset|activate|deactivate|switch off|switch on> $eq
+<turn|switch> $eq {on|off}
+$eq {on|off|reset}
+<boost|raise|emphasize|enhance|bring out|bring up> {the vocals|vocals|the treble|treble|the highs|the voices|high frequencies|voices|the high end}
+{more|less|not enough} {treble|vocals|highs}
+<switch|change|set> {the sound|sound|audio} {to|for} {vocal|flat|treble|rock|podcast|loudness|voice} [mode|preset|profile]
+<tune|optimize|set> {the sound|audio|sound} for {vocals|podcasts|rock|speech|voices|electronic music}
+
+@bass_up
+<turn|crank|pump|bring|push> $bas up [$bit]
+<turn up|crank up|pump up|bring up> $bas [$bit|please|all the way]
+<raise|increase|boost|boost|add|up|amplify|max|max out|strengthen> $bas [$bit]
+{more|more|more|some more|extra|a bit more|way more|a little more|much more|even more|give me more|i want more|i need more|add more|add some} bass [please]
+{stronger|heavier|deeper|bigger|punchier|louder} bass
+{not enough|there is no|theres no|where is the|wheres the|too little|its missing} bass [turn it up|boost it]
+$bas {up|higher|to the max|on max|louder|plus|up a bit}
+<make> the bass {louder|stronger|deeper|hit harder|bump|heavier}
+<boost> {the bass|bass} {by $n10|to $num|to max|to the max}
+{drop the bass|let the bass kick|make it boom|make it thump}
+
+@bass_down
+<turn|bring|take> $bas down [$bit]
+<turn down|bring down|tone down> $bas [$bit|please]
+<lower|reduce|decrease|cut|drop|remove|kill|weaken|turn off|soften> $bas [$bit]
+{less|less|a bit less|a little less|much less|way less|not so much|i want less} bass [please]
+{too much|way too much|theres too much} bass [turn it down|lower it|less]
+{weaker|softer|lighter} bass
+{the bass is|bass is} {too strong|too loud|too much|too heavy|shaking the walls|overwhelming|booming} [turn it down|lower it]
+$bas {down|lower|off|minus|to zero|down a bit}
+<make> the bass {softer|weaker|quieter|lighter|less strong}
+no bass
+
+; ---------- power ----------
+@lock
+<lock|lock|lock|lock|lock up> [my|the|this|the damn] {pc|computer|screen|screen|laptop|machine|desktop|workstation|session|system|it|everything|windows|display}
+{lock|lock now|lock please|lock screen|lock it up|lock it now|screen lock|lock the thing|lock everything up|lock my stuff}
+{im going|im off|im heading|i am going|im stepping out|gotta go} $away {lock it|lock the pc|lock the screen|lock|lock the computer|lock up|lock my computer}
+<lock> {the pc|the screen|the computer|it} {im going|im heading} $away
+{brb|be right back|stepping away|leaving my desk|dont let anyone touch my pc} {lock it|lock the screen|lock the pc|lock}
+{secure|protect} {the pc|my computer|the screen|my screen} {im leaving|while im gone}
+
+@sleep
+<put|send|set|let> $pc {to sleep|to sleep|into sleep mode|in sleep mode|on standby|to bed|in standby|into standby|to rest}
+<put|send> {the|my|this} {pc|computer|laptop|machine|system} {to sleep|to sleep|into sleep mode|in sleep mode|on standby|into standby}
+{sleep|sleep mode|sleep now|go to sleep|sleep please|sleep computer|standby|suspend|enter sleep mode|sleep pc|goodnight computer sleep|activate sleep mode|time to sleep computer|computer sleep|pc sleep}
+<suspend|sleep> {the|my|this} {pc|computer|laptop|machine|system}
+{the|my|this} {pc|computer|laptop} {should sleep|can go to sleep|can sleep now|to sleep}
+{im leaving|im going out|im heading out|im off} {put the pc to sleep|put the computer to sleep|sleep mode}
+make {the pc|the computer|it} {sleep|go to sleep|hibernate}
+
+@restart
+<restart|restart|restart|reboot|reboot|reset|power cycle> [the|my|this] {pc|computer|laptop|machine|system|windows}
+{restart|reboot|restart now|reboot now|restart please|restart it|reboot it|do a restart|do a reboot|system restart|pc restart|computer restart|perform a restart|restart everything|quick reboot|reboot please|restart yourself}
+<turn|switch|shut> {the pc|the computer|my computer|it|my laptop|the machine} off and {on|back on} [again]
+<give> {the pc|the computer|my laptop|windows|it} {a restart|a reboot}
+{i need to|we need to|i have to|lets} {restart|reboot} [the pc|my computer|windows|the machine|the laptop]
+{the|my} {pc|computer|laptop} needs {a restart|a reboot|to restart|to be restarted|to reboot}
+{restart|reboot} {for the update|to install updates|to finish the update|and install updates}
+<start> {the pc|the computer|windows} {over|again from scratch}
+
+@shutdown
+<shut|shut|shut|power> down [the|my|this] {pc|computer|laptop|machine|system|windows}
+<shut|power|turn|switch|shut> {the|my|this} {pc|computer|laptop|machine|system} {down|off}
+<turn off|switch off|power off|kill|shut off|shut down> [the|my|this] {pc|computer|laptop|machine|system}
+{shutdown|shut down|power off|power down|turn off|shutdown now|shut down now|shut down please|shutdown please|shut it down|turn it off completely|shut everything down|turn yourself off|system shutdown|pc off|computer off|shutdown computer|shutdown pc|switch the whole thing off}
+{im going to bed|im done for today|im done for the day|thats it for today|good night|im leaving|im off} {shut down the pc|turn off the computer|shut it down|turn off the pc|shut down|power off the pc|shut down the computer}
+<shut down|turn off> {the pc|the computer|my computer|everything} {im going to bed|im done|im leaving|for the night|for today|completely|now|when youre done|and good night}
+{the|my|this} {pc|computer|laptop} {can be turned off|can shut down|should be shut down|off}
+
+@signout
+<sign|sign|log|log> {out|out|me out|me out|off|me off|out of windows|out of my account|me out of windows|out of the pc|out of this account|out of this user|me out of my account|out the user}
+{sign out|log out|logout|log off|logoff|signout|sign off|log out now|sign out please|log out please|end my session|end the session|end session|logout please|user logout}
+{i want to|i need to|let me|id like to} {sign out|log out|log off} [of windows|of my account]
+<switch|change> {user|users|account}
+{sign|log} the current user {out|off}
+exit my {windows account|user account|session}
+
+@trash_empty
+<empty|empty|empty|empty|clear|clean|clean out|purge|dump|clear out> {the trash|the trash|trash|the recycle bin|the recycle bin|recycle bin|the bin|my trash|the trash can|the trash bin|the garbage|the rubbish bin|my recycle bin|the waste basket|the rubbish|the garbage can}
+{trash|recycle bin|bin|garbage} {empty|empty it|empty please|clear}
+<delete|remove|erase> {everything in the trash|everything in the recycle bin|all files in the trash|whats in the bin|the contents of the trash|all trash|the trash for good|everything from the bin|the stuff in the recycle bin}
+<take out|throw out|get rid of> {the trash|the garbage|the rubbish} [on my desktop|on the pc|from the bin|please|for good]
+{the trash|the recycle bin|the bin|my trash} is {full|overflowing|getting full} [empty it|clear it|empty it please]
+{emptying|empty} the {trash|recycle bin} [permanently|please|now|completely]
+
+@screenshot
+<take|take|take|grab|make|capture|get|snap|do|save> {a screenshot|a screenshot|a screenshot|screenshot|a screen shot|a picture of the screen|a picture of my screen|a screen capture|a capture of the screen|an image of the screen|a snapshot of the screen|a photo of the screen|a snap of my screen|a screen grab|a screenshot of this|a screenshot of the window|a shot of the screen|a full screenshot}
+{screenshot|screen shot|screenshot please|screenshot this|screenshot that|print screen|printscreen|prt sc|screengrab|screen capture|screencap|screenshot now|snip the screen|snip|snipping|screenshot it}
+<capture|snap|screenshot|snip|grab|photograph> {the screen|my screen|this screen|the display|the desktop|this window|this|the whole screen|the window|whats on the screen|my desktop}
+{i need|i want|give me|can i have} {a screenshot|a screenshot of this|a picture of the screen|a screen capture}
+<save> {the screen as an image|a picture of the screen|the screen as a picture|this screen as a picture}
+
+@note_add
+<note|note|note down|write down|write down|jot down|jot|make a note of|take down|record|put down|scribble down> [that|this|this down] $note
+{note|notes|new note|memo|note to self|quick note|a note} $note
+<take|make|add|write|create|leave> {a note|a quick note|a new note|note|a memo} [that|saying|to|that says|about] $note
+<add|put|write|save|append|stick> $note {to my notes|to the note|in my notes|to my list|to the list|on my list|in the notes|in a note|to the shopping list|on the shopping list|to notes}
+{remember|please remember|remember this} {that|this} $note
+{take a note|make a note|new note|note this down|write this down|add a note|jot this down|add to my notes|write something down|note this|create a note}
+{shopping list|on the shopping list|to the shopping list add|for the shopping list} $buy
+<add|put> $buy {to the shopping list|on the shopping list|to my shopping list|on the grocery list|to my grocery list}
+
+@sysinfo
+{how much} {ram|memory|cpu|disk space|storage|space|processor|disk} {am i using|is used|is in use|do i use|is being used|is free|do i have|do i have left|is left|is available|does my pc have|is remaining|have i got} [right now|on my pc|on c|on the c drive|on my disk]
+{whats|what is|show me|check|tell me|give me} {the cpu usage|my cpu usage|cpu usage|the ram usage|ram usage|memory usage|the disk usage|my disk space|the free space|system info|the system info|the system status|my specs|the pc specs|system information|my processor|my uptime|the uptime|the cpu load|the memory usage|the status of my pc|resource usage}
+{what|which|what kind of} {cpu|processor|gpu|graphics card|windows version|version of windows|ram|system|specs} {do i have|is in this pc|does this pc have|am i running|is this|have i got}
+{how long} {has my pc been on|has the pc been running|has my computer been running|has this computer been on|has it been on|has the computer been up|have i been running this pc|is my pc on already}
+{cpu|cpu usage|ram|ram usage|memory|memory usage|disk space|storage|uptime|system info|specs|pc specs|system status|disk usage|free space|system information|cpu load|computer specs|resource usage|ram status|disk status}
+{is} {my|the} {disk|ram|cpu|memory|drive|hard drive|storage|c drive|ssd} {full|nearly full|maxed out|almost full|at 100|overloaded|low|busy}
+{when did i} last {restart|reboot|turn on|start} [the pc|my computer|this thing]
+{hows|how is} {my pc|the pc|my computer|the system|the cpu|the ram|my disk} {doing|holding up|performing|looking|running}
+{whats|what is} {using|eating|hogging|taking up} {my ram|my memory|all my memory|the cpu|my cpu|so much ram|my disk space|all the space}
+{do i have|have i got|is there} {enough space|enough ram|space left|any space left|enough disk space|enough memory|room} [on my disk|left|for a game|on the drive]
+{how full is|how busy is|how loaded is} {my disk|the disk|the cpu|the c drive|my ram|my ssd}
+
+; ---------- chance ----------
+@coin
+<flip|flip|flip|toss|toss|throw|spin> {a coin|a coin|a coin|the coin|coin|a quarter|a penny} [for me|please|again|now]
+{heads or tails|coin flip|coin toss|heads or tails please|coinflip|do a coin flip|do a coin toss|flip one|tails or heads|call it heads or tails|toss it heads or tails}
+{let a coin decide|let the coin decide|decide with a coin|ask the coin}
+
+@dice
+<roll|roll|roll|throw|cast|toss> {a dice|a die|the dice|dice|two dice|three dice|a d20|a d6|a couple of dice|$n10 dice|some dice|a pair of dice|the die|a six sided die|a twenty sided die|both dice} [for me|please|again]
+{dice|dice roll|roll d20|roll d6|dice please|d20|dice throw|roll the dice please|roll it|roll 2d6|give me a dice roll|roll for initiative|dice for monopoly|yahtzee dice}
+
+@random_num
+<give me|pick|choose|generate|say|get|tell me|think of|draw|select|name> {a random number|a random number|any number|a number|some random number|random number|one number} [between $num and $big|from $num to $big|up to $big|from one to ten|between one and a hundred|please]
+{random number|random|a random number|rng|number} {between $num and $big|from $num to $big|up to $big|under $big|$num to $big}
+{random number|random number please|random number generator|any random number|lucky number|lottery number|pick a number any number}
+{number|a number} {between|from} $num {and|to} $big
+<randomly> {pick|choose} a number [between $num and $big|from $num to $big]
+
+@choose
+$x or $x
+{choose|pick|decide|select|help me choose|help me pick|help me decide|tell me} {between|for me|one} {$x or $x|$x and $x|$x or $x or $x}
+{should i|shall i|do i|shall we|should we} {get|have|eat|drink|buy|watch|wear|play|take|order|pick|choose|make|cook|go for} $x or $x
+{what|which} {should i|do you think i should|would you} {choose|pick|get|have|take|eat|drink|buy|watch|play} $x or $x
+{whats better|which is better|what do you prefer|which one|what would you pick|which would you choose|what do you recommend|which do you like more} $x or $x
+{should i|shall i|do i|shall we} {go out|go to the gym|stay home|study|sleep|cook|go to the beach|go to the movies|clean|take the bus|walk|go for a run} or {stay home|go out|play games|order food|watch a movie|sleep|study|do nothing|drive|go to bed|chill|read}
+{i cant decide|im torn|help me out|you decide|you pick} {$x or $x|between $x and $x}
+$x or $x {you decide|you choose|what do you think|decide for me|pick one|quick|help me choose}
+{red|blue|black|white|green} or {red|blue|black|yellow|grey}
+{yes or no|left or right|now or later|tea or coffee|cats or dogs}
+
+@joke
+<tell|tell|tell|give|crack|say|hit me with|share> [me|us] {a joke|a joke|a joke|another joke|a good joke|a funny joke|a dad joke|some joke|something funny|a bad joke|a pun|one more joke|a new joke|a programmer joke|a short joke|your best joke|a riddle joke}
+{joke|joke please|jokes|another joke|one more joke|a joke please|joke time|dad joke|funny joke|random joke|say something funny|be funny|joke of the day|pun please|entertain me|amuse me|humor me|make me smile}
+{do you know|know|you know|got|have you got|have you heard|do you have} {any jokes|a joke|a good joke|any good jokes|any good ones|a funny joke|some jokes|another joke}
+make me laugh [please|a little|bagley|i need it]
+{cheer me up|i need a laugh|i need a joke|i need cheering up|lighten the mood|i could use a joke}
+
+; ---------- small talk ----------
+@greet
+{hi|hi|hello|hello|hey|hey|yo|heya|hiya|hi there|hello there|hey there|howdy|greetings|sup dude|hey you|hey buddy|hi again|hello again|well hello|hey hey|oi|ahoy} [bagley|bagley|mate|buddy|friend|man|dude|everyone|there]
+{good morning|morning|good afternoon|good evening|evening|afternoon|good day|gday|mornin} [bagley|mate|buddy|everyone|sir|sunshine]
+{are you there|you there|are you awake|you awake|are you here|anybody there|anyone home|can you hear me|do you hear me|bagley|bagley you there|wake up bagley|hey bagley are you there|im back|i am back|its me|its me again|guess whos back}
+
+@bye
+{bye|bye|bye bye|goodbye|good bye|see you|see ya|see you later|see you tomorrow|see you soon|later|laters|good night|goodnight|night|night night|nighty night|cya|farewell|take care|cheerio|so long|talk to you later|talk later|ttyl|until next time|until tomorrow|catch you later|have a good one|have a nice day|peace out|im off|im out|im leaving bye|im going to bed|im going to sleep|gotta go|got to go bye|i have to go|have a good night|sweet dreams|over and out|sleep well|signing off for today bye} [bagley|bagley|mate|buddy|everyone|friend]
+{that is all|thats all|thats it|were done} {for today|for now|for the day} [thanks|bye|bagley]
+
+@thanks
+{thanks|thanks|thanks|thank you|thank you|thank you so much|thanks a lot|thanks a bunch|many thanks|thx|ty|cheers|much appreciated|thanks a million|thank you very much|tysm|thanks for the help|thanks for your help|thank you for that|i appreciate it|appreciate it|great thanks|perfect thanks|ok thanks|nice thanks|cool thanks|awesome thanks|thats great thank you|thats perfect thank you|thanks man|thanks again|thank you kindly|youre a lifesaver thanks|good thank you|bless you thanks|sweet thanks} [bagley|bagley|mate|buddy|friend|dude|man|so much]
+
+@who
+{who|who|what} are you [bagley|exactly|really|anyway|then|supposed to be]
+{whats|what is|tell me|say} your name [again|please|bagley]
+{are you} {a robot|an ai|a human|human|real|siri|alexa|a bot|a person|chatgpt|alive|a computer|a man or a woman|male or female|a program|sentient|conscious|like siri|jarvis|a real person|cortana|smart}
+{who} {made|created|built|programmed|invented|designed|developed|wrote|coded} you
+{who is your|whos your} {creator|maker|father|boss|owner|author|developer|daddy}
+{how old} are you
+{where} {are you from|do you live|do you come from|are you|were you born}
+{introduce yourself|tell me about yourself|describe yourself|what do they call you|what should i call you|do you have a name|say something about yourself|who am i talking to|who is this|who is bagley|whos bagley|what is bagley|what are you exactly}
+{why are you called|why is your name} bagley
+
+@help
+{what} {can|could|do} you {do|do|do for me|do for us|help me with|help with|understand|know|know how to do|do exactly|do on my computer}
+{what else|what all|what things} can you do
+{help|help me|help please|i need help|commands|list commands|command list|show commands|what are the commands|list of commands|instructions|manual|tutorial|show help|user guide|guide me|features|your features|list your features|options please|help menu}
+{how} {do you work|do i use you|can i use you|does this work|do i talk to you|should i use you|can you help me|do you function|can i talk to you|does bagley work}
+{what} {can i|should i|could i} {say|ask|ask you|say to you|tell you|ask you to do|ask for}
+{what are you} {capable of|good for|good at|able to do|for|useful for}
+{show me|tell me|teach me|explain|list} {what you can do|how you work|your abilities|your commands|your skills|how to use you|what i can say|what you know|your features|everything you can do}
+{give me|show me} {an example|some examples|a few examples|examples|some ideas|a suggestion} [of what i can say|of commands|of what you can do]
+{what commands|which commands|what kind of commands} {do you know|are there|can i use|do you support|do you understand}
+
+@how
+{how are you|how are you|how are you doing|hows it going|how are things|whats up|sup|how do you do|how you doing|hows life|how have you been|whats new|how are you today|whats good|you ok|are you ok|you alright|alright|everything ok|how do you feel|how are you feeling|hows your day|hows your day going|how was your day|what are you doing|what are you up to|whats going on|whats happening|wassup|whats crackin|how goes it|hows everything|how u doin|did you sleep well|are you good|you good|having a good day|are you happy|whats cooking|hows things} [bagley|bagley|mate|buddy|today|man|dude]
+{hi|hey|hello|yo} {how are you|whats up|hows it going|how are you doing|whats new|how you doing}
+
+@praise
+{good job|great job|well done|nice work|nice|nice one|good work|awesome|amazing|excellent|perfect|brilliant|great|cool|fantastic|wonderful|you rock|youre the best|youre awesome|youre great|youre amazing|i love you|love you|youre a genius|youre smart|youre so smart|youre good|youre clever|you are the best|good boy|good bot|impressive|not bad|bravo|super|superb|splendid|you nailed it|nailed it|you are brilliant|youre a legend|legend|what a legend|i like you|you did well|you did great|thats great|that was fast|that was quick|good stuff|sweet|neat|fabulous|youre funny|you are so funny|thats awesome|that was perfect|clever|youre my favourite|youre helpful|respect|way to go|hats off} [bagley|bagley|mate|buddy|man|dude]
+
+@insult
+{youre stupid|youre an idiot|you idiot|idiot|stupid|you are dumb|dumb|youre useless|useless|you suck|i hate you|shut up|shut up already|shut your mouth|fuck you|fuck off|screw you|piss off|go to hell|you are terrible|youre the worst|worst assistant ever|youre awful|youre bad|bad bot|you moron|moron|youre annoying|you are so annoying|youre pathetic|pathetic|you piece of junk|piece of crap|you are garbage|youre trash|siri is better|siri is better than you|alexa is better than you|you dont understand anything|you never understand me|youre broken|you are so slow|youre slow|youre lazy|youre boring|you are not smart|you fool|dumbass|asshole|jerk|you clown|loser|what an idiot|how can you be so dumb|you know nothing|you understand nothing|youre no help|worthless|you failed me|i dont like you} [bagley|bagley|mate|man|seriously|really]
+
+@yes
+{yes|yes|yes|yeah|yeah|yep|yup|yes please|sure|sure thing|of course|ok|okay|okey|k|alright then|right|correct|exactly|absolutely|definitely|certainly|confirm|confirmed|i confirm|affirmative|go ahead|go for it|do it|do that|please do|yes do it|yes go ahead|yes im sure|im sure|i am sure|positive|why not|sounds good|fine|fine by me|thats right|agreed|i agree|indeed|by all means|you bet|totally|proceed|continue with that|make it so|yes yes|yes thank you|ya|yea|aye|for sure|be my guest|ok do it|ok go|uh huh|mhm|hell yes|of course yes|that is correct|approve|accept} [bagley|bagley|mate|please|man]
+
+@no
+{no|no|no|nope|nah|no no|no way|no thanks|no thank you|cancel|cancel that|cancel it|never mind|nevermind|forget it|forget about it|dont|dont do it|dont do that|do not|stop dont|abort|abort that|negative|not now|not yet|not really|not today|on second thought no|i changed my mind|changed my mind|no dont|no cancel|no stop|not that|thats not what i meant|thats not it|wrong|thats wrong|i didnt say that|i didnt mean that|absolutely not|definitely not|no chance|leave it|let it be|drop it|scratch that|disregard that|skip that idea|i dont want that|i dont want to|please dont|rather not|id rather not|decline|reject|deny|better not|no im not sure|of course not|not at all} [bagley|bagley|mate|thanks|man|please]
+
+@repeat
+{repeat|repeat that|again|again please|once more|one more time|do it again|do that again|say that again|say it again|come again|pardon|pardon me|excuse me what|what did you say|what was that|sorry what|sorry|repeat please|repeat the last one|repeat the last command|repeat last command|same again|same thing again|the same again|the same thing|same|do the same|another time|once again|run that again|run it again|repeat your answer|i didnt hear you|i didnt catch that|i missed that|can you repeat that|could you repeat|can you say that again|can you do that again|could you say that again|play that answer again|redo that|repeat it|as before|same as before|same as last time|the same as before|like before} [bagley|please|mate]
+
+@more
+{more|a bit more|a little more|a little bit more|some more|even more|still more|more please|more more|much more|way more|a lot more|slightly more|just a bit more|a tad more|a touch more|one more notch|another notch|keep going|go on more|more than that|thats not enough|not enough|its not enough|still not enough|further|a bit further|add more|give me more|need more|i want more|i need more|add a bit more|up a bit more|a smidge more|double that} [bagley|please|mate]
+
+@less
+{less|a bit less|a little less|a little bit less|even less|less please|less less|much less|way less|a lot less|slightly less|just a bit less|a tad less|a touch less|thats too much|too much|its too much|a bit too much|way too much|not that much|not so much|not as much|less than that|a smidge less|back off a bit|you overdid it|thats a bit too much|down a bit more|half that|halve that} [bagley|please|mate]
+
+@undo
+{undo|undo that|undo it|undo the last thing|undo the last command|undo last action|undo please|revert|revert it|revert the last change|revert that change|take it back|take that back|put it back|put it back the way it was|change it back|change that back|go back to how it was|back to how it was|back to the way it was|restore it|restore the previous setting|reverse that|reverse it|roll it back|roll that back|as it was before|like it was before|the way it was before|make it like before|make it how it was|return it to how it was|return to the previous state|ctrl z|undo what you did|undo what you just did|bring it back how it was|set it back|set it back to what it was|turn it back|switch it back|previous setting please} [bagley|please|mate|now]

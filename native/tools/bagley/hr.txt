@@ -1,0 +1,916 @@
+; What people say to Bagley in Croatian, as templates (gen.py expands them). No diacritics:
+; the model folds them anyway. {a|b} one of, [a|b] maybe one of, <verb> a verb in the mood of
+; the sentence (gasi / mozes li ugasiti / hocu da ugasis), $name a list from below or gen.py.
+
+; ---------- lists ----------
+$pc = {komp|komp|racunalo|racunalo|kompjuter|pc|laptop|masinu|kompic|stroj|kompjutor|windowse|windows|sustav}
+$pc_g = {kompa|racunala|kompjutera|pc a|laptopa|windowsa|sustava}
+$snd = {zvuk|zvuk|zvuk|glasnocu|glasnocu|ton|volumen|jacinu zvuka|volume|zvucnike|jacinu}
+$snd_n = {zvuk|zvuk|glasnoca|glasnoca|ton|volumen|volume|jacina zvuka|jacina}
+$snd_g = {zvuka|glasnoce|tona|volumena}
+$mus = {glazbu|muziku|muziku|pjesmu|mjuzu|svirku|to|ovo|pjesme}
+$bri = {svjetlinu|svjetlinu|osvjetljenje|osvjetljenje|svijetlinu|brightness|svjetlost|brajtnes|svjetlinu ekrana|osvjetljenje ekrana|svjetlinu monitora|osvijetljenje|svjetlinu zaslona|svjetlo ekrana|pozadinsko osvjetljenje}
+$bri_n = {svjetlina|svjetlina|osvjetljenje|svijetlina|brightness|svjetlost|brajtnes|svjetlina ekrana|osvjetljenje ekrana|svjetlina monitora|osvijetljenje|svjetlo ekrana}
+$scr = {ekran|ekran|zaslon|monitor|display|ekran na kompu}
+$bit = {malo|malcice|mrvicu|jos malo|jos|dosta|jako|puno|jedno $n10|za nijansu|bar malo}
+$to = {na|na|na|na|do}
+$pct = {$num|$num|$num posto|$num posto|$num %|$numw|$numw posto|pola|polovicu|max|maksimum|najjace|minimum|do kraja|nulu|cetvrtinu|najvise|najmanje|tri cetvrtine|$num postotaka|sto posto|$num procenata}
+$hp = {slusalice|slusalice|moje slusalice|airpodse|airpodse|airpods|erpodse|airpods pro|bluetooth slusalice|budse|galaxy buds|buds|bezicne slusalice|slusalice na komp|bluetooth zvucnik|slusalice s kompom|jbl|zvucnik|slusalica|aerpods}
+$hp_n = {slusalice|slusalice|moje slusalice|airpodsi|airpodsi|airpods|erpodsi|bezicne slusalice|budsi|mis|tipkovnica|laptop|kontroler|joystick|bluetooth zvucnik|zvucnik|gamepad|moj mis|bezicni mis|dzojstik|komp}
+$hp_g = {slusalica|slusalica|airpodsa|misa|tipkovnice|laptopa|kontrolera|zvucnika|budsa|dzojstika|bezicnih slusalica}
+$song = {pjesma|pjesma|stvar|traka|numera}
+$song_a = {pjesmu|pjesmu|stvar|traku|numeru}
+$tim = {timer|timer|tajmer|tajmer|stopericu|odbrojavanje|brojac|mjerac vremena|stopericu}
+$alm = {alarm|alarm|alarm|budilicu|budilicu|budilnik|budenje}
+$alm_n = {alarm|alarm|budilica|budilica|budilnik|budenje}
+$rem = {podsjetnik|podsjetnik|reminder|opomenu}
+$wp = {pozadinu|pozadinu|pozadinu|wallpaper|wallpaper|tapetu|pozadinsku sliku|sliku na pozadini|pozadinu ekrana|pozadinu na desktopu|volpejper}
+$wp_live = {zivu pozadinu|animiranu pozadinu|pozadinu|wallpaper|live wallpaper|pokretnu pozadinu|animaciju na pozadini|zivi wallpaper|animirani wallpaper}
+$eq = {ekvilajzer|ekvilajzer|eq|equalizer|ekvalizator|ekvilizer|ekvalajzer}
+$preset = {flat|flat|ravno|normalno|bass|bas|bass plus|jaki bas|bass boost|vokal|vocal|glas|vokale|treble|visoke tonove|visoke|loudness|rock|elektroniku|electronic|govor}
+$bas = {bas|bas|bass|basove|basic|baseve|niske tonove|bas na zvucnicima|bas u slusalicama}
+$bas_g = {basa|basa|bassa|basova|niskih tonova}
+$scene = {flux|flux|fluks|neon dancers|plesace|plesacice|neonske plesace|dancerse|svemir|svemir|space|svemirsku|galaksiju|zvijezde|planete|otoke|otoci|islands|plutajuce otoke|letece otoke|grad|neon city|neonski grad|city|cyberpunk grad|spilju|spilja|cave|kristalnu spilju|pecinu|ocean|ocean|more|podmorje|valove|morsko dno|duboko more}
+$scene_i = {svemirom|otocima|oceanom|gradom|spiljom|plesacima|valovima|morem|zvijezdama|fluxom|planetima|neonskim gradom|kristalima|letecim otocima}
+$away = {na rucak|van|na pauzu|po kavu|na sastanak|kratko|na wc|u trgovinu|prosetat psa|vanka|na veceru|do frenda|spavat|jest|na posao|u skolu|u grad}
+$desk = {desktop|desktop|radnu povrsinu|radnu povrsinu|desktop kompa|ikone na desktopu}
+$left = {lijevo|lijevo|na lijevo|na lijevu stranu|na lijevu stranu|na lijevu polovicu|na lijevu polovicu ekrana|na lijevi dio ekrana|ulijevo|na lijevu stranu ekrana|lijevo na pola ekrana|u lijevu polovicu|skroz lijevo|uz lijevi rub|na lijevu polu|livo}
+$right = {desno|desno|na desno|na desnu stranu|na desnu stranu|na desnu polovicu|na desnu polovicu ekrana|na desni dio ekrana|udesno|na desnu stranu ekrana|desno na pola ekrana|u desnu polovicu|skroz desno|uz desni rub|na desnu polu}
+$full = {preko cijelog ekrana|preko cijelog ekrana|na cijeli ekran|preko cijelog zaslona|na fullscreen|na full screen|na puni ekran|na ful skrin|skroz|do kraja|na cijeli zaslon|da bude cijeli ekran|na full}
+$this = {ovo|prozor|ovaj prozor|taj prozor|ovaj program|ovu aplikaciju|trenutni prozor|aktivni prozor|aplikaciju|to|ga|tab s videom|$app|$app|$app|$app prozor}
+$day = {danas|sutra|sutra|prekosutra|u $wd|sutra ujutro|sutra navecer|veceras|ujutro|navecer|popodne|poslijepodne|sutra popodne|rano ujutro|sutra rano}
+$wd = {ponedjeljak|utorak|srijedu|cetvrtak|petak|subotu|nedjelju}
+$wd_n = {ponedjeljak|utorak|srijeda|cetvrtak|petak|subota|nedjelja}
+$when = {za $dur|za $dur|za $dur|u $clock|u $clock|$day u $clock|$day u $clock|$day|$day|kasnije|za $clock|oko $clock|prije spavanja|za vikend|kad se vratim|za tjedan dana|svaki dan u $clock|u $clock $day}
+$cook = {za jaja|za kavu|za pizzu|za tjesteninu|za kolac|za caj|za pecnicu|za rizu|za trening|za ucenje|za pauzu|za juhu|da ne zagori rucak|za vjezbanje|za perilicu|za kruh|za krumpir|za meditaciju}
+$event = {bozic|bozic|uskrs|nova godina|ljeto|zima|proljece|jesen|vikend|halloween|noc vjestica|silvestrovo|badnjak|valentinovo|sveti nikola|velika gospa|dan drzavnosti|kraj godine|moj rodendan|rodendan|$date_n|$wd_n|tijelovo|svi sveti|dan zena|dan mrtvih|skola|ferije|praznici|maturalac}
+$event_g = {bozica|bozica|uskrsa|nove godine|nove godine|ljeta|ljeta|zime|proljeca|jeseni|vikenda|vikenda|halloweena|noci vjestica|silvestrova|badnjaka|valentinova|svetog nikole|velike gospe|dana drzavnosti|kraja godine|mog rodendana|rodendana|$date_g|$wd_g|kraja mjeseca|tijelova|svih svetih|dana zena|praznika|kraja skole|ferija|godisnjeg|mature}
+$wd_g = {ponedjeljka|utorka|srijede|cetvrtka|petka|subote|nedjelje}
+$weekend = {za vikend|ovaj vikend|u subotu|u nedjelju|ovih dana|ovaj tjedan|sljedeci tjedan}
+$rain = {kisa|kisa|padati|padat|padati kisa|padat kisa|kisiti|snijeg|snijezit|padat snijeg|puhat|puhati bura|biti suncano|bit sunca|biti hladno|bit vruce|grmjeti|biti oluja|bit lijepo|biti magle|bit toplo}
+$cold = {hladno|hladno|toplo|toplo|vruce|suncano|kisovito|vjetrovito|oblacno|ledeno|sparno|lijepo|maglovito|svjeze}
+$folder = {preuzimanja|preuzimanja|downloads|downloads|download folder|dokumente|dokumente|moje dokumente|slike|slike|moje slike|glazbu folder|videozapise|videe|mapu s videima|kos za smece|recycle bin|smece folder|moj komp|ovaj pc|disk c|disk d|home folder|korisnicku mapu|mapu desktop|desktop folder|skinute stvari|skinute fajlove|preuzete datoteke}
+$folder_i = {slikama|slikama|preuzimanjima|dokumentima|dokumentima|glazbom|videima|filmovima|pjesmama|skinutim stvarima|downloadsima|fotkama|videozapisima}
+$folder_n = {slike|dokumenti|preuzimanja|skinute stvari|skinuti fajlovi|downloadi|videi|fotke|datoteke koje sam skinuo|filmovi|pjesme koje sam skinuo|preuzete datoteke}
+$page = {zvuka|zvuka|ekrana|zaslona|bluetootha|wifija|wifi a|mreze|interneta|misa|tipkovnice|jezika|obavijesti|napajanja|baterije|privatnosti|aplikacija|racuna|datuma i vremena|pozadine|personalizacije|pohrane|azuriranja|pisaca|mikrofona|kamere|vpna|igara|slusalica|sata|lokacije|teme|boja|pokretanja|zakljucanog ekrana|sigurnosti|monitora|windows updatea}
+$page_a = {wifi|bluetooth|zvucne|mrezne|display|sound|windows|update|sistemske|game|sigurnosne|graficke|audio|ekranske|vpn|mouse|power}
+$chg = {rezoluciju|jezik|razlucivost|tipkovnicu|lozinku od windowsa|osjetljivost misa|brzinu misa|vrijeme na satu|vremensku zonu|obavijesti|zadani preglednik|programe koji se pale s windowsima|frekvenciju ekrana|herce na monitoru|izlaz zvuka|boju prozora|pisac|wifi mrezu|orijentaciju ekrana|velicinu teksta|skaliranje}
+
+; ---------- apps ----------
+@app_open
+<otvori|otvori|otvori|pokreni|pokreni|upali|upali|pali|startaj|lansiraj|ukljuci|digni|nabaci> [mi] $app
+<otvori|pokreni|upali|startaj> [mi] {onaj|taj|onu|program|aplikaciju|onaj program|moj} $app
+<pokreni|upali|otvori> [mi] {igru|igricu|onu igricu} $game
+{daj|ajde|aj|ajd} [mi] [ti] {otvori|upali|pokreni|pali} $app
+daj [mi] $app
+$app
+$app {molim|molim te|pliz|ajde|daj|sad|upali|otvori|pokreni}
+$app <otvori|pokreni|upali>
+{treba mi|treba mi|trebam|trebat ce mi|hocu|zelim|ocu|zelio bih|trebao bi mi} $app
+$app mi treba
+<prebaci|vrati> {me|se} na $app
+<prebaci> na $app
+{idi|idemo|skoci|odi|aj|ajmo|pređi|predi|predji} {na|u|natrag na|nazad na} $app
+{hocu|ajmo|idemo|zelim|oce mi se|ajde da|idem|aj|da} {igrat|igrati|zaigrat|malo|zaigrati|odigrat} [malo|jednu partiju] $game
+{pokazi|prikazi} [mi] $app
+{gdje|di} [mi] je $app [otvori ga|upali ga|daj ga]
+<otvori> [mi] [jos jedan] [novi] prozor $app_g
+<stavi|baci|daj> [mi] $app na ekran
+{pali|ajde pali} $game
+<otvori> $app da {radim|nesto pogledam|vidim nesto|napisem nesto|pogledam poruke|nesto napravim}
+hocu {radit|raditi|crtat|pisat|editirat|montirat} u $app_l
+bas mi treba $app
+<otvori|pokreni|upali> [mi] $newapp
+{gdje|di} je $newapp
+{otvori|pokreni|upali|otvori mi|startaj}
+<otvori> [mi] {program|aplikaciju|neku aplikaciju|jedan program|igricu}
+{udji|udi|uđi} u $app
+<otvori> mi {preglednik|browser|internet|pretrazivac|kalendar|sat|mail|kameru|biljeznicu|biljeske|digitron|trgovinu|galeriju|poruke}
+digni $app [iz docka|gore|natrag]
+<vrati> [mi] $app [gore|natrag|na ekran]
+
+@app_close
+<zatvori|zatvori|zatvori|ugasi|ugasi|gasi|iskljuci|ubij|prekini|sklopi|srusi|okoncaj|terminiraj> [mi] $app
+<zatvori|ugasi|gasi|iskljuci|ubij> [mi] {taj|ovaj|taj glupi|onaj|onu|program|aplikaciju|igru} $app
+$app <zatvori|ugasi|gasi>
+$app {mi ne treba|mi vise ne treba} [<zatvori|ugasi> ga]
+<zatvori|zatvori|ugasi|sklopi|gasi|prekini> [mi] {ovo|ovaj prozor|ovaj program|ovu aplikaciju|ovu igru|trenutni prozor|prozor|aplikaciju|program|igru|igricu|to|taj prozor|taj program|tu igru|to sto je otvoreno|aktivni prozor|tab|ovaj tab}
+ne treba mi [vise] $app [<zatvori|ugasi> ga]
+{gotov|gotova} sam {s|sa} $app_i [<zatvori|ugasi> {ga|to}]
+{izadi|izadji|izlaz|iskoci} iz $app_g
+{izadi|izadji} iz {programa|igre|igrice|aplikacije|ovoga|toga}
+{prisilno|nasilno|force} {zatvori|ugasi|close} $app
+$app {se zamrznuo|se zaledio|se smrznuo|je stekao|ne reagira|je zablokirao|steka} [pa] {ubij ga|zatvori ga|ugasi ga|srusi ga}
+{dosta mi je|dosta je bilo|zavrsi s|zavrsio sam s} $app_g
+{dosta je bilo igranja|gotov sam s igranjem} {ugasi|zatvori} {igru|$game}
+{zatvori|zatvori mi}
+<zatvori|ugasi> [mi] $newapp
+end task $app
+nek se $app {ugasi|zatvori}
+
+@app_hide
+<sakrij|sakrij|skrij|skloni|makni> [mi] $app
+<sakrij|skrij|skloni|makni> [mi] $app {s ekrana|sa ekrana|iz vidika|da se ne vidi|negdje|na brzinu|brzo|dok netko ne ode}
+<sakrij|skrij|skloni> [mi] {ovo|ovaj prozor|ovu aplikaciju|taj prozor|prozor|to|program|ovaj program|aplikaciju}
+<sakrij|skrij|skloni|makni> [mi] sve osim {ovoga|ovog|ovog prozora|$app_g|toga|aktivnog prozora|trenutnog}
+<sakrij|skrij|skloni|makni> [mi] {ostale|druge} [prozore|aplikacije|programe]
+<sakrij|skloni|makni> {sve drugo|sve ostale prozore|ostatak}
+$app <sakrij|skrij|skloni>
+samo {ovaj prozor|ovo|$app} {neka ostane|ostavi} [ostalo sakrij]
+nek se ne vidi $app
+
+@close_all
+<zatvori|zatvori|ugasi|pogasi|pogasi|iskljuci|gasi|ubij|pozatvaraj> [mi] sve [programe|programe|aplikacije|aplikacije|prozore|otvorene prozore|otvorene programe|sto je otvoreno|otvoreno|sto radi|redom|zivo|igre|appove|aplikacije redom|te prozore|programe odjednom]
+sve <zatvori|pogasi|ugasi|pozatvaraj> [molim te]
+<zatvori|pogasi|ugasi> [mi] {sve|sve programe|sve aplikacije} osim {$app_g|ovoga|ovog prozora}
+{ocisti|pocisti} [mi] sve [otvorene] {programe|aplikacije|prozore}
+{nek|neka} se sve {zatvori|pogasi}
+<zatvori|pogasi> {bas sve|apsolutno sve|sve sto mi je otvoreno|sve prozore na kompu|svaki prozor|svaki program}
+
+@show_desktop
+<pokazi|pokazi|prikazi|daj|otvori> [mi] $desk
+{idi|vrati se|odi|vrati me|prebaci|ajde} na {desktop|radnu povrsinu}
+<spusti|spusti|minimiziraj|smanji|makni|skloni|sakrij> [mi] sve [prozore|prozore|programe|aplikacije|otvorene prozore|dolje]
+sve <spusti|minimiziraj|makni|skloni|sakrij> [dolje]
+<ocisti|oslobodi> [mi] {ekran|zaslon|radnu povrsinu}
+{desktop|radna povrsina|desktop molim|desktop molim te}
+{hocu|zelim|daj da|moram|da} [vidjet|vidjeti|vidim] {desktop|radnu povrsinu|ikone na desktopu}
+<makni|skloni> [mi] {to sve|sve ove prozore|sve to|sve prozore} [s ekrana|da vidim desktop|da vidim pozadinu]
+prazan {ekran|desktop}
+sta imam na desktopu
+
+@win_left
+<stavi|prebaci|pomakni|gurni|baci|zalijepi|snapaj|posalji|namjesti|makni|povuci|razvuci> [mi] $this $left
+$this $left
+$this $left [molim|molim te|ajde|stavi|prebaci]
+{lijeva polovica|lijeva strana|lijevo|na lijevo|pola ekrana lijevo|lijeva pola|lijeva polovica ekrana|na lijevu stranu|skroz lijevo|pola lijevo}
+<stavi|prebaci|baci> [mi] $app $left
+<stavi|baci|zalijepi> $this $left {pa cu|da mogu} {gledat video|pisat|radit}
+
+@win_right
+<stavi|prebaci|pomakni|gurni|baci|zalijepi|snapaj|posalji|namjesti|makni|povuci|razvuci> [mi] $this $right
+$this $right
+$this $right [molim|molim te|ajde|stavi|prebaci]
+{desna polovica|desna strana|desno|na desno|pola ekrana desno|desna pola|desna polovica ekrana|na desnu stranu|skroz desno|pola desno}
+<stavi|prebaci|baci> [mi] $app $right
+<stavi|baci|zalijepi> $this $right {pa cu|da mogu} {gledat video|pisat|radit}
+
+@win_full
+<rasiri|povecaj|maksimiziraj|razvuci|stavi|prebaci|otvori|daj|digni> [mi] $this $full
+<rasiri|maksimiziraj|razvuci|povecaj|uvecaj> [mi] $this
+{cijeli ekran|puni ekran|fullscreen|full screen|fulskrin|ful skrin|maksimiziraj|preko cijelog ekrana|na cijeli ekran|maksimizacija|full skrin|maximize|puni zaslon|cijeli zaslon}
+$this $full
+hocu $this $full
+{gledat cu film|gledam film} {rasiri|daj preko cijelog ekrana}
+nek bude {preko cijelog ekrana|cijeli ekran|full screen}
+
+@win_min
+<minimiziraj|minimiziraj|spusti|smanji|minimaliziraj> [mi] $this
+<spusti> [mi] $this {u dock|na dock|dolje|u traku|u docak|na traku}
+$this <minimiziraj|spusti> [dolje]
+{minimiziraj|minimize|spusti prozor|minimizacija|minimiziraj to}
+<smanji|spusti> [mi] {prozor|ovaj prozor|prozor malo|taj prozor|prozor dolje}
+skloni $app {dolje|u dock|na dock}
+
+; ---------- sound ----------
+@vol_set
+<stavi|stavi|stavi|postavi|namjesti|prebaci|setaj|digni|spusti|pojacaj|smanji|stisaj|vrati|daj|povecaj|podesi> [mi] $snd $to $pct
+$snd_n $to $pct
+$snd_n $pct
+<pojacaj|stisaj|smanji|digni|spusti|utisaj|povecaj> [mi] [to|muziku|malo] $to $pct
+{nek|neka} {bude|ide} $snd_n $to $pct
+{nek|neka} {bude|ide} $num posto $snd_g
+<stavi|daj|hocu> [mi] $num posto $snd_g
+$snd_n {do kraja|na max|na maksimum|na najjace|na minimum|na pola|na polovicu|do daske|na 100|na sto|na najmanje|do maksimuma|na najvise}
+<pojacaj|digni|povecaj|odvrni|nabij> [mi] [$snd|muziku|zvucnike] {do kraja|na max|do daske|do maksimuma|najjace sto mozes|na najjace|na sto posto|na sve}
+hocu $snd $to $pct
+$num posto {zvuk|glasnoca|zvuka|glasnoce}
+{maksimalna|minimalna|najveca|najmanja|puna|polovicna} {glasnoca|jacina zvuka}
+{pola|puni|max} {zvuk|volumen|zvuka|volumena}
+
+@vol_up
+<pojacaj|pojacaj|pojacaj|povecaj|digni|podigni|pojacavaj|odvrni|nabij> [mi] [$bit] $snd
+<pojacaj|pojacaj|digni|podigni|odvrni|pojacavaj> [mi] $mus [$bit]
+<pojacaj|pojacaj|podigni|digni> [mi] [$snd] $bit
+<pojacaj|povecaj|digni|podigni> [mi] [$snd|zvucnike] za $n10 [posto]
+{pojacaj|pojacaj|pojacaj to|pojacaj ovo|pojacavaj|jos pojacaj|jos jace|jace}
+[jos|daj|moze|ajde|nek bude|mrvicu|daj mi|hocu|bi li moglo] [malo|puno|jos] {glasnije|glasnije|jace}
+{pretiho|pretiho je|pretiho mi je|slabo cujem|slabo se cuje|jedva cujem|tiho je|nije dovoljno glasno|slabo mi je to|preslabo svira|nista se ne cuje|ne cujem nista|ne cujem dobro|ne cujem muziku|ne cujem film} [pojacaj|pojacaj malo|daj jace|daj glasnije]
+{ovo|pjesma|film|zvuk|muzika|video} {je pretih|je pretiho|je pretiha|je tiho|se slabo cuje|se jedva cuje} [pojacaj]
+{volim ovu pjesmu|super pjesma|ovo je moja pjesma} {pojacaj|pojacaj malo|daj jace}
+vise $snd_g
+$snd_n {gore|jace|malo jace|vise|prema gore|plus}
+{moze|hoce li moci|jel moze} [malo] {glasnije|jace}
+
+@vol_down
+<stisaj|stisaj|stisaj|utisaj|smanji|smanji|spusti|snizi|stisavaj|pritisaj|umanji> [mi] [$bit] $snd
+<stisaj|stisaj|utisaj|smanji|spusti> [mi] $mus [$bit]
+<stisaj|smanji|utisaj|spusti> [mi] [$snd] $bit
+<stisaj|smanji|spusti|snizi> [mi] [$snd|zvucnike] za $n10 [posto]
+{stisaj|stisaj to|smanji|utisaj|utisaj to|jos tise|stisaj ovo|stisavaj|smanji ovo}
+[jos|daj|moze|ajde|nek bude|mrvicu|daj mi|hocu|bi li moglo] [malo|puno|jos] {tise|tise}
+{preglasno|preglasno mi je|glasno je|jako je glasno|prejako svira|preglasno svira|probit ce mi usi|pucaju mi usi|boli me uho od ovoga|to je preglasno|preglasno za mene} [stisaj|smanji|stisaj malo|daj tise]
+{ovo|pjesma|film|zvuk|muzika|video} {je preglasan|je preglasno|je preglasna|je prejako|prejako svira|previse buci} [stisaj|smanji]
+{svi spavaju|beba spava|kasno je|mama spava} {stisaj|daj tise|smanji zvuk|stisaj malo}
+manje $snd_g
+$snd_n {dolje|tise|malo tise|manje|prema dolje|minus}
+{moze|hoce li moci|jel moze} [malo] tise
+
+@mute
+<ugasi|ugasi|iskljuci|iskljuci|makni|mutaj|utisaj|prekini|ukini|mutiraj|gasi> [mi] {zvuk|zvuk|ton|zvucnike|sav zvuk|zvuk na kompu|zvuk skroz|zvuk na racunalu|sve zvukove}
+{mute|mutaj sve|mutaj to|mutiraj|bez tona|tisina|budi tiho|utisaj do kraja|stisaj skroz|stisaj do kraja|zvuk off|zvuk na nulu|na mute|mjut|potpuna tisina|mutaj komp|mute molim|mute molim te|nista zvuka|ton na nulu}
+<stavi|prebaci> [mi] {zvuk|komp|racunalo|zvucnike} na {mute|nulu|tiho|necujno}
+<stisaj|utisaj|smanji> [mi] {zvuk|ton|sve|to} {skroz|do kraja|potpuno}
+{zvuk|ton|zvucnici} {ugasi|iskljuci|off|makni}
+{ne zelim|necu|nemoj} {cuti nista|zvuk|nikakav zvuk|zvuka}
+{dodi|ide} {mi} {sef|mama|netko} {ugasi zvuk|mutaj sve}
+
+@unmute
+<upali|upali|ukljuci|vrati|vrati|aktiviraj|pusti> [mi] [opet|ponovno|sad] {zvuk|zvuk|ton|zvucnike|zvuk na kompu|zvuk na racunalu} [nazad|natrag|opet|ponovo|sad|molim te]
+{unmute|odmutaj|odmutaj zvuk|odmutaj komp|unmutaj|skini mute|makni mute|zvuk on|skini s mutea|ugasi mute|iskljuci mute|anmjut|makni s mutea|odmutiraj|skini zvuk s mutea}
+{zvuk|ton|zvucnici} {upali|ukljuci|on|vrati|nazad}
+{hocu|zelim} {opet cuti|opet zvuk|cuti zvuk}
+
+@mic_mute
+<ugasi|ugasi|iskljuci|iskljuci|mutaj|utisaj|stisaj|makni|prekini|deaktiviraj|mutiraj> [mi] {mikrofon|mikrofon|mic|majk|moj mikrofon|mikrofon na kompu|mikrofon na slusalicama|mikic}
+{mikrofon|mic|majk} {off|ugasi|iskljuci|na mute|mutaj|makni}
+{mute|mjut} {mic|mikrofon}
+{da me ne cuju|nemoj da me cuju|necu da me cuju|ne zelim da me cuju|nek me ne cuju} [ugasi mikrofon|na pozivu|u discordu]
+<ugasi|mutaj|iskljuci> [mi] mikrofon {da me ne cuju|dok pricam|na trenutak|na sekundu|brzo|dok jedem}
+
+@mic_unmute
+<upali|upali|ukljuci|ukljuci|odmutaj|aktiviraj|vrati|unmutaj|odmutiraj|pusti> [mi] [opet|ponovno|nazad] {mikrofon|mikrofon|mic|majk|moj mikrofon|mikrofon na kompu|mikrofon na slusalicama} [nazad|natrag|opet|sad]
+{mikrofon|mic|majk} {on|upali|ukljuci|odmutaj|nazad}
+{unmute|anmjut} {mic|mikrofon}
+{hocu da me cuju|nek me cuju|da me opet cuju|moraju me cut} [upali mikrofon]
+<skini> {mikrofon|mic} s mutea
+<skini|makni|ugasi> mute {s mikrofona|na mikrofonu}
+
+; ---------- screen ----------
+@bright_set
+<stavi|stavi|postavi|namjesti|prebaci|setaj|digni|spusti|pojacaj|smanji|vrati|daj|povecaj|podesi> [mi] $bri $to $pct
+$bri_n $to $pct
+$bri_n $pct
+{nek|neka} bude $bri_n $to $pct
+$scr {na|do} {pola|max|maksimum|minimum|$num posto} {svjetline|osvjetljenja|jacine}
+<stavi|daj> [mi] $num posto {svjetline|osvjetljenja}
+$bri_n {do kraja|na max|na maksimum|na najjace|na minimum|na pola|na najmanje|do daske|na najvise}
+<pojacaj|digni|smanji> $scr na $num [posto]
+{maksimalna|minimalna|najveca|najmanja|puna} {svjetlina|svjetlina ekrana}
+<pojacaj|povecaj|digni> $bri {do kraja|na max|do daske|na najjace}
+
+@bright_up
+<pojacaj|pojacaj|povecaj|povecaj|digni|podigni> [mi] [$bit] $bri
+<pojacaj|povecaj|digni|podigni> [mi] $bri {$bit|za $n10 [posto]}
+<posvijetli|osvijetli|pojacaj> [mi] [$bit] $scr [$bit]
+[jos|daj|moze|nek bude] [malo|puno] svjetlije [na ekranu|ekran]
+{pretamno je|pretamno mi je|tamno mi je|ekran je pretaman|ekran je taman|zaslon mi je pretaman|ekran mi je mracan|nista ne vidim na ekranu|slabo vidim ekran|jedva vidim ekran|monitor je taman} [pojacaj|posvijetli|pojacaj svjetlinu]
+ekran {svjetlije|malo svjetlije|jace}
+vise {svjetline|svjetla na ekranu}
+$bri_n {gore|jace|malo jace|vise}
+
+@bright_down
+<smanji|smanji|spusti|snizi|stisaj|umanji> [mi] [$bit] $bri
+<smanji|spusti|snizi> [mi] $bri {$bit|za $n10 [posto]}
+<potamni|zatamni|prigusi|smanji> [mi] [$bit] $scr [$bit]
+[jos|daj|moze|nek bude] [malo|puno] tamnije [na ekranu|ekran]
+{presvijetlo je|presvijetlo mi je|ekran je presvijetao|ekran je prejak|ekran prejako svijetli|zaslon mi je presvijetao|bole me oci od ekrana|ekran me blijesti|ubi me ovaj ekran|monitor prejako svijetli|zasljepljuje me ekran|pece me ekran u oci} [smanji|smanji svjetlinu|potamni|smanji malo]
+ekran {tamnije|malo tamnije|slabije}
+manje {svjetline|svjetla na ekranu}
+$bri_n {dolje|slabije|malo slabije|manje}
+
+@dark_on
+<upali|upali|ukljuci|ukljuci|stavi|aktiviraj|daj|pali> [mi] {dark mode|dark mode|tamni nacin|tamni nacin rada|tamnu temu|tamnu temu|nocni nacin|mracni nacin|tamni mod|crnu temu|dark temu|nocni mod|tamno sucelje|dark theme|dark mod|nocni rezim|crni nacin}
+<prebaci|predi|promijeni> [mi] [sve|windows|temu|sucelje] {na|u} {dark mode|dark|tamni nacin|tamnu temu|tamno|crno|nocni nacin|tamni mod|crnu temu|nocni mod}
+{hocu|zelim|bolji mi je|ljepsi mi je} {dark mode|tamni nacin|tamnu temu|tamno sucelje|crnu temu|crno sucelje}
+{tamna tema|tamni nacin|dark mode|dark theme|nocni nacin|dark|crna tema|tamni mod|tamno sucelje} [molim|on|ukljuci|upali|sad|molim te|ajde]
+{sve|nek sve bude|nek bude} {tamno|crno} [sucelje]
+
+@dark_off
+<ugasi|ugasi|iskljuci|iskljuci|makni|deaktiviraj|skini> [mi] {dark mode|dark mode|tamni nacin|tamni nacin rada|tamnu temu|nocni nacin|mracni nacin|tamni mod|crnu temu|dark temu|nocni mod|dark theme|dark mod|crni nacin}
+<upali|ukljuci|stavi|aktiviraj|daj|vrati> [mi] {light mode|light mode|svijetli nacin|svijetli nacin rada|svijetlu temu|dnevni nacin|bijelu temu|svijetli mod|svijetlo sucelje|light temu|light theme|dnevni mod|bijeli nacin}
+<prebaci|vrati|predi|promijeni> [mi] [sve|windows|temu|sucelje] {na|u} {light mode|light|svijetli nacin|svijetlu temu|svijetlo|bijelo|dnevni nacin|svijetli mod|bijelu temu}
+{svijetla tema|svijetli nacin|light mode|light theme|dnevni nacin|bijela tema|svijetli mod} [molim|on|ukljuci|upali|sad|molim te]
+{dark mode|tamni nacin|dark|tamna tema} {off|ugasi|iskljuci|makni}
+{necu|ne zelim|ne svida mi se|dosta mi je} {dark mode|tamni nacin|tamnu temu|tamna tema|crno}
+{hocu|zelim} {light mode|svijetlu temu|bijelu temu|svijetli nacin}
+
+; ---------- bluetooth, headphones, battery ----------
+@bt_on
+<upali|upali|ukljuci|ukljuci|aktiviraj|pali> [mi] {bluetooth|bluetooth|bluetooth|blutut|bluetut|blutuf|blu tut|plavi zub|bluetooth na kompu|bt|bluetooth nazad|blutooth}
+{bluetooth|blutut|bt|bluetut} {on|upali|ukljuci|aktiviraj|treba biti upaljen}
+{treba mi|trebam|hocu} {bluetooth|blutut} [upali ga|upaljen|ukljuci ga]
+
+@bt_off
+<ugasi|ugasi|iskljuci|iskljuci|deaktiviraj|gasi|makni> [mi] {bluetooth|bluetooth|bluetooth|blutut|bluetut|blutuf|blu tut|plavi zub|bluetooth na kompu|bt|blutooth}
+{bluetooth|blutut|bt|bluetut} {off|ugasi|iskljuci|makni|deaktiviraj|gasi}
+ne treba mi [vise] {bluetooth|blutut} [ugasi ga|iskljuci ga]
+
+@hp_on
+<spoji|spoji|povezi|povezi|konektaj|upari|prikopcaj|ukopcaj|nakaci|konektiraj> [mi] $hp
+<spoji|povezi|konektaj> {me|se} {na|sa|s} {slusalice|airpodse|slusalicama|airpodsima|bluetooth zvucnik}
+<prebaci|pusti|stavi|preusmjeri|daj> [mi] {zvuk|muziku|glazbu|audio} {na|u|kroz} $hp
+$hp <spoji|povezi|konektaj>
+{hocu|zelim|idem} {slusati|slusat} {na|preko} {slusalice|slusalicama|airpodsima}
+{stavio sam|imam} {slusalice|airpodse} [na usima] {spoji ih|povezi ih|spoji mi ih}
+{ponovno|opet} {spoji|povezi} $hp
+$hp {se nisu spojile|nisu spojene|se ne spajaju} [spoji ih|povezi ih]
+
+@hp_off
+<odspoji|odspoji|diskonektaj|iskopcaj|odvezi|otkaci|otkopcaj|odpoji|razdvoji|diskonektiraj|odspoji> [mi] $hp
+<prekini> vezu {s|sa} {slusalicama|airpodsima|zvucnikom|budsima}
+$hp <odspoji|diskonektaj|iskopcaj>
+{ne trebaju mi|ne koristim} [vise] {slusalice|airpodsi} [odspoji ih|diskonektaj ih]
+<ugasi|iskljuci|makni> [mi] {slusalice|airpodse|bluetooth slusalice} [s kompa]
+
+@battery
+{koliko|kolko} [mi] [jos] {baterije} {imaju|ima|je ostalo u|je ostalo na|je u} $hp_n
+{koliko|kolko} [mi] {su|je} {pune|puna|pun|prazne|prazan|napunjene|napunjen} $hp_n
+{koliko|kolko} [mi] [jos] $hp_n {imaju|ima|drze|drzi} [baterije]
+{stanje|razina|postotak|status} baterije [$hp_g|na laptopu|na misu|na slusalicama|mi reci]
+{baterija|baterije} [$hp_g|na $hp_g|laptop|mis|slusalice|airpodsi]
+{jesu li|jel su|jesu l|jel|je li} [mi] $hp_n {pune|prazne|napunjene|pun|prazan|puni|prazni|napunjen}
+{treba li|trebam li|moram li|jel treba|trebaju li mi} {puniti|napuniti|napunit|punit} $hp_n
+{na koliko|na kolko} [posto] {je|su} [mi] {baterija|$hp_n|baterija na misu|baterija na laptopu}
+kolika je baterija [$hp_g]
+kad cu morat {punit|puniti|napunit} $hp_n
+{koliko|kolko} {jos|dugo} {mogu|cu moci} {slusat|slusati} na slusalicama
+{pokazi|reci|provjeri} [mi] {bateriju|stanje baterije|baterije} [$hp_g]
+
+; ---------- music ----------
+@play
+<pusti|pusti|nastavi|upali|pokreni|ukljuci|vrati|daj> [mi] [malo|opet|sad] {glazbu|glazbu|muziku|muziku|pjesmu|mjuzu|svirku|reprodukciju|pjesme|glazbu dalje|muziku nazad|neku muziku|nesto muzike|malo muzike|neku glazbu}
+{sviraj|nastavi|nastavi svirati|nastavi pjesmu|nastavi gdje smo stali|nastavi gdje je stalo|pusti dalje|sviraj dalje|svirka|unpause|odpauziraj|daj muziku|play molim|plej|pleja|sviraj nesto|makni pauzu|pusti|nek svira|nek svira muzika|pusti da svira|nastavi film|nastavi video|pusti video dalje|nastavi reproducirat}
+<sviraj> [mi] {glazbu|muziku|pjesmu|nesto}
+{muzika|glazba|svirka} {molim|molim te|ajde|sad|play|on}
+{fali mi|treba mi|hocu|oce mi se} [malo] {muzike|glazbe|muziku}
+
+@pause
+<pauziraj|pauziraj|zaustavi|zaustavi|stopiraj|prekini|ugasi|iskljuci|stopaj|zavrsi|pausiraj> [mi] {glazbu|glazbu|muziku|muziku|pjesmu|mjuzu|svirku|video|reprodukciju|film|to sto svira|ovu pjesmu|pjesme|spotify pjesmu|podcast}
+{pause|stop|stani|stopaj|stopiraj|stani malo|stani s pjesmom|prekini svirat|prestani svirati|stop muzika|pauziraj to|pauziraj malo|pauzica|pauza malo|stani s glazbom|stopaj to|zaustavi to|stop s muzikom|pauza molim|pauza molim te|ne sviraj|ne sviraj vise|pauziraj sve|pauziraj na sekundu|stani sekundu|stop svirka|prestani s muzikom}
+{dosta|dosta mi je} {muzike|glazbe|svirke}
+{muzika|glazba|muziku|glazbu|pjesmu|video} {stop|pauziraj|pauza|zaustavi|ugasi}
+{zove me|dolazi} {netko|mama|sef|cura} {pauziraj|stani|zaustavi pjesmu|pauziraj muziku}
+
+@next
+{sljedeca|iduca|druga|slijedeca|nova|sledeca} [$song|$song|molim]
+<preskoci|preskoci|skipaj|promijeni|skippaj> [mi] {ovu|to|ovo|ovu $song_a|$song_a|ovu glupost|tu pjesmu|ovu dosadnu pjesmu|naprijed}
+{preskoci|next|skip|sljedece|iduce|nekst|skipaj ovo|sljedeca molim|sljedecu|idemo dalje s muzikom|idemo na sljedecu|next song|next pjesma|skip pjesma|samo dalje}
+<daj|pusti|stavi|prebaci na> [mi] {sljedecu|iducu|drugu|novu|neku drugu|jednu naprijed} [$song_a|$song_a]
+{ne svida mi se|ne volim|mrzim|dosadna je|losa je|ne da mi se slusat|ne mogu slusat} {ova|ovu|ta} [$song|$song_a|pjesma|pjesmu] [preskoci|daj drugu|dalje|promijeni|sljedeca|skipaj]
+{dosta mi je|dosadila mi je} {ove|ova} {pjesme|pjesma} [preskoci|dalje|daj drugu]
+<prebaci|idi> na {sljedecu|iducu|drugu} [$song_a]
+jednu {naprijed|dalje|preskoci}
+
+@prev
+{prosla|prijasnja|zadnja|prethodna|ona prije} [$song|$song|molim]
+<vrati|vrati|pusti|daj|stavi|prebaci na> [mi] {prethodnu|proslu|prijasnju|onu prije|zadnju|onu od prije|onu proslu|onu od maloprije|jednu nazad|onu zadnju} [$song_a|$song_a]
+{nazad|natrag|vrati nazad|jednu nazad|vrati} {$song_a|jednu $song_a|jednu|za jednu pjesmu|pjesmu unazad}
+<pusti|vrati|sviraj> [mi] {opet|ponovno|jos jednom} {onu proslu|onu prije|prethodnu|proslu pjesmu|zadnju pjesmu}
+{previous|prev|prethodna pjesma molim|previous song|jednu pjesmu natrag|pjesma prije ove|vrati pjesmu|vrati se na proslu|vrati se na prethodnu pjesmu}
+{koja je bila ta prosla|dobra je bila ona prije} [vrati je|vrati]
+
+@now_playing
+{sto|sta|koja} {svira|slusam|ide|pusta} [sad|sada|trenutno|upravo|na spotifyu]
+{koja|koja|sta|sto} {je ovo|je to|je ovo sto svira|je ova} [pjesma|pjesma|stvar|muzika|glazba]
+{kako se zove|kako se ono zove} {ova|ta|ovo|trenutna} [$song|$song|sto svira]
+{tko|ko} {pjeva|svira|izvodi|repa} [ovo|ovu pjesmu|ovu stvar|to|sad]
+{cija|od koga} je {ovo|ova|ta} [$song|muzika]
+{ime|naziv|naslov|izvodac} [ove] pjesme
+{reci|kazi} [mi] {sto svira|koja je pjesma|koja je ovo pjesma|sta svira|sto slusam|ime pjesme|tko pjeva}
+{znas li|znas|jel znas} {koja je ovo pjesma|sto svira|sta ovo svira|tko ovo pjeva|kako se zove ova pjesma}
+{sto|sta} je [to|ovo] {sto|sta} {trenutno|sad} svira
+{super|dobra|odlicna} {pjesma|stvar} {koja je|kako se zove|tko pjeva}
+
+; ---------- timers ----------
+@timer_set
+<stavi|stavi|postavi|postavi|upali|pokreni|namjesti|navij|setaj|ukljuci|daj|napravi|startaj|zapocni> [mi] $tim {na|na|od|za} $dur [$cook]
+$tim {na|od|za} $dur [$cook]
+{timer|tajmer|stoperica|odbrojavanje} $dur [$cook|$cook|molim|molim te]
+<odbroji|odbrojavaj|mjeri|broji|izmjeri|odmjeri> [mi] $dur [$cook]
+$dur {timer|tajmer|na timeru|na tajmeru|odbroji|odbrojavaj}
+<stavi|postavi|upali> [mi] $dur na {timer|timeru|tajmer|stopericu|sat}
+{treba mi|hocu|trebam} $tim {na|od|za} $dur [$cook]
+<stavi|postavi|upali|pokreni> [mi] $tim
+{timer|tajmer|stoperica}
+{timer|tajmer} $cook $dur
+{timer|tajmer} $cook {na|od} $dur
+<stavi|postavi> $tim {$cook} na $dur
+<stavi|postavi> {dva timera|jos jedan timer|drugi timer} [na $dur|na $dur i $dur]
+za $dur {upali|ukljuci} {zvono|zvuk timera}
+
+@alarm_set
+<stavi|stavi|postavi|postavi|navij|navij|namjesti|upali|setaj|ukljuci|daj|napravi> [mi] $alm [$day] {za|za|u|u|na} $clock [$day]
+$alm_n [$day] {za|u|na} $clock [$day]
+$alm_n $clock [$day]
+{probudi|probudi|digni|budi|razbudi} me [$day] {u|u|oko|prije|tocno u} $clock [$day]
+{probudi|digni|budi} me za $dur
+{treba mi|trebam|hocu|trebat ce mi} $alm [$day] {za|u} $clock [$day]
+{moram|trebam|moram se|hocu se|zelim se|zelim|trebam se} [$day] {ustat|ustati|dici|dignuti|probudit|probuditi} [$day] u $clock [$day]
+<stavi|postavi|navij|napravi> [mi] $alm [$day|za $day|za $wd]
+{alarm|budilica}
+$day {me probudi|probudi me|me digni} u $clock
+<stavi|postavi> [mi] {budilicu za skolu|alarm za posao|alarm za vjezbanje|alarm za trening} {u|na|za} $clock
+<navij> [mi] sat {za|na|u} $clock [$day]
+{nemoj da|da ne} {prespavam|zaspim} {probudi me|stavi alarm|budi me} u $clock
+
+@remind_set
+<podsjeti> me $when $task
+<podsjeti> me $task $when
+<podsjeti> me $when $task_n
+<podsjeti> me $task_n $when
+{podsjetnik|reminder|novi podsjetnik} [za] $when $task
+{podsjetnik|reminder|novi podsjetnik} [za] $when $task_n
+<stavi|postavi|dodaj|napravi|upisi> [mi] $rem [za] $when $task
+<stavi|postavi|dodaj|napravi|upisi> [mi] $rem $task $when
+<stavi|postavi|dodaj|napravi> [mi] $rem [za] $when
+{javi|reci|kazi|dojavi|vikni} mi $when $task
+$when mi {javi|reci|kazi} $task
+$when me <podsjeti> $task
+{nemoj da|ne daj da|da ne} zaboravim $inf $when [podsjeti me]
+{nemoj da|ne daj da|da ne} zaboravim $task_n $when [podsjeti me|javi mi]
+{moram|trebam} $when $inf {podsjeti me|javi mi|nemoj da zaboravim}
+<podsjeti> me $task
+<podsjeti> me $task_n
+{podsjeti me|podsjetnik|stavi podsjetnik|podsjeti me nesto|podsjeti me na nesto|podsjeti me kasnije|napravi podsjetnik}
+{upozori|opomeni} me $when $task
+{ako zaboravim|cim prode $dur|kad prode $dur} {podsjeti me|javi mi|reci mi} $task
+
+@timer_list
+{koji|koje|kakve|koliko} {timere|alarme|podsjetnike|budilice|tajmere|timera|alarma} imam [upaljene|postavljene|aktivne|sutra|danas|namjesteno]
+{koji|koje|kakvi} {timeri|alarmi|podsjetnici|budilice} {su|su mi|mi} {aktivni|postavljeni|upaljeni|ukljuceni|namjesteni}
+{pokazi|prikazi|izlistaj|daj|otvori|procitaj} [mi] [sve|moje] {timere|alarme|podsjetnike|budilice|popis timera|popis alarma|tajmere|podsjetnike za danas}
+{koliko|kolko} [je|mi je] [jos] {ostalo|ima|preostalo} [vremena] {na|do kraja} {timeru|tajmeru|alarmu|timera|tajmera|stoperici}
+{koliko|kolko} [je] jos {do alarma|do budilice|na timeru|do kraja timera|na tajmeru|sekundi na timeru|minuta na timeru}
+{moji|aktivni|svi|svi moji} {timeri|alarmi|podsjetnici|tajmeri}
+{imam li|jel imam|imam l|da li imam|ima li} [koji|ikakav|postavljen|jos koji|upaljen] {alarm|timer|podsjetnik|podsjetnika|alarma} [sutra|danas|upaljen]
+{kad|kada|u koliko} {mi zvoni|ce zvonit|ce zvoniti|je|mi je|zvoni sutra} {alarm|budilica|podsjetnik|timer}
+{na koliko|za kad|za koliko sati|na sta} {je|mi je|je namjesten|je postavljen} {alarm|budilica|timer}
+{za koliko} {ce zvoniti|zvoni|istjece|je gotov|zavrsava} {timer|alarm|tajmer}
+{stanje|status|popis} {timera|alarma|podsjetnika}
+{je li|jel} {timer|tajmer|odbrojavanje} {gotov|gotovo|jos traje|jos ide|upaljen}
+{na sto|na sta|cega} {si me trebao podsjetiti|me trebas podsjetiti|se moram sjetiti}
+{sto|sta} imam {u podsjetnicima|od podsjetnika|za podsjetiti}
+
+@timer_cancel
+<ugasi|makni|ponisti|otkazi|obrisi|izbrisi|prekini|iskljuci|zaustavi|ukloni|gasi|stopiraj> [mi] [sve|taj|onaj|zadnji|moj|prvi|drugi] {timer|timer|tajmer|alarm|alarm|budilicu|podsjetnik|odbrojavanje|stopericu|timere|alarme|podsjetnike|budilice|tajmere}
+<ugasi|makni|ponisti|otkazi|obrisi|izbrisi|iskljuci> [mi] [onaj|taj] {alarm|budilicu|podsjetnik|timer} {u|za|od|na} {$clock|$dur} [$day]
+<ugasi|makni|ponisti|otkazi|obrisi> [mi] {alarm|podsjetnik|budilicu} {za sutra|sutra ujutro|za $wd|na trening|za zubara|za sastanak|od sutra}
+{timer|tajmer|alarm|budilica|podsjetnik|budilicu} {ugasi|makni|obrisi|ponisti|otkazi|off}
+{ne treba mi|ne treba|necu} [vise] {timer|tajmer|alarm|podsjetnik|budilica|budilicu|odbrojavanje} [obrisi ga|makni ga|sutra]
+<obrisi|makni|ponisti> [mi] {timer|podsjetnik} $cook
+{sutra ne moram|ne moram sutra} {rano ustati|ustat} {ugasi|makni} {alarm|budilicu}
+<ugasi> to {zvono|zvonjenje|pistanje|zvonjenje alarma}
+
+; ---------- time ----------
+@time
+{koliko|kolko|kolko|koliko|kol'ko} je [sad|sada|trenutno|tocno] {sati|sati|ura|sat} [sad|sada|trenutno|bagley|vec]
+{koje|koliko} je [sad|sada] vrijeme na satu
+{reci|kazi} [mi] {koliko je sati|kolko je sati|vrijeme na satu|tocno vrijeme|koliko je ura|sat|koliko je sad sati|kolko je sad ura}
+{tocno vrijeme|koliko sati|kolko sati|sati|koji je sat|koliko ima sati|sat molim|kolko sad ima sati|koliko pokazuje sat|koliko je vec sati|sad je koliko sati} [molim|molim te]
+{znas li|znas|jel znas|imas li|vidis li} {koliko je sati|kolko je sati|koliko je ura|tocno vrijeme}
+{jel|je li} {vec|proslo|jos} {podne|ponoc|$clock}
+koliko je sati u {tokiju|new yorku|londonu|sydneyju|los angelesu|moskvi|dubaiju}
+{zanima me|moram znat} {koliko je sati|kolko je sati}
+$city_l je {koliko|kolko} sati
+
+@date
+{koji|koliki|koj} je [danas|sutra] {datum|datum|dan} [danas|sutra|sad|bio jucer]
+{sto|sta|koji dan|koji datum} je {danas|sutra|prekosutra} [za dan|dan]
+{danasnji datum|datum|datum danas|datum molim|datum molim te|koji dan je|dan i datum|koji dan imamo|koji datum imamo|dan danas}
+{koji|kojeg} {datum|dana|datuma} je {danas|sutra|bio u $wd|u $wd}
+{koji|u koji} dan {je|pada|je bio|ce biti} {$date_n|bozic|nova godina|silvestrovo|$event}
+{je li|jel|da li je} {danas|sutra|jucer bio|jucer bila} $wd_n
+{koji je|u kojem smo} {mjesec|mjesecu} [sad|danas|trenutno]
+{koja je|koje smo} {godina|godine} [sad|danas]
+{koliko|kolko} je danas {datuma|datum}
+{reci|kazi} [mi] {koji je danas dan|datum|koji je datum|koji je dan|danasnji datum}
+{kojeg|kojega} smo danas
+{koji je|koji je danas} {tjedan|tjedan u godini}
+{znas li|znas} {koji je danas dan|koji je datum}
+
+@days_until
+{koliko|kolko} [je] [jos] [ima] {dana|dana|tjedana|vremena|mjeseci} {do|ima do|je do|je ostalo do|je preostalo do} $event_g
+{koliko|kolko} [je|ima] [jos] do $event_g
+{kad|kada} {je|je ove godine|pocinje|dolazi|nam je} $event
+{za koliko|za kolko} [dana|tjedana] je $event
+{jos koliko|jos kolko} [dana|do] {do|je do} $event_g
+{dana|dani} do $event_g
+$event_g za {koliko|kolko} [dana]
+{koliko|kolko} {cemo|cu|moram} [jos] cekat {bozic|ljeto|vikend|uskrs|praznike}
+{koliko|kolko} {je proslo|je bilo} dana od $event_g
+{odbrojavanje|dani} do {bozica|nove godine|ljeta}
+{jel daleko|je li blizu|jel blizu} {bozic|uskrs|ljeto|nova godina}
+
+; ---------- weather ----------
+@weather
+{kakvo|kako|kakvo} je [danas|sutra|vani|trenutno] vrijeme [danas|vani|sutra|sad|napolju|$day]
+{kakvo|kako} je vrijeme [danas|sutra] $city_l
+{kakvo|kako} {ce biti|ce bit} vrijeme [danas|sutra|$day|$weekend] [$city_l]
+{kakvo|kako} {ce biti|ce bit} {danas|sutra|$day|$weekend} [vrijeme] [$city_l]
+{prognoza|vremenska prognoza|vrijeme|kakva je prognoza|vremenska|prognoza vremena} [za $day|za $city|danas|sutra|$city_l|$weekend|za vikend|za sutra]
+{hoce li|oce li|jel ce|hoce|oce|da li ce|hoce l} [danas|sutra|veceras|vani] $rain [danas|sutra|popodne|veceras|$weekend|$city_l|navecer]
+{koliko|kolko} je {stupnjeva|vani|vani stupnjeva|stupnjeva vani|vani toplo|hladno vani|toplo vani|trenutno stupnjeva|celzijusa vani|stupnjeva sad} [danas|$city_l]
+{je li|jel|jel je} [danas|vani|sutra] $cold [vani|danas|$city_l]
+{pada li|pada l|jel pada|dal pada} [vani|danas|jos] {kisa|snijeg}
+{treba li mi|trebam li|jel mi treba|hoce li mi trebati|dal da ponesem|da ponesem} {kisobran|jakna|jaknu|kaput|topla jakna|sal|kapa|naocale za sunce|kisobran sutra}
+{temperatura|kolika je temperatura|temperatura vani|trenutna temperatura|vanjska temperatura} [vani|danas|$city_l]
+{sto|sta} {da obucem|obuci} [danas|sutra|vani]
+{pokazi|reci|daj} [mi] {prognozu|vrijeme vani|vremensku prognozu|prognozu za sutra|kakvo je vrijeme|temperaturu}
+{kakvo je nebo|sto kaze prognoza|kako je vani|kakvo je vani|je li se smrzava|ima li oblaka|ima li sunca|puse li vjetar|puse li bura|kolko je vani|hoce li biti kise}
+{kakva je|kakva ce biti} {temperatura|prognoza} [danas|sutra|$city_l|$weekend]
+vrijeme {danas|sutra|vani|$city_l|za sutra}
+{bit ce|hoce li bit} {lijep|kisovit|suncan|hladan} {dan|vikend} [danas|sutra]
+
+; ---------- sums and units ----------
+@calc
+{koliko|kolko} {je|iznosi|bi bilo|daje|je to} $expr
+$expr
+$expr {koliko je to|je koliko|jednako}
+<izracunaj|racunaj|reci> [mi] [koliko je] $expr
+{koliko|kolko} je $num {posto|%|postotaka|procenata} od $big
+$num {posto|%} od $big
+<izracunaj|daj> [mi] $num {posto|%} od $big
+<zbroji|saberi> [mi] $big {i|sa|s|+|plus} $big
+<pomnozi> [mi] $big {i|sa|s|puta|x} $num
+<podijeli> [mi] $big {sa|s|na|kroz} $num
+<oduzmi> [mi] $num od $big
+{korijen iz|drugi korijen iz|kvadratni korijen iz|korijen od|koliki je korijen iz|koliko je korijen iz} $big
+$num na {kvadrat|kub|drugu|trecu|cetvrtu}
+{koliko|kolko} je $num na {kvadrat|kub|drugu|trecu}
+{pola|polovica|trecina|cetvrtina|petina} od $big
+{koliko|kolko} je {pola|polovica|trecina|cetvrtina|petina|dvije trecine} od $big
+$big {umanjeno za|uvecano za|manje|vise|plus|minus} $num {posto|%}
+{popust|pdv|napojnica} od $num {posto|%} na $big
+{racun|matematika} $expr
+{koliko|kolko} je {kvadrat od|kub od} $num
+
+@convert
+{koliko|kolko} {je|iznosi|je to} $num $ua u $ub
+$num $ua u $ub
+$num $ua {je koliko|koliko je to|to je koliko|koliko} $ub_g
+<pretvori|pretvori|konvertiraj|preracunaj|prebaci> [mi] $num $ua u $ub
+<pretvori|konvertiraj|preracunaj> [mi] $ua u $ub
+{koliko|kolko} $ub_g {ima|je|ima u|je u|stane u} $num $ua
+{koliko|kolko} $ub_g {ima|je|stane u|ima u} {$un|jedan $un|jedna $un|jednom $un}
+{koliko|kolko} {je} {jedna|jedan} $un u $ub
+$un u $ub
+{koliko|kolko} je $numw $ua u $ub
+$num $ua {je koliko|=} $ub
+
+; ---------- web ----------
+@web_search
+<guglaj|guglaj|proguglaj|izguglaj|googlaj|gugl|guglni> [mi] $q
+<potrazi|potrazi|trazi|pretrazi|nadi|pronadi|provjeri|pogledaj> [mi] {na internetu|na netu|na webu|na googleu|online|na guglu|na internetu za|preko googlea} $q
+<potrazi|trazi|nadi|pronadi|pretrazi> [mi] $q {na internetu|na netu|na webu|na googleu|online|na guglu|preko googlea}
+$q {na googleu|na internetu|google|na guglu|guglaj}
+<pretrazi> {internet|web|google|net} za $q
+<potrazi|trazi> [mi] $q
+{sto|sta} {kaze|veli} {google|internet|net} {o|za} $q
+<baci> {u google|na google|u guglu} $q
+{otvori google i|idi na google i|otvori chrome i} {trazi|potrazi|upisi|nadi} $q
+google $q
+{pretrazi|guglaj|potrazi nesto na netu|pretrazi internet|trazi na internetu}
+{provjeri|pogledaj} {na netu|na internetu} {ima li|koliko kosta|kad pocinje|gdje kupiti|jel istina} $q
+{upisi|ukucaj} {u trazilicu|u google|u pretrazivac} $q
+web {pretraga|pretrazivanje} $q
+
+@youtube
+<pusti|nadi|trazi|potrazi|otvori|stavi|daj|pokazi|pronadi> [mi] $media {na youtubeu|na youtube|na jutubu|na jutjubu|na yt|s youtubea|na jutub|sa youtubea|preko youtubea}
+<pusti|nadi|trazi|potrazi|pokazi> [mi] na {youtubeu|jutubu|yt|jutjubu|youtube} $media
+<pusti|pusti|pusti|stavi|daj|sviraj|upali> [mi] [pjesmu|malo|nesto od|onu|novu od|muziku od|glazbu od|album od] $artist
+<pusti|pusti|stavi|daj|sviraj|upali> [mi] [pjesmu|onu|malo|neki|neku] $songname
+<pusti|stavi|daj|upali> [mi] [malo|neki|neku|dobar] $genre
+{youtube|jutub|yt|jutjub} $media
+$media {youtube|jutub|na youtubeu|yt}
+{hocu|zelim|ocu|idem|daj da|oce mi se} [malo] {slusat|slusati|cuti|cujem|gledat|gledati|pogledat} $artist
+{hocu|zelim|ocu|daj da} [malo] {slusat|slusati|cujem} {$genre|$songname}
+{hocu|zelim|idem} {gledat|gledati|pogledat} $vid [na youtubeu|na jutubu]
+<pusti|daj|pokazi|nadi> [mi] {video|snimku|spot|klip} {$vid|o $vid|od $artist|za $songname}
+<pusti|nadi> [mi] {tutorial|trailer|recenziju|gameplay|walkthrough} za $game [na youtubeu|na yt]
+
+@wikipedia
+$topic {wikipedia|wiki|na wikipediji|wikipedija}
+<otvori|potrazi|trazi|nadi|pokazi|pretrazi|pronadi> [mi] {na wikipediji|wikipediju o|wikipediju za|na wiki|clanak na wikipediji o|wikipedijin clanak o|wikipedia stranicu za|na vikipediji} $topic
+{sto|sta} {kaze|veli|pise} {wikipedija|wiki|na wikipediji|vikipedija|na wiki} {o|za} $topic
+{wikipedia|wiki|wikipedija|vikipedija} $topic
+<potrazi|nadi|trazi|pogledaj> [mi] $topic na {wikipediji|wiki|wikipedia|vikipediji}
+{procitaj|daj} [mi] {wikipediju o|wiki o|clanak o} $topic {s wikipedije|na wikipediji}
+{wikipedija|wikipedia clanak} o $topic
+{pretrazi|otvori} {wikipediju|wikipedia} [za $topic]
+
+@maps
+<pokazi|nadi|otvori|potrazi|pronadi|trazi> [mi] {na karti|na mapi|na google mapsu|na mapama|na google maps|na kartama} $place
+<pokazi|nadi|otvori|potrazi> [mi] $place {na karti|na mapi|na google mapsu|na mapama|na google maps}
+{kako} {doci|da dodem|stici|idem|mogu doci|se dolazi|dodem|ici} do $place_g [autom|pjeske|busom|najbrze]
+{put|ruta|navigacija|upute|cesta|udaljenost} do $place_g
+{pokazi|daj|izracunaj|nadi} [mi] {put|rutu|navigaciju|upute|najkraci put} {do $place_g|od $place_g do $place_g}
+{gdje|di} je {najblizi|najbliza|najblize|najblizi otvoreni} $poi
+{gdje|di} {se nalazi|je|lezi} $place
+{karta|mapa} $place_g
+{google maps|maps|mape|karte} $place
+{koliko} {je daleko|ima kilometara do|se vozi do|treba autom do|ima do} $place_g
+{ima li} {neki|neka|kakav} $poi {u blizini|blizu|tu negdje|oko mene}
+{najblizi|najbliza|najblize} $poi
+{$poi} {u blizini|blizu mene|u $city_l|blizu}
+{otvori|pokazi} [mi] {kartu|mapu} [$place_g|grada|svijeta|hrvatske]
+{kojim putem|kuda} {do|ici do} $place_g
+{vodi me|navigiraj} {do|na} $place_g
+
+@site_open
+<otvori> [mi] [stranicu|stranicu|web stranicu|sajt|portal|web|internet stranicu|web mjesto] $site
+{idi|odi|ajde|skoci} na [stranicu|web|sajt|portal] $site
+<pokazi|daj|prikazi> [mi] [stranicu|web stranicu|sajt|portal] $site
+<otvori> [mi] $domain
+{idi|odi} na $domain
+$domain
+$site {stranica|sajt|web|portal}
+<otvori> [mi] {$site|$domain} u {chromeu|pregledniku|browseru|novom tabu}
+{sto ima na|sta ima na|ima li sta na} $site
+{da vidim|daj da vidim|da procitam|hocu na|zelim na} {$site|vijesti na $site}
+<udi|ulogiraj me|prijavi me> na $site
+
+@folder_open
+<otvori|otvori|pokazi|pokazi|daj|prikazi> [mi] $folder
+<otvori|pokazi|daj|nadi> [mi] {mapu|folder|direktorij|fasciklu} {s|sa} $folder_i
+<otvori|pokazi|daj> [mi] {mapu|folder|direktorij|fasciklu} {preuzimanja|downloads|dokumenti|slike|videozapisi|glazba|desktop|documents|pictures|music|videos}
+{mapa|folder} {preuzimanja|downloads|dokumenti|slike|videozapisi|glazba|documents|pictures|s fotkama}
+{gdje|di|dje} su [mi] [moje|moji|sve] $folder_n
+{gdje|di} {je|mi je} {ono sto sam skinuo|folder s downloadima|folder s dokumentima|mapa sa slikama|sto sam skinuo|zadnja skinuta datoteka}
+{pokazi|prikazi} [mi] {sto sam skinuo|skinute fajlove|preuzete datoteke|zadnje skinuto|sto sam preuzeo|moje fajlove|sta sam downloadao|slike s mobitela}
+{idi|odi|ajde|udi} {u|na} {preuzimanja|downloads|dokumente|slike|moje dokumente|downloadse|videozapise}
+{preuzimanja|downloads|moji dokumenti|downloads folder|download folder|moje slike folder}
+{sto|sta} {ima|imam|se nalazi} u {smecu|kosu|preuzimanjima|dokumentima|downloadsu|kanti}
+<otvori> [mi] {smece|kos|kantu|kantu za smece|recycle bin}
+
+@settings_open
+<otvori|otvori|pokazi|daj|upali> [mi] {postavke|postavke|windows postavke|postavke windowsa|postavke sustava|settings|settingse|control panel|upravljacku plocu|system settings|opcije|postavke kompa}
+{postavke|postavke za|podesavanja|opcije|settings} $page
+<otvori|pokazi|daj|idi u|idi na> [mi] {postavke|postavke|podesavanja|opcije|settings|opcije za} $page
+$page_a {postavke|settings|opcije|podesavanja}
+<otvori|pokazi> [mi] $page_a {postavke|settings|opcije|podesavanja}
+{gdje|di|kako} {mogu|se|da} {promijeniti|mijenja|podesiti|namjestiti|promijenim|podesim|podesava|promijenit|namjestit|namjesta} $chg
+{hocu|zelim|moram|trebam} {promijeniti|podesiti|promijenit|podesit|namjestit} $chg
+{windows update|azuriranje windowsa|provjeri azuriranja|provjeri updateove|ima li novih azuriranja|azuriraj windows|ima li updatea}
+{idi|odi|ajde|udi} u {postavke|settings|postavke $page|control panel}
+{postavke|settings|postavke molim|sistemske postavke}
+{postavke|settings} {za|od} {bagleya|mac desktopa|docka|menu bara|pozadine|widgeta}
+<otvori> [mi] {postavke docka|postavke mac desktopa|postavke programa|upravitelj uredaja|device manager}
+
+; ---------- wallpaper ----------
+@wall_set
+<stavi|stavi|postavi|prebaci|daj|upali|promijeni> [mi] $wp {na|na|s|sa|u} $scene
+<stavi|postavi|daj|promijeni> [mi] $wp $scene
+<stavi|postavi|daj|hocu|upali> [mi] $scene {pozadinu|wallpaper|na pozadinu|kao pozadinu|za pozadinu|na pozadini|na desktop}
+$scene {pozadina|wallpaper|kao pozadinu|na pozadini|za pozadinu|tapeta}
+{pozadina|wallpaper|tapeta} $scene
+{hocu|zelim|ocu|moze} $scene [za|na|kao] {pozadinu|pozadini|wallpaper}
+<stavi|postavi|daj|vrati|prebaci na> [mi] [onu|tu|opet] $wp {s|sa|sa} $scene_i
+{pozadina|wallpaper|hocu pozadinu|zelim wallpaper|daj onu} {s|sa} $scene_i
+<stavi|upali|prebaci na|vrati|daj> [mi] {flux|fluks|neon dancers|neon city|plutajuce otoke|kristalnu spilju|neonski grad|dancerse}
+
+@wall_next
+<promijeni|promijeni|zamijeni|mijenjaj|promeni> [mi] [malo|tu|ovu] $wp
+{sljedeca|iduca|druga|nova|random|nasumicna|neka druga|bilo koja|slucajna} {pozadina|pozadina|tapeta}
+{sljedeci|iduci|drugi|novi|random|nasumicni|neki drugi} wallpaper
+<daj|stavi|postavi|prebaci na> [mi] {sljedecu|drugu|novu|neku drugu|neku random|nasumicnu|neku novu|iducu|bilo koju|neku lijepu|nesto drugo za|slucajnu} {pozadinu|pozadinu|tapetu}
+<daj|stavi|postavi> [mi] {sljedeci|drugi|novi|neki drugi|neki random|nasumicni|neki novi|iduci|random} wallpaper
+{dosadila mi je|dosadna mi je|ne svida mi se|glupa mi je|dosta mi je} [vise] {ova pozadina|pozadina|ovaj wallpaper|ove pozadine} [promijeni je|daj drugu|stavi drugu|promijeni]
+{iznenadi me} {novom pozadinom|s pozadinom|pozadinom|nekom pozadinom|s novim wallpaperom}
+{pozadina|wallpaper} {nasumicno|random|sljedeca|dalje|druga}
+{hocu|zelim} {novu|drugu|drukciju} pozadinu
+
+@wall_on
+<upali|upali|ukljuci|ukljuci|pokreni|aktiviraj|pusti|vrati|pali> [mi] [opet|ponovno] $wp_live [nazad|opet|natrag]
+{pozadina|wallpaper|live wallpaper|ziva pozadina} {on|upali|ukljuci|pokreni}
+{nek|neka} se pozadina {mice|pokrece|krece}
+hocu [opet] {zivu|animiranu|pokretnu} pozadinu
+
+@wall_off
+<ugasi|ugasi|iskljuci|iskljuci|zaustavi|makni|pauziraj|deaktiviraj|gasi|stopiraj> [mi] $wp_live
+{pozadina|wallpaper|live wallpaper|ziva pozadina|animirana pozadina} {off|ugasi|iskljuci|zaustavi|makni}
+{necu|ne zelim|ne treba mi} [vise] {zivu pozadinu|animiranu pozadinu|live wallpaper|da se pozadina mice}
+{nek|neka} se pozadina {ne mice|ne pokrece|smiri}
+{pozadina|wallpaper} {mi trosi|trosi previse|trosi puno} {bateriju|grafičku|procesor} [ugasi je|iskljuci je]
+
+; ---------- equalizer ----------
+@eq_preset
+<stavi|postavi|prebaci|namjesti|daj|promijeni|setaj> [mi] $eq na $preset
+$eq [na] $preset
+<upali|ukljuci|ugasi|iskljuci|resetiraj|aktiviraj|makni|vrati> [mi] $eq [na normalno|na nulu]
+$preset {preset|na ekvilajzeru|eq|ekvilajzer}
+<stavi|prebaci> [mi] zvuk na {vokal|flat|treble|bass boost|rock|loudness} [preset|postavku]
+<pojacaj|naglasi|istakni> [mi] {vokale|visoke tonove|glasove|visoke|treble|govor}
+{vise|premalo} {visokih tonova|vokala|trebla}
+$eq {off|on|ugasi|upali}
+<stavi|upali|daj> [mi] {vokal|treble|flat|rock|loudness|bass plus} {preset|postavku} [na $eq]
+
+@bass_up
+<pojacaj|pojacaj|povecaj|digni|podigni|odvrni|nabij> [mi] [$bit] $bas
+<pojacaj|povecaj|digni> [mi] $bas {$bit|za $n10|na max|do kraja|do daske|na $num}
+{vise|jos|jos vise|malo vise|puno vise|daj|daj mi|hocu|dodaj|dodaj mi|dodaj jos} $bas_g
+{jaci|dublji|bolji} {bas|bass}
+{premalo|fali mi|fali|nedostaje|nema} $bas_g [pojacaj]
+{bas|bass|basovi} {jace|na max|do daske|na $num|gore|plus|slabo se cuje|je slab|je preslab}
+{nek|neka} {lupa|trese|tutnji} {bas|bass}
+
+@bass_down
+<smanji|smanji|spusti|stisaj|ugasi|makni|iskljuci|snizi|utisaj|oslabi> [mi] [$bit] $bas
+<smanji|spusti> [mi] $bas {$bit|za $n10|na nulu|na minimum|na $num}
+{manje|malo manje|puno manje} $bas_g
+{previse|prejak|prejaki|preglasan} {basa|bas|basovi|bass} [smanji|stisaj|smanji malo]
+{slabiji|manji} {bas|bass}
+{bas|bass|basovi} {tise|dolje|minus|je prejak|je preglasan|previse lupa|previse tuce|trese zidove}
+bez {basa|bassa}
+
+; ---------- power ----------
+@lock
+<zakljucaj|zakljucaj|zakljucaj|lockaj|blokiraj|lokaj> [mi] {komp|komp|racunalo|kompjuter|pc|ekran|ekran|zaslon|laptop|windows|windowse|masinu|sve|sesiju|moj komp}
+{lock|zakljucavanje|zakljucaj se|zakljucaj to|zakljucaj odmah|lock molim|zakljucaj sad|zakljucaj molim te|zakljucaj ga}
+idem $away [pa] {zakljucaj|lockaj} [komp|ekran|racunalo|pc|sve]
+<zakljucaj|lockaj> [mi] [komp|ekran|racunalo|pc] {idem|odoh|odlazim} $away
+{da mi nitko ne dira komp|da nitko ne vidi|odlazim na sekundu|idem na sekundu} {zakljucaj|zakljucaj ekran|zakljucaj ga}
+{ekran|komp|racunalo|pc} <zakljucaj|lockaj>
+
+@sleep
+<stavi|stavi|prebaci|posalji|daj> [mi] $pc {na spavanje|na spavanje|u sleep|u stanje mirovanja|u mirovanje|spavat|na sleep|u sleep mode|u san|da spava|na odmor}
+<uspavaj|uspavaj> [mi] $pc
+{sleep|mirovanje|stanje mirovanja|sleep mode|uspavaj se|uspavaj|sleep molim|sleep mod|spavaj komp|uspavaj ga}
+$pc {na spavanje|u sleep|u mirovanje|nek spava|<uspavaj>}
+{nek|neka} {komp|racunalo|pc|laptop} {spava|ide spavat|ode u sleep|ide na spavanje}
+{odlazim|idem $away} {uspavaj komp|stavi komp na spavanje|stavi pc u sleep}
+
+@restart
+<restartaj|restartaj|restartaj|resetiraj|rebootaj|restartiraj|resetaj> [mi] $pc
+{ponovo|ponovno|opet} {pokreni|pokreni|podigni} $pc
+{restart|restartaj|ponovno pokreni|restart kompa|restart racunala|restartaj se|reset kompa|ponovno pokretanje racunala|restart molim|restartaj sve|restart sustava|reboot kompa|riboot|reboot molim}
+<napravi|daj> [mi] {restart|reboot|reset} [$pc_g]
+<ugasi> [mi] {komp|racunalo|pc} {pa ga upali|i upali ga opet|i ponovno ga upali|pa opet upali}
+$pc <restartaj|resetiraj>
+{treba|trebam|moram} {restartat|restartati|resetirat|rebootat} {komp|racunalo|pc|windowse}
+{zbog updatea|zbog azuriranja} {restartaj|ponovno pokreni} {komp|racunalo|pc}
+
+@shutdown
+<ugasi|ugasi|ugasi|iskljuci|iskljuci|gasi|gasi|srusi|shutdownaj|pogasi|shutaj|izgasi> [mi] $pc
+$pc <ugasi|iskljuci|gasi>
+<ugasi|iskljuci|gasi> $pc {idem spavat|idem spavati|idem van|odlazim|dosta je za danas|gotov sam|gotova sam|za danas|do kraja|skroz|odmah|potpuno|kad zavrsi}
+{idem spavat|idem spavati|gotov sam za danas|dosta je za danas|odlazim|idem $away} {ugasi|gasi|iskljuci} {komp|racunalo|pc|sve|masinu}
+{gasenje|iskljucivanje} {kompa|racunala|sustava|windowsa|pc a}
+{shut down|power off|shutdown kompa|ugasi se|iskljuci se|sat daun|shutdown racunala|shutdown pc|turn off komp}
+{mozemo|mozes} {ugasit|ugasiti|iskljucit|gasit} {komp|racunalo|pc|kompjuter}
+{nek|neka} se {komp|racunalo|pc} {ugasi|iskljuci}
+
+@signout
+<odjavi|odjavi|odlogiraj|izlogiraj|logoutaj|logaj> {me|me|se} [s racuna|s windowsa|iz windowsa|s kompa|sa windowsa|van|s racunala|iz sustava|sa sustava|odavde|iz sesije]
+{odjavi|odlogiraj|izlogiraj} {korisnika|ovog korisnika|trenutnog korisnika|moj racun|moj profil}
+{logout|log out|sign out|odjava korisnika|odjava s windowsa|odjava s racuna|odjavi se|log off|odlogiraj se|odjava iz windowsa|odjava molim|logaut}
+{hocu se|zelim se|moram se|zelio bih se} {odjaviti|odjavit|odlogirati|izlogirat} [s racuna|iz windowsa]
+
+@trash_empty
+<isprazni|isprazni|isprazni|ocisti|pocisti|sprazni> [mi] {smece|smece|kos|kos|kos za smece|recycle bin|kantu|kantu za smece|otpad|trash|smece na kompu|kos na desktopu|kosaricu|smetlar|kos za recikliranje|risajkl bin}
+{smece|kos|kos za smece|recycle bin|kantu|trash} <isprazni|ocisti>
+<obrisi|izbrisi|pobrisi> [mi] {sve iz smeca|sve iz kosa|smece s kompa|sve iz recycle bina|sve sto je u kosu|sve iz kante|smece zauvijek}
+{praznjenje|ispraznjavanje} {smeca|kosa}
+{kos|smece|recycle bin} {je pun|je puno|mi je pun} [isprazni ga|isprazni|ocisti ga]
+<baci|izbaci> {smece s desktopa|smece iz kosa|sve iz kosa van}
+
+@screenshot
+<slikaj|uslikaj|snimi|fotkaj|screenshotaj|skrinsotaj|poslikaj|okini|uhvati|skrinaj> [mi] {ekran|ekran|zaslon|desktop|ovo na ekranu|prozor|sto je na ekranu|ovo|cijeli ekran|sliku ekrana|monitor}
+<napravi|uzmi|daj|okini|spremi> [mi] {screenshot|screenshot|skrinsot|sliku ekrana|snimku zaslona|snimku ekrana|screen|skrin|print screen|ss|screenshot ekrana|jedan screenshot|sliku zaslona}
+{print screen|printscreen|snimka zaslona|slika ekrana|ss|screenshot molim|skrinsot molim|snimka ekrana|screenshot ovoga|skrin sot|screen shot|slika zaslona}
+{treba mi|trebam|hocu|zelim} {screenshot|slika ekrana|sliku ekrana|snimka zaslona|snimku zaslona|skrinsot}
+{ekran|zaslon|ovo} <slikaj|uslikaj|snimi>
+
+@note_add
+<zapisi|zapisi|zabiljezi|zabiljezi|pribiljezi|upisi|notiraj|zapamti> [mi|si] [da|da|jedno|ovo] $note
+<dodaj|stavi|upisi|zapisi|napisi|ubaci> [mi] {u biljesku|u biljeske|u notes|u biljeznicu|na popis|u moju biljesku|na listu|u note|u biljeske da|na papiric} $note
+<dodaj|stavi|upisi|zapisi|ubaci> [mi] $note {u biljesku|u biljeske|na popis|na listu|u notes|u note|u biljeznicu}
+{biljeska|nova biljeska|note|biljeske|napomena|zabiljeska} $note
+<dodaj|napravi|zapisi|nova|otvori> [mi] {biljesku|novu biljesku|zabiljesku|note} $note
+{zapisi|zabiljezi|dodaj biljesku|nova biljeska|zapisi nesto|zapisi mi nesto|napravi biljesku}
+{zapamti|upamti} {da|ovo|sljedece} $note
+{popis za kupovinu|na popis za kupovinu|za kupovinu zapisi|na shopping listu} $buy
+<dodaj|stavi> $buy {na popis|na popis za kupovinu|na listu za kupovinu|na shopping listu}
+
+@sysinfo
+{koliko|kolko} [mi] {rama|memorije|ram memorije|procesora|cpua|diska|mjesta|prostora} {trosim|koristim|je zauzeto|trosi komp|se trosi|je u upotrebi|trose programi|je iskoristeno}
+{koliko|kolko} [mi] [jos] {mjesta|prostora|memorije|slobodnog mjesta|slobodnog prostora|gigabajta|gb|rama} {imam|ima|je ostalo|je slobodno|je preostalo|je ostalo slobodno} [na disku|na disku c|na kompu|na c disku|na ssd u|slobodno]
+{stanje|status|info o|informacije o|podaci o} {$pc_g|diska|memorije|procesora|rama|kompu|racunalu|sustavu|disku|resursa}
+{koliko|kolko} {je|mi je} {zauzet|pun|opterecen|zatrpan|zauzeta|popunjen} {ram|disk|procesor|cpu|memorija|c disk|ssd|komp}
+{opterecenje|potrosnja|iskoristenost|zauzece} {procesora|cpua|rama|memorije|diska|resursa|kompa}
+{koji|kakav|kakvu|koju|koliko jak} {procesor|komp|sustav|windows|ram|graficku|verziju windowsa} imam
+{koliko|kolko} {dugo|vec|vremena} {radi|je upaljen|je upaljeno|traje|mi radi|je ukljucen} {komp|racunalo|kompjuter|pc|sustav}
+{uptime|cpu|ram|memorija|procesor|specifikacije|specsi|disk|stanje sustava|task info|specifikacije kompa|specifikacije racunala}
+{kad sam|kada sam|kad je} {zadnji put} {restartao|upalio|restartan|palio|gasio} [komp|racunalo]
+{kako|jel} {stoji|dise|se drzi} {komp|racunalo|disk|ram|memorija}
+{sto|sta} {mi trosi|trosi|jede|zauzima} {ram|procesor|memoriju|najvise rama|najvise memorije|toliko rama|cpu}
+{pokazi|reci|daj} [mi] {stanje sustava|info o kompu|specifikacije|potrosnju rama|zauzece diska|stanje memorije|opterecenje procesora}
+{je li|jel} {disk|ram|procesor|cpu|memorija} {pun|na sto posto|opterecen|zauzet|pri kraju}
+{imam li|jel imam|ima li} [jos] {mjesta|dovoljno mjesta|dovoljno rama|slobodnog mjesta|prostora} [na disku|za igru|na kompu]
+
+; ---------- chance ----------
+@coin
+<baci|baci|okreni|zavrti|flipaj> [mi] {novcic|novcic|kovanicu|coin|paru|kunu|euro u zrak|novcic u zrak}
+{glava ili pismo|pismo glava|glava pismo|bacanje novcica|novcic|coin flip|bacamo novcic|pismo ili glava odluci|novcic nek odluci}
+{neka|nek} {odluci|odlucuje} novcic
+
+@dice
+<baci|baci|rolaj|zavrti|bacaj|kotrljaj> [mi] [jednu|dvije|tri|$n10|par] {kocku|kocku|kockicu|kockicu|kocke|kockice|kocki|kockica}
+{kockica|kocka|bacanje kocke|baci d20|kockice za jamb|bacanje kockica|rolaj d20|baci d6|kockice molim}
+<baci|rolaj> [mi] {kockice za jamb|kocku za covjece ne ljuti se|kocku od dvadeset|kockice za monopoly|kockice za drustvenu igru}
+
+@random_num
+<daj|reci|izaberi|odaberi|generiraj|izvuci|smisli> [mi] {[neki] broj|nasumican broj|random broj|slucajan broj|bilo koji broj|jedan broj|nasumicni broj|neki random broj} [{izmedu|od} $num {i|do} $big]
+{random|nasumican|slucajan|nasumicni} broj [do $num|od $num do $big|izmedu $num i $big]
+broj {od $num do $big|izmedu $num i $big|izmedju $num i $big|do $big}
+<odaberi|izaberi|izvuci> [mi] broj {do $num|od jedan do deset|od $num do $big}
+{pogodi|zamisli|smisli} [neki] broj [od $num do $big|izmedu $num i $big]
+{loto|lutrija} {broj|brojevi}
+
+@choose
+$x ili $x
+{odaberi|izaberi|biraj|reci|odluci|presudi} [mi] [izmedu|izmedju|sam] $x {ili|i} $x
+{odaberi|izaberi|biraj|odluci} [mi] {jedno|sam|umjesto mene|nasumicno|za mene} $x ili $x [ili $x]
+{sto|sta} {je bolje|da odaberem|da uzmem|da biram|preporucas|ti je draze|bi ti|bi ti odabrao|da napravim} $x ili $x
+{da|hocu li|da li da|trebam li|jel da} {uzmem|jedem|pijem|kupim|gledam|igram|obucem|biram} $x ili $x
+{sto|sta} {da jedem|da gledam|da igram|da pijem|da kupim|da kuham|da slusam|da obucem|da radim} $x ili $x
+{pomozi mi|ne mogu se} {odluciti|odlucit|izabrat} [izmedu] $x {ili|i} $x
+{idem|da idem|da idemo|hocemo li|ajmo} {na more|u kino|van|doma|na pivo|u teretanu|u grad|na kavu|autom|vlakom|pjeske} ili {ostajem doma|na planinu|u kazaliste|spavat|na rucak|busom|autobusom|biciklom|ostati doma|u kafic|u setnju}
+$x ili $x {odluci|sto kazes|sta mislis|odaberi|tvoj izbor|biraj ti|brzo}
+{crvena|plava|crna|bijela|zelena} ili {crvena|plava|crna|zuta|siva}
+{ici|ostati|uciti|spavati|trenirati|kuhati} ili {ostati|ici|igrati|gledati film|naruciti hranu|odmarati}
+
+@joke
+{ispricaj|reci|kazi|daj|baci|izvali} [mi] [ti] {vic|vic|salu|foru|neki vic|nesto smijesno|jos jedan vic|dobar vic|neku foru|kakav vic|jos koji vic|neku salu|vic o plavusama|vic o programerima|mudroliju|crnohumorni vic}
+{znas li|znas|imas li|imas|jel znas} {koji|neki|kakav|ti|dobar} {vic|dobar vic|foru|salu|vic za mene}
+{nasmij|razveseli|oraspolozi|nasmijavaj|razvedri} me [malo|molim te|brzo]
+{vic|vic molim|vic dana|sala|fora dana|neki vic|jos jedan vic|daj jos jedan vic|budi smijesan|budi duhovit|hocu vic|trebam se nasmijat|treba mi dobar vic|treba mi smijeh}
+
+; ---------- small talk ----------
+@greet
+{bok|cao|hej|ej|pozdrav|zdravo|halo|haj|hej ti|bog|alo|oj|o bok|bokic|hello|haj haj|zdravo svima} [bagley|bagley|stari|majstore|prijatelju|brate|buraz|legendo|druze|svima]
+{dobro jutro|dobar dan|dobra vecer|dobro vece|jutro|vecer|jutar|pozdrav svima|dobar dan zelim} [bagley|svima|stari|brate|druze|ljudino]
+{hej|ej|bok|cao} {tu sam|vratio sam se|evo me|ja sam|jesi tu|jesi budan|ima koga}
+{jesi tu|jesi li tu|jesi li tamo|cujes li me|cujes me|bagley|bagley jesi tu|bagley cujes li me|halo bagley}
+
+@bye
+{laku noc|bok bok|cao cao|adio|vidimo se|cujemo se|dovidenja|dovidjenja|doviđenja|pozdrav odlazim|zbogom|do sutra|do videnja|ajde bok|ajde cao|aj bok|idem spavat|idem spavati|odoh spavat|idem ca|bok idem|odoh ja|idem ja|do sljedeceg puta|vidimo se sutra|cujemo se sutra|sutra se vidimo|laku noc i lijepo spavaj|lijepo spavaj|laku nocic} [bagley|stari|brate|majstore|svima|legendo]
+{odoh|idem} {ja|sad|polako} {spavat|doma|kuci|leci} [laku noc|bok|cao]
+{to je sve|gotovi smo} za {danas|sad} [hvala|bok]
+
+@thanks
+{hvala|hvala|fala|hvala puno|hvala lijepa|puno hvala|zahvaljujem|tenks|thx|fala ti|hvala ti puno|hvala najljepsa|hvala lijepo|hvala na pomoci|velika hvala|hvala bogu na tebi|najljepsa hvala|stvarno hvala|ti si zlato hvala|to je to hvala|super hvala|odlicno hvala|ok hvala|e hvala|hvala ti ko bratu|hvala od srca|cijenim to|ziv bio} [bagley|bagley|stari|majstore|brate|legendo|prijatelju|puno|kralju]
+
+@who
+{tko|ko} si [ti|ti|zapravo|bagley|uopce|to ti]
+{kako se|kako ti se} {zoves|zoves ti|ono zoves} [bagley|opet]
+{sto|sta} si {ti|ti zapravo|ti uopce|zapravo}
+{jesi li|jesi|jel si|da li si} {ti|ti neki} {robot|umjetna inteligencija|covjek|ziv|stvaran|program|siri|ai|chatgpt|pravi|zena ili musko|musko ili zensko|bot|racunalo}
+{tko|ko} te je {napravio|stvorio|programirao|smislio|izmislio|kodirao}
+{tko|ko} {ti je|je tvoj} {tata|sef|autor|tvorac|kreator|gazda|vlasnik}
+{koliko} {imas godina|si star}
+{odakle|od kud|otkud} {si|dolazis} [ti]
+{koje|kako} {ti je|glasi} {ime|tvoje ime}
+{predstavi se|reci nesto o sebi|pricaj o sebi|koja si ti osoba|kakav si ti lik|reci mi nesto o sebi|opisi se|predstavi se molim te|gdje zivis|gdje se nalazis|sta si ti|jesi li pametan|jesi li ti ona siri}
+{zasto se zoves|od kud ti ime} bagley
+
+@help
+{sto|sta} {sve|sve|jos|zapravo} {znas|mozes|umijes|radis} [raditi|napraviti|napravit|radit|ti]
+{sto|sta} {mozes|znas} {napraviti|raditi|radit|uciniti} [za mene|na kompu|sve]
+{pomoc|pomozi|pomozi mi|help|upute|naredbe|komande|popis naredbi|popis komandi|sve naredbe|help me|treba mi pomoc|trebam pomoc|pomagaj|mogucnosti|sve mogucnosti} [molim|molim te]
+{koje|kakve} {naredbe|komande|funkcije|mogucnosti|opcije} {imas|znas|razumijes|postoje|podrzavas}
+{kako te|kako da te} {koristiti|koristim|upotrebljavam|koristi}
+{cemu|za sto|za sta} {sluzis|si dobar|si koristan|te mogu koristiti}
+{sto|sta} {te mogu|mogu te|ti mogu} {pitati|pitat|reci|traziti}
+{sto|sta} {mogu|smijem} {reci|pitati|traziti od tebe}
+{pokazi|objasni|reci} [mi] {sto znas|sto mozes|kako radis|kako te koristiti|naredbe|sto sve mozes}
+{kako|na koji nacin} {funkcioniras|radis|ovo funkcionira|ti radis}
+{daj mi|reci mi} {primjer|neki primjer|par primjera|prijedlog} [naredbe|sto da te pitam]
+
+@how
+{kako si|kako ide|kako je|sta ima|sto ima|sta ima novo|kako si danas|sta radis|sto radis|kak si|kako zivot|kako ste|kako si mi|ca ima|kako stoje stvari|jesi dobro|jesi li dobro|kako se osjecas|sta mai|sto ima novoga|kak je|kako ti ide|sve ok|jesi ok|kako si spavao|sta se radi|sto se radi|kako raspolozenje|sta ima kod tebe|kako si jutros|kako si veceras|sto ima kod tebe} [bagley|bagley|stari|brate|danas|majstore|druze|ti]
+{bok|ej|hej|cao} {kako si|sta ima|sto ima|kako ide|kako je}
+
+@praise
+{bravo|svaka cast|super si|odlican si|genijalan si|zakon si|najbolji si|kralj si|legendo|legenda si|car si|dobar rad|odlicno|sjajno|bravo ti ga|pametan si|bas si pametan|bas si dobar|svida mi se kako radis|ti si genije|volim te bagley|obozavam te|ludo|odlicno napravljeno|dobro si to napravio|bravo sine|kapa dolje|jako dobro|super|top|mrak|extra|ekstra|cool|savrseno|to je to bravo|odlican posao|dobar decko|sviđas mi se|svidas mi se|dobro radis|mocan si|zlato si|predobar si|ti si car} [bagley|bagley|stari|majstore|brate|legendo]
+
+@insult
+{glup si|glupi si|budalo|idiot si|kretenu|kreten si|debilu|debil si|mrzim te|nisi normalan|ne vrijedis nista|nemas pojma|nemas veze s mozgom|ti si smece|smece si|los si|lose radis|nista ne radis|katastrofa si|uzas si|glupane|glupsone|dosadan si|zivciras me|ides mi na zivce|siri je bolja|siri je bolja od tebe|nista ne razumijes|totalno si beskoristan|ti si najgori|najgori si|jadan si|suti|zavezi|zacepi|zacepi vise|umukni|odjebi|jebi se|u kurac|goni se|ma daj zavezi|ti si budala|glup si ko stup|glup si ko top|tupav si|spor si|lijen si|retardiran si|konju|majmune|magarce} [bagley|bagley|vise|stvarno|skroz|brate|glupi]
+
+@yes
+{da|da da|daa|moze|aha|naravno|svakako|potvrdujem|potvrdi|tako je|slazem se|jasno|ok|okej|okay|u redu|dobro|vazi|jesam|jest|je|hocu|zelim|samo naprijed|napravi to|ucini to|kreni|izvoli|daj|ajde|ajde moze|ajde da|sigurno|siguran sam|sigurna sam|jasno da da|da molim|da molim te|da hvala|yes|yep|jep|dada|jes|dakako|apsolutno|obavezno|da siguran sam|da ugasi|da napravi to|sta cekas|hajde|moze moze|fino|definitivno|tocno|tocno tako|upravo tako|sto da ne} [bagley|brate|stari|slobodno]
+
+@no
+{ne|ne ne|nee|nemoj|nikako|odustani|odustajem|ipak ne|prekini|otkazi|nema veze|nema veze ipak|pusti to sad|zaboravi|zaboravi to|cancel|stani nemoj|ne hvala|ne zelim|necu|ne moze|nista|stop nemoj|bolje ne|ma ne|ma nemoj|ma zaboravi|nije to|krivo|pogresno|nisam to mislio|nisam to rekao|nisam to htio|nope|no|ne ne nemoj|odbij|ne dolazi u obzir|jok|ni slucajno|ne trazim to|nemoj to raditi|nemoj sad|ne sad|ne jos|pusti ipak|predomislio sam se|predomislila sam se} [bagley|brate|stari|hvala]
+
+@repeat
+{ponovi|ponovi to|opet|opet to|opet isto|jos jednom|jos jedanput|ponovno|ponovo|isto|isto to|napravi to opet|napravi isto|ponovi zadnje|ponovi zadnju naredbu|jos jednom to|ajde opet|isto to opet|ponovi molim te|sto si rekao|sta si rekao|sta|molim|kako molim|nisam cuo|nisam te cuo|reci opet|reci jos jednom|mozes ponoviti|ponovi sto si rekao|daj opet|ko prije|kao prije|kao i prije|isto kao prije} [bagley|molim te|brate]
+
+@more
+{jos|jos malo|jos malko|jos mrvicu|jos toga|jos jos|jos vise|vise|malo vise|jos dodaj|jos mi daj|daj jos|daj jos malo|jos jednom toliko|jos toliko|nije dovoljno|jos nije dovoljno|to je premalo|premalo|jos nesto malo|puno vise|jos dosta|jos za nijansu|mrvu vise|nastavi tako|jos jace|jos ide} [molim te|brate|ajde]
+
+@less
+{manje|malo manje|jos manje|puno manje|previse|to je previse|ma previse je to|mrvicu manje|smanji to malo|nesto manje|manje manje|malo previse|ipak malo manje|ne toliko|ne tako puno|ne toliko puno|daj manje|mrvu manje|za nijansu manje|pretjerao si|to je malo previse} [molim te|brate|ajde]
+
+@undo
+{vrati|vrati to|vrati to nazad|vrati nazad|vrati natrag|vrati kako je bilo prije|vrati na staro|vrati na prijasnje|ponisti|ponisti zadnje|ponisti to|ponisti zadnju naredbu|ponisti zadnju radnju|vrati kako je bilo maloprije|undo|korak nazad|ctrl z|vrati jedan korak|ne to vrati|vrati na prethodno stanje|vrati sve kako je bilo|kako je bilo prije|vrati sto si napravio|vrati promjenu} [molim te|brate|ajde|odmah]

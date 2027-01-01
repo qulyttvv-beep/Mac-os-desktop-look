@@ -1,0 +1,407 @@
+; English sentences with nothing in them for Bagley to do. Templates like en.txt.
+
+$s = {he|she|he|she|my brother|my sister|my boss|my dad|my mom|my neighbour|the teacher|my friend|a colleague|the doctor|the waiter|my uncle|grandma|grandpa|my wife|my husband|my girlfriend|my boyfriend|the guy next door|the plumber|our coach|the president|the owner|john|anna|mark|kate|my cousin|the manager|my roommate|some guy|a stranger|the driver|the landlord|the dog|the cat}
+$s1 = {i|i|i|we|we|they|you}
+$ago = {yesterday|today|this morning|last night|last week|last year|two days ago|recently|on friday|on saturday|last summer|a while ago|earlier|last month|over the weekend|as a kid|once|again|finally|by accident|in the end|while waiting|in march|at noon}
+$past = {bought a new car|bought new shoes|sold the old bike|went to work|came home late|forgot the keys|forgot a bag on the train|lost a wallet|found a phone in the grass|fell asleep on the couch|broke a glass|broke the window with a ball|passed the exam|failed the exam|slipped on the ice|fell off the bike|cooked lunch|made soup|ate a whole pizza|drank too much coffee|fixed the washing machine|washed the car|opened a restaurant|opened a small shop|opened the door slowly|closed the shop|closed the door|closed the deal|turned off the lights|turned off the stove|turned on the heater|turned right at the church|turned left at the corner|turned thirty|lit a candle|locked the front door|locked the bike|locked the keys in the car|unlocked the gate|turned up late|turned down the offer|turned up at the party uninvited|dimmed the lights|read a novel|wrote a book|watched the game|watched the stars|played the violin|played football in the park|played chess with grandpa|sang in the choir|ran a marathon|swam to the island|drove all night|travelled to japan|worked until midnight|studied for finals|waited for the bus|missed the train|missed the flight|met an old friend|had a fight with my brother|got fired|got a raise|changed jobs|changed the oil|changed a diaper|moved to london|got married in june|broke an arm|got sick|went to the doctor|had a tooth pulled|took a pill|took a photo of the sunset|took pictures at the wedding|won at cards|lost the bet|won a medal|scored a goal|threw out the old lamp|planted a tree|mowed the lawn|caught a fish|fed the cat|walked the dog|adopted a puppy|painted the wall|painted the bedroom blue|assembled a wardrobe|sent the package|got a letter|signed the contract|paid the electricity bill|borrowed some money|returned a book to the library|broke the fridge|plugged in the cables|reset the router|restarted his career|woke up early|had a strange dream|dreamed about the ocean|sneezed three times|made the whole class laugh|baked bread|learned to cook|quit smoking|quit the job|quit school|started training|started a band|started a fire|dropped out of college|parked left of the building|cut costs|increased sales|raised three kids|raised the rent|lowered the blinds|lifted weights|clicked the wrong link|recorded a song|wrote down her number|cancelled the trip|cancelled the wedding|deleted all the photos|dusted the shelves|cleaned the kitchen|emptied the dishwasher|emptied his pockets|hid the present|asked for help|told the truth|lied all along|wound the old clock|bought a new keyboard|bought a monitor|bought an umbrella|shut down the factory|shut the door in my face|shut the project down|skipped breakfast|skipped class|skipped the queue|grew a beard|came back from the beach|pressed the wrong button|got stuck in traffic|got stuck in the elevator|went to the dentist|went to a concert|went to the beach|was sick|was in the hospital|was tired|called the police|called a mechanic|climbed a mountain|saw a bear|saw an accident|heard a strange noise|heard loud music from the bar|noticed the mistake|took my advice|ran away from home|got an a in maths|got a parking ticket|found out the secret|made up a story|put the baby to sleep|slept at work|filled up the tank|finished the project|started a diet|learned the song by heart|changed the password|connected with nature|booked a hotel|set the table|set off for paris|set the record|sent flowers|mentioned the weather|ordered sushi|spilled coffee on the laptop|left the music on all night|left the window open|left the headphones on the train}
+$pres = {is late for work|hates fish|is learning chinese|sleeps all day|is looking for a job|is selling the house|plays the piano|plays football on sundays|drives too fast|cooks really well|snores like a bear|lives in germany|works in a bank|works night shifts|has pneumonia|thinks everybody is wrong|cries all the time|talks too much|never listens|wants a dog|is afraid of the dark|travels the world|is writing a thesis|does judo|drinks too much coffee|watches soaps|starts school in the fall|has a birthday on friday|has a new girlfriend|cant swim|arrives on sunday|likes loud music|never opens the door|always leaves the lights on|always turns the heating off|is closing the shop|is opening a bakery|is always half an hour late|does nothing all day|plays the lottery|eats only vegetables|is allergic to nuts|is learning the drums|keeps changing his mind|forgets every reminder|has a deep voice}
+$i1 = {im late for work|i dont like fish|im learning chinese|im looking for a new job|i play the piano|i cant swim|im cooking lunch|i work in a bank|i have a fever|im scared of spiders|im flying to vienna tomorrow|im writing a paper|i do boxing|i drink too much coffee|im watching a show|im waiting for the bus|im going to the gym|im going to the dentist|its my birthday on friday|i have no time|i have no money|i have an exam on monday|i have a meeting this afternoon|i have too much work|im eating a salad|i dont understand maths|i dont trust him|i cant sleep|i love winter|i love the rain|i love my job|i hate crowds|i hate getting up early|im planning a trip|im saving for a car|im learning to drive|im cleaning my room|im doing the dishes|im taking the dog to the vet|i need a holiday|i need help with physics|i need new shoes|i need a hug|i need advice|im thinking about moving|im thinking about life|i want to be a pilot|i want to learn guitar|i want to change jobs|im sick|im tired|im hungry|im thirsty|im sad|im happy|im nervous|im angry|im home alone|im at work|im at school|im on the bus|im at the beach|im in love|im unemployed|im ready for the trip|im bored|im cold|im hot|i feel sick|im sorry|my tooth hurts|my stomach hurts|my knee hurts|my back hurts|my feet hurt|i have a sore throat|my nose itches|my nose is running|im freezing|im sweating|i have no idea what to do|i dont feel like studying|i dont feel like working|i cant wait for summer|i cant wait for the weekend|i could go for a coffee|i want a burger|im sleepy|i miss my ex|i miss my old school|i regret everything|i feel lonely|i got nothing done today|i think im lost}
+$thing = {a coffee|a loaf of bread|gas|a flat in london|the new iphone|a playstation|a concert ticket|a flight to rome|a dog|a car|a house by the sea|a dentist|a litre of milk|a tesla|a bicycle|a wedding dress|a ring|a wedding|a drivers licence|a gym membership|a new kitchen|a graphics card|a laptop|winter tyres|a kilo of gold|bitcoin|electricity|an hour of tutoring|a haircut}
+$whodid = {invented the telephone|invented the light bulb|discovered america|discovered penicillin|wrote romeo and juliet|painted the mona lisa|won the world cup|won the champions league|won yesterday|won the oscar|was tesla|was napoleon|was the first man on the moon|built the pyramids|played in titanic|is the richest man in the world|is the best player in the world|is the tallest man alive|is the president of france|is the prime minister|is the mayor of london|composed the moonlight sonata|directed gladiator|ate the last cookie|left the lights on|bought twitter|owns nike|killed kennedy|shot jr}
+$which = {the capital of france|the capital of canada|the capital of turkey|the capital of australia|the biggest city in europe|the longest river in the world|the highest mountain|the largest ocean|the smallest country|the fastest animal|the fastest car|the best movie of all time|the best phone|the hardest sport|the meaning of life|the reason for the war|your favourite movie|your favourite city|the best book|the healthiest fruit|the chemical symbol for gold|the hardest mineral|the right way to live|the recipe for lasagna|the most famous painting|the prettiest island|the most popular game|the most expensive city|the best university|the main ingredient in beer|the population of china|the boiling point of water|the speed of light}
+$howto = {bake bread|make pizza|learn to drive|learn english|get rid of a wine stain|lose weight fast|lose weight|fix a leaky faucet|fix a bike|fold a paper plane|make money|save money|ask a girl out|break up with my boyfriend|tie a tie|repot a plant|open a can without an opener|open a bottle of wine|open a jar|open a business|close a business|put out a fire|start a fire|start a car with a dead battery|turn off the gas|lock a bike|connect a washing machine|change a light bulb|change a flat tyre|boost my immune system|lower my stress|lower my blood pressure|raise a child|increase my height|calculate my taxes|write a resume|write a love letter|cook rice|boil an egg|clean a carpet|train a dog|stop biting my nails|quit smoking|survive college|sleep better|fall asleep fast|become a programmer|become a pilot|find a job|find true love|file a complaint|grow tomatoes|make pancakes|bake a cake without eggs|build a website|program a game|draw a horse|play the ukulele|play the guitar|dance the waltz|drive a stick shift|ride a scooter|hack wifi|straighten my hair|solve a rubiks cube|meditate|finish school|get citizenship|win at chess|be happy|pass a drug test|get over someone|skip rocks|whistle}
+$whyw = {is the sky blue|is the sea salty|is grass green|do cats purr|do dogs bark|do people lie|do we dream|do we sneeze|does it rain when i wash my car|is the night dark|do we have weekends|is everything so expensive|is electricity expensive|is the train late|do i have a headache|cant i sleep|do birds fly|do stars shine|is blood red|is life hard|doesnt he love me|does nobody listen to me|is the cafe so loud|did the titanic sink|did the war start|did the dinosaurs die|does ice float|do leaves turn yellow|do kids love candy|is my computer slow|is my game lagging|does my pc get so hot|does my internet keep dropping|is my phone broken|wont my car start|did rome fall|are flights cancelled|am i losing my hair|are summer days longer|are you always late|are you like this|are you so slow}
+$concept = {quantum physics|a black hole|inflation|a blockchain|photosynthesis|democracy|gravity|artificial intelligence|love|happiness|dna|entropy|gdp|a mortgage|a recession|diabetes|a migraine|empathy|sarcasm|a metaphor|a noun|a verb|an adjective|a derivative|an integral|an atom|a molecule|a supernova|a volcano|a tsunami|an earthquake|evolution|karma|an api|an algorithm|a compiler|recursion|a mitochondrion|the roman empire|the renaissance|a proverb|the meaning of life}
+$home = {the lights|the light|the kitchen light|the lights in the living room|the bedroom lights|the hallway light|the ac|the air conditioner|the heating|the heater|the tv|the television|the oven|the stove|the boiler|the lamp|the car|the engine|the washing machine|the vacuum|the fan|the kettle|the christmas lights|the fireplace|the grill|the hairdryer|the playstation|the xbox|my phone|the router|the modem|the server|the garden camera|the sprinklers|the robot vacuum|the dishwasher|the water|the gas|the security system|the house alarm|the coffee machine|the headlights}
+$opn = {the door|the front door|the garage|the garage door|the fridge|the wardrobe|the blinds|the curtains|a can|the bottle|the wine|a beer|the gate|the umbrella|the safe|the box|the package|the letter|your mouth|your eyes|your book on page five|a bank account|a business|the jar|the trunk|the sunroof|the drawer}
+$person = {my mom|my dad|my sister|my brother|anna|mark|my boss|the professor|my grandma|my girlfriend|my boyfriend|the team|a colleague|the neighbour|the doctor|my husband|my wife|a friend|the landlord|john}
+$lang = {english|german|italian|french|spanish|japanese|latin|russian|chinese|croatian|polish|korean}
+$animal = {dog|cat|elephant|spider|snake|shark|whale|rabbit|horse|parrot|octopus|ant|bee|dolphin|lion|bear|chicken|cow|giraffe|penguin|turtle|owl|butterfly|mosquito}
+
+@unknown
+$s1 $past
+$s1 $past $ago
+$ago $s1 $past
+$s $past
+$s $past $ago
+$s1 {never|just|almost|already|accidentally|really} $past
+{i think|i heard|i hope|they told me|it seems|apparently|rumor has it} $s $past
+{did you know that|remember when|guess what|yesterday i dreamt that} $s $past
+$s $pres
+$s $pres {and i dont|and its annoying|and we are proud|as usual|because of me|and nobody cares}
+{my|our} {son|daughter|teacher|friend|neighbour} $pres
+$i1
+$i1 {today|really|again|for a long time now|you know|and i dont know why|so im nervous|and thats it|since this morning|all week|right now|actually}
+{well|so|and|but|look|listen|ugh|honestly|man} $i1
+{how much} {does|do|would|did} $thing {cost|cost these days|cost in the us}
+{how long} {is|does|do|was|does it take} {the movie|the game last|a flight to new york take|pregnancy last|a degree take|a trip to mars take|puberty last|to boil an egg|the flu last|the ski season|the warranty|delivery take|the titanic|a giraffe pregnant}
+{how} {old|tall|heavy|long|deep|far away|fast} is {tom cruise|the eiffel tower|an elephant|the nile|the ocean|the moon|a cheetah|the universe|mount everest|my grandpa|messi|the sun}
+{how many} {legs|teeth|bones|hearts|eyes|lives|babies} does a $animal have
+{how many} {people|countries|planets|languages|states|islands|members} {are there|live} in {the world|china|the european union|the solar system|london|our class|america|the usa}
+{how many} {calories|carbs|grams of sugar|grams of protein} {are in|does|in} {an apple|a burger|a coke|an egg|a banana|a beer|a sandwich|chocolate|bread}
+{how much} {water|sleep|money|flour|sugar|time} {do i need|should i use|is enough} {for pancakes|per day|for a cake|for a happy life|for the trip|per person}
+who $whodid
+who {will win the election|lives in that house|stole my pencil|rang the bell|left me a message|is there|has the key|is coming to the party|is to blame|can help me with maths|is at the door|ate my lunch|let the dogs out}
+{what|whats|what is|which is} $which
+{what is|whats|what are|explain|define|describe} $concept
+{what does} $concept mean
+{explain} {to me|briefly|simply|like im five} $concept
+{what do you think} {about|of} {politics|me|my girlfriend|the new song|people|artificial intelligence|yourself|crypto|this outfit|life after death|my story|his behaviour|the war|school|my haircut|love}
+why $whyw
+{do you know|any idea|tell me|i wonder} why $whyw
+{how to|how do i|how can i|how do you|whats the best way to|teach me to|help me|is it hard to} $howto
+{how do you say|how do you spell|how do you pronounce|whats the word for} {cat|thank you|i love you|dog|love|bread|good day|merry christmas|window|cucumber} in $lang
+{translate} {this|this text|the sentence|this song|hello|the document|the word window|the word life|this message} {to|into} $lang
+{where} {do penguins live|did the plane disappear|do bananas grow|can i learn to dance|is my other sock|can you buy happiness|is atlantis|does coffee grow|are my glasses|are my keys|did you put the remote|are my socks|is my charger|are we going tomorrow|did he go|is waldo|did i park the car|were you last night}
+{when} {did the second world war start|did the war end|did the titanic sink|does croatia play|is the new season coming out|does gta 6 come out|was nikola tesla born|did michael jackson die|are we having coffee|are you coming home|do the guests arrive|does the game start|are you coming back|was the eiffel tower built|will it be done|will i get rich|does the bus leave|is the last tram|did the first iphone come out|is he coming}
+{is it true that|is it possible that|what if} {dogs see colours|the earth is flat|they are watching us|robots take over the world|there is no air|the moon is made of cheese|i never come back|i fail the exam|cats have nine lives|aliens exist|i get fired|she leaves me|this is all a dream}
+{can|may|should} {dogs eat chocolate|kids drink coffee|i eat raw eggs|i sleep with wet hair|i drive without a licence|you travel without a passport|i drink milk after fish|i leave work early|you freeze this|i sue my neighbour}
+{whats the difference between|what is the difference between|compare} {a dog and a wolf|a sea and an ocean|men and women|coffee and tea|a virus and a bacteria|love and a crush|weather and climate|sound and light|a laptop and a computer|a guitar and a bass}
+{send|text|message|email|reply to|forward this to|write to} $person [that im late|that im on my way|that i love him|right away|a message|an email|the picture|my location]
+{send|write} {an email|a message|a text|a tweet|a letter} {to $person|on discord|on whatsapp to $person}
+{call|phone|ring|dial|facetime} {$person|a taxi|the police|an ambulance|the fire department|a plumber|the bank|the office} [on speaker|now|tomorrow|for me]
+{write|compose|draft|make up} [me] {a poem|an essay|a paper|a resume|a cover letter|a story|a speech|some code|a script|my homework|a birthday card|a review|a title|a song|lyrics} [about {spring|love|the war|the sea|dogs|me|life|my country}|for {school|work|a birthday|a wedding|college}]
+{order|book|buy|pay|reserve|get me} {a pizza|a taxi|an uber|food|a table for two|a hotel|a flight to paris|movie tickets|the electricity bill|flowers|new sneakers|sushi|takeout|a gift for mom|a plane ticket|bread and milk|some groceries}
+{install|uninstall|download|update|crack|remove} {$app|the drivers|an antivirus|a game|a movie|all programs|that program|the new version|linux|a virus|a torrent|gta 6|my drivers}
+{delete|erase|destroy|wipe} {all files|everything on my pc|my pictures|my browsing history|system32|windows|the whole disk|all my emails|the database|that message|my account|everything on the usb stick|the d drive|the registry|the messages|that contact|my documents|this file}
+{format|partition|defragment|clone} {the disk|the c drive|the usb stick|the hard drive|the sd card|the ssd|my computer}
+{print|scan|copy|zip|rename|move|unzip|save|paste|share|upload} {the document|the picture|this file|the folder|this page|the receipt|all pictures to the usb stick|this text|the pdf|the presentation|the spreadsheet|the report}
+{turn on|turn off|switch on|switch off|turn up|turn down|start|stop} $home
+{turn|switch} $home {on|off|down|up}
+$home {on|off}
+{open|close|unlock|lock|shut} $opn
+{open|close} the window {its stuffy in here|it smells|its cold|im cold|in the bedroom|theres a draft|in the kitchen|its raining|to let some air in|of the car|please its freezing}
+{lock|unlock} {the bike|the car|the flat|the house|the garage|the front door|the door|the safe|my phone|the locker|the basement|the gate|the office|the doors}
+{restart|reset|reboot} {the router|the modem|my phone|the server|my life|the watch|the tv|the playstation|the boiler|$app|the game|my password|the odometer|the internet}
+{turn off|cut} {my brain|my phone|the water|the power|the gas|the fire|the internet at home|the car alarm|the engine|the lights in the kitchen}
+{let|leave} {me go|me be|me alone|the water running|the dog out|it be|my brother in|go of me|the cat in}
+{give me} {money|advice|a kiss|a glass of water|peace|strength|a reason|a hand|five bucks|a cake recipe|an answer|one more chance|a break|the phone|a coffee|something to eat}
+{put|throw|take|drop|raise|move|bring} {the glass on the table|the pot on the stove|your hands up|your hands off me|your feet off the table|on dry socks|the flag|the ball|the trash outside|money in the account|the book on the shelf|the kid to bed|the jacket on the hanger|salt in the soup|the anchor|the laundry in the washer|the shoes in the closet|the butter in the fridge|the dog to the vet}
+{hide|kill|wake|connect|replace|change|skip|stop} {yourself|the mosquito|the spider|the baby|the dots|the pipes|the strings|the tyre|the diaper|the sheets|that part of the story|the car|the train|the bleeding|time|the gift|the villain|the fly|the batteries in the remote|the subject}
+{record|film|edit|speed up|cut} {my screen as a video|a video|the gameplay|my voice|the conversation|a podcast|the movie|a song|the call|the clip}
+{play|lets play} [with me] {chess|tic tac toe|a guessing game|a quiz|cards|hangman|twenty questions|hide and seek|rock paper scissors|truth or dare|a word game}
+{sing|draw|paint|dance|compose|perform} [me] {something|a song|a cat|a dragon|a house|a sunset|a bedtime story|a logo|a portrait|a ballet|a serenade|happy birthday}
+{read|summarize|correct|proofread|check|analyze|review} [me] {the news|my messages|my emails|this text|the book|the grammar|the article|my homework|the contract|the blood test|the spelling|my code|the table|the last message}
+{add|put} {a meeting|a birthday|an event|the dentist} {to|in} {the calendar|my schedule|my planner}
+{recommend|suggest|give me|i need|do you have} {a good movie|a good book|a lunch recipe|a gift idea|some advice|a diet|a workout plan|an idea for a date|a good restaurant in london|a name for my dog|a nickname|a good show|a hairdresser}
+{do you|dont you} {like pizza|like cats|have a brother|have a girlfriend|have kids|have a soul|have feelings|want to go to the beach|cry|dream|cook|dance|swim|fly|love me|like rain|sleep|have friends|have parents|have pets|lie|keep secrets|believe in god|believe in ghosts}
+{whats|what is} {your favourite colour|your favourite food|your favourite movie|your star sign|your hobby|your favourite song|your biggest wish|your fear|your favourite sport|your flaw|your religion}
+{the rain|the snow|the wind|the fog|the sun|the storm|the hail} {destroyed the vineyard|has been going on for three days|bothers me when driving|buried the village|woke me up|knocked down a tree|burned my shoulders|ruined our trip|closed the road}
+{the battery|the batteries} {in my phone|in the car|in my watch|in the remote|in the toy} {died|drains fast|are empty|doesnt last|is new|need replacing|is swollen}
+{the screen|the speaker|the camera|the microphone|the charger|the keyboard} {of my phone|on the tv|on my tablet|in the car} {is cracked|is broken|died|drives me nuts|crackles|is expensive}
+{the alarm|the bell|the siren|the timer} {in the car|at the bank|at school|in the shop|on the oven|at the neighbours|in the building} {rang all night|drove me crazy|is broken|went off|was false|keeps ringing|plays for no reason}
+{the sound|the volume|the voice|the noise|the echo} of {the engine|the concert|the sea|the neighbours|the wind|the bell|the waves|the planes|the drill|the kids} {calms me|is unbearable|wakes me up|is strange|scares me|is beautiful|bothers me|comes from the basement}
+{the music|the song|the concert|the dj|the band} {at the wedding|in the cafe|on the radio|last night|at the neighbours|in the elevator|at the party} {was great|was excellent|was too loud|made me cry|is stuck in my head|went on till dawn|was awful}
+{the window|the wall|the table|the roof|the floor} {is dirty|is broken|needs washing|is old|leaks|cracked|wont close|overlooks the sea|creaks}
+time {flies|is money|heals all wounds|is relative|is running out|waits for nobody|to go|passes so quickly|to grow up}
+{i have|i dont have} {time|time for you|too much time|enough time|a problem|a question|a feeling|an idea|a plan|stage fright|any luck|rights|cash|patience|the nerve}
+{the game|the match|the show} {was hard|takes too long|annoys me|is boring|was cancelled because of the rain|is the best this year|starts at eight|is better than the movie}
+{the movie|the show|the book|the play|the episode} {is boring|was excellent|is three hours long|has a bad ending|was good|is too long|is about the war|starts at eight|put me to sleep|is on tonight}
+{my computer|my pc|my laptop} {is slow|died|gets hot|belongs to my brother|is at the repair shop|wont start|is ten years old|sounds like a vacuum cleaner|stutters in games|is dusty|was expensive|needs a cleaning}
+{the restaurant|the shop|the store|the cafe|the bank|the post office|the pharmacy|the museum} {opens at eight|closes at nine|is closed on sundays|is full of people|is expensive|is around the corner|is open until midnight|has no air conditioning|is closed for the holidays}
+{asd|asdf|qwer|jkl|hahaha|haha|hehe|lol|xd|hmm|hmmm|aaaa|bla bla|blah blah blah|lalala|brrr|mmm|oops|uff|ouch|wow|oh|omg|oh my god|oh well|well|so|test|test test|testing one two three|sdfghj|xcvb|ghjk|fdsa|dfg|mnb|wtf|pfff|eh|oho|really|seriously|for real|are you kidding me|no kidding|whatever|who cares|not bad at all|interesting|i see|makes sense|good to know|huh|what|why|when|where|how come|and|but why|says who|maybe|perhaps|i guess|dunno|i dont know|no idea}
+{so|and|but|ok} {what now|now what|what about it|then what|what do you mean|why|why not|you|when|where|who|not again|how so|me|them|whats so funny}
+{i cant|i dont know how to|i dont want to|i shouldnt|i have to|i need to|i would like to|i plan to|i forgot to} $howto
+{tomorrow|the day after tomorrow|on friday|next week|in the evening|this weekend|in summer} {we are going to the beach|i have an exam|guests are coming|im moving|im travelling|school starts|im working|its my birthday party|im seeing the dentist|there is a match|we have rehearsal|is prom|will be crazy|we leave early}
+{at|in} the {park|school|cinema|cafe|shop|gym|office|hospital|library|museum|train|bus|restaurant|church|village|zoo|basement|bathroom|yard|forest|garage} {it was crowded|there was nobody|we laughed|its cold|something happened|i saw the teacher|a pipe burst|there are mice|my sister works|we waited for two hours|theres no room|its quiet}
+{the|a} $animal {ate my sandwich|sleeps on the bed|ran away|lives in the jungle|bit me|is staring at me|eats everything|has babies|is faster than a man|likes it warm|is in the garden|scared me}
+{today|tomorrow|yesterday} {is a beautiful day|is the day|is not my day|was a bad day|is a holiday|is sunday so im sleeping in|there is no school|there is no electricity|the city was packed|prices are falling|everything went wrong}
+{people|kids|the neighbours|parents|students|tourists|politicians} {are loud|always lie|love the sea|come in the summer|are protesting|are late|dont understand|spend too long in front of screens|complain about the noise|close the windows|buy too much|dont read}
+{honestly|really|well|trust me|i swear} {i dont know|i have no idea|i dont care|it makes no sense|its all stupid|it was terrible|it was great|nobody knows|it is what it is|it was a long time ago}
+{is|are|was|were} {there life on mars|the shop open|he your brother|you serious|we there yet|the soup ready|the kids asleep|dinner ready|the earth round|aliens real|you hungry|you married|it worth it|she pretty}
+; sentences written one by one
+this is the best coffee i ever had
+i have to confess something
+i will never forgive you
+im looking out of the window and thinking
+they closed the school because of the snow
+open your eyes and look around
+speak louder grandma i cant hear you
+calm down
+the bulb in the bathroom went out
+pneumonia is dangerous
+they kicked me off the team
+give me my money back
+i transferred him the money
+the left wing is injured
+my left shoe hurts
+the maximum speed is seventy
+i waited for him for half an hour
+i have practice at seven
+wake me up inside
+wake up my heart
+he reminds me of someone
+the kitchen timer is broken
+i bought myself a new watch
+how many hours do you work
+my birthday is in may
+i will lose weight by christmas
+weathermen are always wrong
+warm milk helps with a cough
+i failed the driving test twice
+the frog turned into a prince
+im looking for the meaning of life
+they searched his apartment
+everything on instagram is fake
+bus tickets got more expensive
+ive been to london twice
+a page in the book is torn
+my passport expired
+he took off his jacket and sat down
+music was playing in the background
+the universe is infinite
+the city is full of tourists
+he plays bass in a band
+the rock concert was cancelled
+a locked door is a sign
+the baby sleeps through the night
+a new beginning a new life
+i dropped out of university
+whose turn is it to take the bins to the street
+i took a selfie with messi
+i cant read my lecture notes
+the die is cast
+a coin in the fountain brings luck
+whats your phone number
+sooner or later he will find out
+the joke he told wasnt funny
+i have no words to thank you
+im too stupid for maths
+if only i were rich
+can we be friends
+dont leave me
+he had to repeat a year
+one more round and then home
+little by little
+wheres the exit of this building
+want to go for a coffee
+will he ever come
+i told you a hundred times
+whats happening over there
+what do i tell my girlfriend
+i have to go to the bathroom
+how do i get rid of ants in the kitchen
+whats that movie with the ship called
+how time flies
+whos the crazy one here
+im going to eat
+im going to college
+im flying to america in march
+the bill please
+merry christmas everyone
+enjoy your meal
+congratulations on graduating
+my dog is called rex
+our class is going to vienna
+physics is hard
+my english homework
+do my homework
+how many pages does the book have
+name animals starting with m
+which county is that in
+describe your day
+tell me a bedtime story
+tell me the truth
+give me the lottery numbers and we split it
+who am i
+am i crazy
+do you think i will make it
+will there be a war
+do aliens exist
+why do i exist
+nobody loves me
+im having a panic attack
+can i take two aspirins
+the windshield of my car is cracked
+the traffic light is broken
+the tram derailed
+a truck is blocking the road
+the neighbour sings in the bathroom
+the elevator is out of order
+the toilet is clogged
+the grass is too high
+bees are disappearing
+the dog barks at the mailman
+the horse runs across the field
+the emperors new clothes
+the early bird catches the worm
+where theres a will theres a way
+the papers are full of bad news today
+the price of oil is rising
+the bank blocked my card
+pensions are too low
+we are moving to a bigger flat
+my pillow is too hard
+the cake didnt rise
+the milk went bad
+the ice cream melted
+the wine is sour
+this hangover is killing me
+i play tennis on sundays
+the sea was cold
+the suitcase got lost
+my gloves are wet
+the shirt is wrinkled
+her eyes are green
+my heart is pounding
+shes seven months pregnant
+the kids are playing in the sand
+grandpa is watching the news
+my sister is getting married
+love is blind
+he doesnt answer my texts
+i forgave her
+i dream about her every night
+we were on a break
+the volume of a sphere
+the brightness of the stars at night
+the dark side of the moon is my favourite
+he plays the next song on the piano every evening
+she turned the music down when he entered
+they muted the microphones in the parliament
+the computer was invented a long time ago
+the window seat was taken
+the desktop of my teacher is a mess
+chrome plating is expensive
+a discord between the two families
+steam came out of the kettle
+the word excel is a verb
+i saw a fox in the garden
+an apple a day keeps the doctor away
+shuffle the cards
+deal the cards
+pass me the salt
+hold my beer
+mind the gap
+keep the change
+turn the page
+break a leg
+hold the door
+watch your step
+close but no cigar
+open sesame
+sleep is for the weak
+lock and load
+shut the front door thats amazing
+time out
+next in line please
+play it safe
+drop dead gorgeous
+quiet please the exam has started
+the quiet kid in class
+a dark and stormy night
+light as a feather
+bright future ahead
+the bright side of life
+mute swans are white
+silence is golden
+the alarm didnt wake me up this morning so i was late
+remind me why i married you
+reminds me of my childhood
+do you remember our first date
+who set off the alarm
+timer is broken on the microwave
+what time do you get up
+what time does the bakery open
+what time is the game
+what day is trash day
+how is your mother
+how was school
+how are the kids
+hows the weather affecting the crops
+i lost my notes
+note that the shop closes early
+take note of his behaviour
+the screenshot he sent me was fake
+restart is the name of the festival
+a sleep study costs a lot
+the shutdown of the government
+he logged out of life
+sign the papers
+sign me up
+sign here please
+empty promises
+the empty glass on the table
+trash talk is not cool
+empty the washing machine
+take the garbage to the curb
+empty the dishwasher
+roll the dough
+roll up the windows
+flip the pancake
+flip the burger
+toss the salad
+random people keep adding me
+the number you have dialed is not available
+pick a card
+choose wisely
+pick up the kids
+pick me up at the airport at five
+drive me home
+take me home country roads
+map out a plan
+the map is outdated
+direct me to the manager
+navigate the bureaucracy
+visit your grandmother
+go to your room
+go to school
+go to hell and back
+go home youre drunk
+search the house
+search party for the missing hiker
+look for my keys
+look up at the sky
+find my phone
+find my keys
+find a cure for cancer
+play dead
+play with the dog
+play fair
+stop the car
+stop the train
+stop crying
+stop following me
+pause for thought
+skip the small talk
+skip lunch
+the previous owner left it here
+last christmas i gave you my heart
+connect four is a fun game
+disconnect the battery of the car
+pair of socks
+pair programming is hard
+charge the phone
+charge him with murder
+how much do you weigh
+how much wood would a woodchuck chuck
+how many friends do you have
+convert to christianity
+half of my life is over
+add salt to taste
+add me on facebook
+divide and conquer
+subtract nothing
+the square root of all evil
+wiki leaks scandal
+youtube is ruining my kids
+im a youtuber
+google is a big company
+google fired half the team
+open a savings account
+open mic night at the pub
+settings of the washing machine
+where can i change money
+where can i change a baby
+i want to change my name
+i want to change the world
+change is good
+change your clothes
+change the baby
+equal rights for all
+equalizer is a good movie with denzel washington
+bass fishing is relaxing
+i caught a bass
+treble hook
+rock climbing
+rock paper scissors

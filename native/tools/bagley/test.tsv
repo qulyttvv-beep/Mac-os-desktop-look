@@ -1,0 +1,529 @@
+# Bagley's test set, written by hand before the templates of gen.py existed and never used
+# to choose training data. language <tab> intent (or intents, with |) <tab> sentence.
+# "unknown" = nothing here for Bagley to do.
+hr	app_open	otvori mi chrome
+hr	app_open	ajde upali discord
+hr	app_open	pokreni spotify molim te
+hr	app_open	daj otvori onaj blender
+hr	app_open	prebaci me na visual studio code
+hr	app_open	otvorii stim
+hr	app_open	hocu igrat minecraft
+hr	app_open	vrati me na discord
+hr	app_open	mos mi upalit obs
+hr	app_open	treba mi kalkulator
+hr	app_open	otvoti krom
+hr	app_open	Otvori Fotošop!
+hr	app_open	di mi je word otvori ga
+hr	app_open	aj mi pokreni kerbal
+en	app_open	open up spotify for me
+en	app_open	launch steam
+en	app_open	can you start photoshop
+en	app_open	switch to chrome
+en	app_open	bring up the calculator
+en	app_open	opne discord
+en	app_open	i wanna play rocket league
+en	app_open	go back to vs code
+hr	app_close	zatvori chrome
+hr	app_close	ugasi discord
+hr	app_close	ubij spotify
+hr	app_close	zatvori ovaj prozor
+hr	app_close	izadi iz steama
+hr	app_close	ne treba mi vise word zatvori ga
+hr	app_close	gasi taj obs
+hr	app_close	ugasi mi ovu igru
+en	app_close	close chrome
+en	app_close	quit spotify
+en	app_close	kill discord
+en	app_close	close this window
+en	app_close	exit photoshop please
+hr	app_hide	sakrij discord
+hr	app_hide	makni mi chrome s ekrana
+hr	app_hide	skloni spotify
+hr	app_hide	sakrij sve osim ovoga
+en	app_hide	hide slack
+en	app_hide	hide everything except this
+hr	close_all	zatvori sve programe
+hr	close_all	pogasi sve aplikacije
+hr	close_all	zatvori sve sto je otvoreno
+en	close_all	close everything
+en	close_all	quit all my apps
+hr	show_desktop	pokazi mi desktop
+hr	show_desktop	daj radnu povrsinu
+hr	show_desktop	spusti sve prozore
+hr	show_desktop	sve minimiziraj
+en	show_desktop	show me the desktop
+en	show_desktop	minimize everything
+hr	win_left	stavi prozor lijevo
+hr	win_left	chrome na lijevu polovicu ekrana
+hr	win_left	zalijepi ovo na lijevu stranu
+en	win_left	snap this to the left
+en	win_left	move the window to the left half
+hr	win_right	prebaci prozor desno
+hr	win_right	ovo desno na pola ekrana
+en	win_right	put this window on the right
+en	win_right	right half please
+hr	win_full	povecaj prozor preko cijelog ekrana
+hr	win_full	rasiri ovo
+hr	win_full	maksimiziraj
+en	win_full	make this full screen
+en	win_full	maximise the window
+hr	win_min	spusti ovaj prozor
+hr	win_min	minimiziraj ovo
+en	win_min	minimize this
+hr	vol_set	stavi zvuk na 30
+hr	vol_set	glasnoca na pedeset posto
+hr	vol_set	zvuk na pola
+hr	vol_set	pojacaj zvuk na 80
+hr	vol_set	zvuk do kraja
+hr	vol_set	nek bude 15 posto glasnoce
+en	vol_set	set the volume to 45
+en	vol_set	volume at half
+en	vol_set	turn it up to 70 percent
+en	vol_set	max volume
+hr	vol_up	pojacaj malo
+hr	vol_up	glasnije
+hr	vol_up	nis ne cujem pojacaj
+hr	vol_up	digni zvuk
+hr	vol_up	povecaj glasnocu
+hr	vol_up	pojačaj zvuk
+en	vol_up	turn it up
+en	vol_up	louder please
+en	vol_up	crank up the volume
+hr	vol_down	stisaj
+hr	vol_down	malo tise molim te
+hr	vol_down	preglasno je
+hr	vol_down	smanji zvuk
+hr	vol_down	spusti glasnocu za 10
+en	vol_down	turn the volume down
+en	vol_down	it's too loud
+en	vol_down	lower the sound a little
+hr	mute	iskljuci zvuk
+hr	mute	ugasi zvuk
+hr	mute	mutaj
+hr	mute	bez zvuka
+en	mute	mute
+en	mute	kill the sound
+en	mute	silence the computer
+hr	unmute	vrati zvuk
+hr	unmute	upali zvuk nazad
+hr	unmute	odmutaj
+en	unmute	unmute
+en	unmute	turn the sound back on
+hr	mic_mute	ugasi mikrofon
+hr	mic_mute	iskljuci mi mikrofon
+hr	mic_mute	ugasi mic
+hr	mic_mute	stisaj mikrofon da me ne cuju
+en	mic_mute	mute my mic
+en	mic_mute	turn off the microphone
+hr	mic_unmute	upali mikrofon
+hr	mic_unmute	ukljuci mikrofon nazad
+en	mic_unmute	unmute my microphone
+en	mic_unmute	mic on
+hr	bright_set	svjetlina na 40
+hr	bright_set	stavi osvjetljenje na sto posto
+hr	bright_set	stavi brightness na pola
+en	bright_set	set brightness to 25
+en	bright_set	screen brightness to maximum
+hr	bright_up	posvijetli ekran
+hr	bright_up	povecaj svjetlinu
+hr	bright_up	pretamno mi je pojacaj ekran
+en	bright_up	make the screen brighter
+en	bright_up	increase brightness
+hr	bright_down	smanji svjetlinu
+hr	bright_down	potamni malo ekran
+hr	bright_down	ekran mi je presvijetao
+en	bright_down	dim the screen
+en	bright_down	lower the brightness a bit
+hr	dark_on	upali tamni nacin
+hr	dark_on	stavi dark mode
+hr	dark_on	prebaci na tamnu temu
+en	dark_on	turn on dark mode
+en	dark_on	switch to the dark theme
+hr	dark_off	ugasi dark mode
+hr	dark_off	vrati na svijetlu temu
+hr	dark_off	upali light mode
+en	dark_off	turn dark mode off
+en	dark_off	switch to light mode
+hr	bt_on	upali bluetooth
+hr	bt_on	ukljuci mi blutut
+en	bt_on	turn bluetooth on
+hr	bt_off	iskljuci bluetooth
+hr	bt_off	ugasi blutut
+en	bt_off	disable bluetooth please
+hr	hp_on	spoji slusalice
+hr	hp_on	povezi mi airpodse
+en	hp_on	connect my headphones
+en	hp_on	pair with my airpods
+hr	hp_off	odspoji slusalice
+hr	hp_off	diskonektaj airpodse
+en	hp_off	disconnect the headphones
+hr	battery	koliko jos baterije imaju slusalice
+hr	battery	jesu li mi pune slusalice
+hr	battery	kolko je mis pun
+en	battery	how much battery do my headphones have
+en	battery	airpods battery
+hr	play	pusti glazbu
+hr	play	nastavi svirat
+hr	play	ajde pusti muziku
+en	play	resume the music
+en	play	play
+hr	pause	pauziraj
+hr	pause	zaustavi pjesmu
+hr	pause	stani s muzikom
+en	pause	pause the music
+en	pause	stop playing
+hr	next	sljedeca pjesma
+hr	next	preskoci ovu
+hr	next	daj drugu pjesmu
+hr	next	skipaj
+en	next	next song
+en	next	skip this one
+hr	prev	vrati prethodnu pjesmu
+hr	prev	pusti onu prije
+en	prev	previous track
+en	prev	go back a song
+hr	now_playing	koja je ovo pjesma
+hr	now_playing	sto svira
+hr	now_playing	tko ovo pjeva
+en	now_playing	what song is this
+en	now_playing	who sings this
+hr	timer_set	timer na 10 minuta
+hr	timer_set	stavi stopericu na pola sata
+hr	timer_set	odbroji 45 sekundi
+hr	timer_set	setaj tajmer 5 min
+hr	timer_set	mjeri 12 minuta za jaja
+en	timer_set	set a timer for 20 minutes
+en	timer_set	start a 5 minute timer
+en	timer_set	count down from 3 minutes
+hr	alarm_set	probudi me sutra u 7
+hr	alarm_set	postavi alarm za pola osam
+hr	alarm_set	budilica u 6 i 15
+hr	alarm_set	navij alarm za 8 ujutro
+en	alarm_set	wake me up at 6:45
+en	alarm_set	set an alarm for 9 am
+en	alarm_set	alarm at half past seven
+hr	remind_set	podsjeti me za sat vremena da izvadim ves
+hr	remind_set	podsjeti me u 18 na trening
+hr	remind_set	za 15 minuta mi reci da ugasim pecnicu
+hr	remind_set	nemoj da zaboravim sutra kupit kruh podsjeti me
+en	remind_set	remind me in 20 minutes to check the oven
+en	remind_set	remind me to call mum at 5
+en	remind_set	don't let me forget the meeting at 3
+hr	timer_list	koji su mi timeri upaljeni
+hr	timer_list	koliko je jos ostalo na timeru
+hr	timer_list	pokazi podsjetnike
+en	timer_list	show my timers
+en	timer_list	what alarms do i have
+hr	timer_cancel	makni timer
+hr	timer_cancel	ponisti alarm
+hr	timer_cancel	obrisi sve podsjetnike
+en	timer_cancel	cancel the timer
+en	timer_cancel	delete my 7 o'clock alarm
+hr	time	koliko je sati
+hr	time	kolko je ura
+hr	time	reci mi tocno vrijeme
+en	time	what time is it
+en	time	got the time
+hr	date	koji je danas datum
+hr	date	koji je dan danas
+hr	date	jel danas cetvrtak
+en	date	what's the date today
+en	date	what day is it
+hr	days_until	koliko dana do bozica
+hr	days_until	kolko jos do ljeta
+hr	days_until	koliko ima do 15. travnja
+en	days_until	how many days until christmas
+en	days_until	how long till halloween
+hr	weather	kakvo je vrijeme
+hr	weather	hoce li kisa sutra
+hr	weather	koliko je stupnjeva vani
+hr	weather	treba li mi kisobran
+hr	weather	prognoza za split
+en	weather	what's the weather like
+en	weather	is it going to rain today
+en	weather	how cold is it outside
+en	weather	forecast for tomorrow
+hr	calc	koliko je 15 puta 8
+hr	calc	347 plus 89
+hr	calc	izracunaj 20 posto od 350
+hr	calc	podijeli 144 sa 12
+en	calc	what's 18 percent of 240
+en	calc	square root of 81
+en	calc	55 minus 19
+en	calc	12*7+3
+hr	convert	koliko je 10 milja u kilometrima
+hr	convert	100 fahrenheita u celzijuse
+hr	convert	pretvori 5 kila u funte
+hr	convert	koliko centimetara ima stopa
+en	convert	convert 30 inches to cm
+en	convert	how many cups in a liter
+en	convert	72 f in celsius
+hr	web_search	potrazi na internetu recept za gulas
+hr	web_search	guglaj najjeftinije gume
+hr	web_search	pronadi mi na webu kad igra dinamo
+en	web_search	search the web for cheap flights
+en	web_search	google how to tie a tie
+en	web_search	look up iphone prices
+hr	youtube	pusti queen na jutubu
+hr	youtube	nadi na youtubeu kako promijeniti gumu
+hr	youtube	pusti mi bohemian rhapsody
+en	youtube	play some jazz on youtube
+en	youtube	youtube cat videos
+en	youtube	play despacito
+hr	wikipedia	nikola tesla wikipedia
+hr	wikipedia	otvori wikipediju o drugom svjetskom ratu
+hr	wikipedia	sto wikipedija kaze o crnim rupama
+en	wikipedia	look up black holes on wikipedia
+en	wikipedia	wiki zagreb
+hr	maps	pokazi mi na karti osijek
+hr	maps	kako doci do zadra
+hr	maps	gdje je najblizi mcdonalds
+en	maps	directions to the airport
+en	maps	show paris on the map
+hr	site_open|app_open	otvori index.hr
+hr	site_open|app_open	otvori mi gmail
+hr	site_open	idi na stranicu njuskalo
+en	site_open|app_open	open reddit.com
+en	site_open|app_open	go to github.com
+hr	folder_open	otvori preuzimanja
+hr	folder_open	otvori mapu sa slikama
+hr	folder_open	gdje su mi dokumenti
+en	folder_open	open my downloads folder
+en	folder_open	show my documents
+hr	settings_open	otvori postavke
+hr	settings_open	postavke zvuka
+hr	settings_open	otvori wifi postavke
+en	settings_open	open display settings
+en	settings_open	take me to windows update
+hr	wall_set	stavi pozadinu ocean
+hr	wall_set	hocu svemir na pozadini
+hr	wall_set	prebaci wallpaper na neon city
+en	wall_set	change the wallpaper to space
+en	wall_set	set the background to islands
+hr	wall_next	promijeni pozadinu
+hr	wall_next	daj neku random pozadinu
+hr	wall_next	druga pozadina
+en	wall_next	next wallpaper
+en	wall_next	surprise me with a new wallpaper
+hr	wall_on	upali zivu pozadinu
+en	wall_on	turn the live wallpaper on
+hr	wall_off	ugasi pozadinu
+hr	wall_off	iskljuci animiranu pozadinu
+en	wall_off	stop the live wallpaper
+hr	eq_preset	ekvilajzer na vokal
+hr	eq_preset	stavi eq na flat
+en	eq_preset	set the equalizer to bass boost
+en	eq_preset	turn off the equalizer
+hr	bass_up	pojacaj bas
+hr	bass_up	vise basa
+en	bass_up	more bass
+hr	bass_down	smanji bas
+hr	bass_down	previse basa
+en	bass_down	less bass
+hr	lock	zakljucaj komp
+hr	lock	zakljucaj ekran idem na rucak
+en	lock	lock the screen
+en	lock	lock my pc
+hr	sleep	stavi komp na spavanje
+hr	sleep	uspavaj racunalo
+en	sleep	put the computer to sleep
+hr	restart	restartaj komp
+hr	restart	ponovo pokreni racunalo
+en	restart	reboot
+en	restart	restart the computer
+hr	shutdown	ugasi komp
+hr	shutdown	iskljuci racunalo
+hr	shutdown	gasi masinu idem spavat
+en	shutdown	shut down the pc
+en	shutdown	turn off my computer
+hr	signout	odjavi me
+hr	signout	odjavi se s racuna
+en	signout	log me out
+en	signout	sign out
+hr	trash_empty	isprazni smece
+hr	trash_empty	isprazni kos
+en	trash_empty	empty the trash
+en	trash_empty	clear the recycle bin
+hr	screenshot	slikaj ekran
+hr	screenshot	napravi screenshot
+en	screenshot	take a screenshot
+en	screenshot	capture my screen
+hr	note_add	zapisi kupiti mlijeko i jaja
+hr	note_add	dodaj u biljesku nazvat babu
+hr	note_add	zabiljezi da mi je ormaric 214
+en	note_add	note that the code is 4512
+en	note_add	add buy batteries to my notes
+hr	sysinfo	koliko rama trosim
+hr	sysinfo	kolko mi je zauzet disk
+hr	sysinfo	koliko je opterecen procesor
+hr	sysinfo	koliko dugo je upaljen komp
+en	sysinfo	how much free space do i have
+en	sysinfo	cpu usage
+hr	coin	baci novcic
+hr	coin	pismo ili glava
+en	coin	flip a coin
+hr	dice	baci kockicu
+hr	dice	baci dvije kocke
+en	dice	roll a dice
+hr	random_num	daj mi neki broj izmedu 1 i 50
+en	random_num	pick a number from 1 to 100
+hr	choose	pizza ili burek
+hr	choose	odaberi plavo ili zeleno
+hr	choose	sto da gledam seriju ili film
+en	choose	should i go with red or black
+en	choose	pick one tea or coffee
+hr	joke	ispricaj mi vic
+hr	joke	reci neku foru
+en	joke	tell me a joke
+en	joke	make me laugh
+hr	greet	bok
+hr	greet	cao bagley
+hr	greet	dobro jutro
+en	greet	hey bagley
+en	greet	good evening
+hr	bye	laku noc
+hr	bye	vidimo se
+en	bye	good night bagley
+hr	thanks	hvala ti
+hr	thanks	fala
+en	thanks	thanks a lot
+hr	who	tko si ti
+hr	who	kako se zoves
+hr	who	jesi ti pravi covjek
+en	who	who are you
+en	who	are you a robot
+hr	help	sto sve znas napraviti
+hr	help	kako ovo radi
+en	help	what can you do
+hr	how	kako si
+hr	how	sta ima
+en	how	how are you doing
+hr	praise	bravo majstore
+hr	praise	svaka cast
+en	praise	you're the best
+hr	insult	glup si ko noc
+hr	insult	nista ne znas
+en	insult	you are useless
+hr	yes	da
+hr	yes	moze
+en	yes	yes
+en	yes	go ahead
+hr	no	ne
+hr	no	odustani
+hr	no	nema veze
+en	no	never mind
+hr	repeat	ponovi
+hr	repeat	jos jednom
+en	repeat	do that again
+hr	more	jos malo
+en	more	a bit more
+hr	less	malo manje
+en	less	a bit less
+hr	undo	vrati kako je bilo
+hr	undo	ponisti to
+en	undo	undo
+hr	unknown	jucer sam bio kod bake na rucku
+hr	unknown	zasto je nebo plavo
+hr	unknown	kako da naucim svirat gitaru
+hr	unknown	boli me glava
+hr	unknown	koliko kosta novi iphone
+hr	unknown	tko je pobijedio na izborima
+hr	unknown	mrzim ponedjeljke
+hr	unknown	susjed opet buci busilicom
+hr	unknown	ugasio sam svjetlo u hodniku
+hr	unknown	profesorica nam je otkazala test
+hr	unknown	koja je razlika izmedu psa i vuka
+hr	unknown	zaboravio sam lozinku od maila
+hr	unknown	napisi mi sastavak o proljecu
+hr	unknown	hajduk je opet izgubio
+hr	unknown	trgovina se zatvara u 9
+hr	unknown	sanjao sam da letim
+hr	unknown	kako se kaze macka na njemackom
+hr	unknown	sto mislis o umjetnoj inteligenciji
+hr	unknown	mama me zvala tri puta
+hr	unknown	koliko nogu ima pauk
+hr	unknown	kupio sam nove slusalice
+hr	unknown	auto mi se pokvario na autocesti
+hr	unknown	je li zemlja ravna
+hr	unknown	trebam savjet oko cure
+hr	unknown	ovaj sat kasni deset minuta
+hr	unknown	otvorio se novi kafic u gradu
+hr	unknown	spavao sam samo tri sata
+hr	unknown	glasno su slavili cijelu noc
+hr	unknown	imam alergiju na prasinu
+hr	unknown	objasni mi kvantnu fiziku
+hr	unknown	zakljucao sam se vani
+hr	unknown	restoran je bio pun
+hr	unknown	procitao sam knjigu do kraja
+hr	unknown	pas mi je pojeo zadacu
+hr	unknown	zasto ljudi zijevaju
+hr	unknown	idemo u kino u subotu
+hr	unknown	prodajem stari bicikl
+hr	unknown	kako se pravi sarma
+hr	unknown	svida mi se tvoja frizura
+hr	unknown	baterija u autu je crkla
+hr	unknown	tko je izumio bluetooth
+hr	unknown	pozadina price je tuzna
+hr	unknown	asdfgh
+hr	unknown	a sta ako ne uspijem
+hr	unknown	prosli tjedan sam pobijedio na kocki
+hr	unknown	njegov glas je jako dubok
+hr	unknown	otkazali su mi let za pariz
+hr	unknown	budilica mi nije zvonila jutros
+hr	unknown	gdje si bio sinoc
+hr	unknown	sve mi je dosadno
+hr	unknown	koji je glavni grad australije
+hr	unknown	prevedi mi ovo na engleski
+hr	unknown	posalji poruku ani da kasnim
+hr	unknown	naruci mi pizzu
+hr	unknown	nazovi mamu
+hr	unknown	obrisi sve s diska
+hr	unknown	instaliraj fortnite
+hr	unknown	kako ugasiti pozar
+hr	unknown	ugasi svjetla u sobi
+hr	unknown	zakljucaj ulazna vrata
+hr	unknown	restart mi treba u zivotu
+hr	unknown	idem se istusirat
+hr	unknown	sestra mi je rodila blizance
+hr	unknown	ma neznam ni sam
+hr	unknown	cijeli dan sam za kompom i bole me oci
+en	unknown	my dog ate my homework
+en	unknown	why do cats purr
+en	unknown	i had pasta for lunch
+en	unknown	how tall is mount everest
+en	unknown	write me a poem about rain
+en	unknown	the store closes at nine
+en	unknown	she turned down the offer
+en	unknown	i couldn't sleep last night
+en	unknown	what is the meaning of life
+en	unknown	my phone battery died yesterday
+en	unknown	send an email to my boss
+en	unknown	call me an uber
+en	unknown	book a table for two
+en	unknown	how do magnets work
+en	unknown	he locked his keys in the car
+en	unknown	turn on the kitchen lights
+en	unknown	the window is broken
+en	unknown	i restarted my diet on monday
+en	unknown	explain recursion to me
+en	unknown	what's your favourite colour
+en	unknown	who won the world cup in 1998
+en	unknown	translate hello into french
+en	unknown	the volume of a cube
+en	unknown	it was a dark and stormy night
+en	unknown	next week i have exams
+en	unknown	format my hard drive
+en	unknown	delete all my files
+en	unknown	is it ok to eat eggs every day
+en	unknown	that film was way too long
+en	unknown	blah blah blah
+en	unknown	he plays the guitar really well
+en	unknown	open your mind
+en	unknown	i'm bored
+en	unknown	the movie starts at half past eight
+en	unknown	water boils at 100 degrees
+en	unknown	install python for me
+en	unknown	my back hurts
+en	unknown	what does gdp mean
+en	unknown	she is always late
+en	unknown	we should paint the house blue
