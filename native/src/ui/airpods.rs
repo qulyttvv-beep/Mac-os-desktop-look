@@ -255,17 +255,18 @@ impl Card {
         } else if !p.connected && self.link == Link::Done {
             self.turn(Link::Offer);
         }
-        match (self.pods.lid, p.lid) {
+        match p.lid {
             // shut again: the buds go back in, and the card with them
-            (Some(true), Some(false)) => {
+            Some(false) if self.out => {
                 self.out = false;
                 self.until = t + CLOSING as f64 + 0.35;
             }
-            (_, Some(true)) if !self.out => {
+            Some(true) if !self.out => {
                 self.out = true;
                 self.until = t + STAY;
                 self.gone = None;
             }
+            // (None: no bud in the case, or none that speaks)
             _ => {}
         }
         self.pods = p;
@@ -612,13 +613,12 @@ pub fn warm() {
 
 // ------------------------------------------------------------------ drawing
 /// The battery of the Mac: a green filling and a bolt while it charges, red when it is low.
-fn battery(p: &mut Paint, x: f32, cy: f32, c: Cell, fg: C) {
+fn battery(p: &mut Paint, x: f32, cy: f32, v: u8, charging: bool, fg: C) {
     let r = R::new(x, cy - 6.5, 25.0, 13.0);
     p.rrect_stroke(r.inset(0.5), 4.0, 1.0, fg.alpha(0.38));
     p.rrect(R::new(r.r() + 1.1, cy - 2.2, 1.5, 4.4), 0.75, fg.alpha(0.42));
-    let Some(v) = c.pct else { return };
     let room = r.inset(2.0);
-    let col = if c.charging {
+    let col = if charging {
         C::hex(if p.dark { "#30d158" } else { "#34c759" })
     } else if v <= 20 {
         C::hex(if p.dark { "#ff453a" } else { "#ff3b30" })
@@ -626,7 +626,7 @@ fn battery(p: &mut Paint, x: f32, cy: f32, c: Cell, fg: C) {
         fg
     };
     p.rrect(R::new(room.x, room.y, (room.w * v as f32 / 100.0).max(2.6), room.h), 2.3, col);
-    if c.charging {
+    if charging {
         // cut out of the filling, so that it can be read at any level
         let b = R::new(r.cx() - 6.0, cy - 8.0, 12.0, 16.0);
         p.svg(BOLT_EDGE, b, if p.dark { C::hex("#2c2c30") } else { C::hex("#ececef") });
@@ -639,13 +639,18 @@ const BOLT_EDGE: &str = r#"<svg viewBox="0 0 12 16"><path fill="currentColor" st
 /// A level with its battery beside it, the two together centred on `cx`.
 fn level(p: &mut Paint, cx: f32, cy: f32, c: Cell, size: f32, a: f32) {
     let th = Theme { dark: p.dark };
-    let text = c.pct.map(|v| format!("{v}%")).unwrap_or_else(|| "\u{2013}".into());
+    let Some(v) = c.pct else {
+        // nobody has said: no battery that looks empty
+        p.text_in("\u{2013}", R::new(cx - 20.0, cy - 10.0, 40.0, 20.0), size, 600, th.text2().alpha(a), Align::Center);
+        return;
+    };
+    let text = format!("{v}%");
     let w = p.gpu.measure(&text, size, 600).0;
     let x = cx - (w + 6.0 + 27.6) / 2.0;
-    p.text_in(&text, R::new(x, cy - 10.0, w + 4.0, 20.0), size, 600, if c.pct.is_some() { th.text() } else { th.text2() }.alpha(a), Align::Left);
+    p.text_in(&text, R::new(x, cy - 10.0, w + 4.0, 20.0), size, 600, th.text().alpha(a), Align::Left);
     let old = p.alpha;
     p.alpha = old * a;
-    battery(p, x + w + 6.0, cy, c, th.text());
+    battery(p, x + w + 6.0, cy, v, c.charging, th.text());
     p.alpha = old;
 }
 
@@ -871,6 +876,25 @@ fn preview(gpu: &Gpu, dir: &std::path::Path, only: &str) -> Result<()> {
             }
         })?;
     }
+    if only.is_empty() || only == "display" {
+        for dark in [true, false] {
+            // where it stands: over the Dock, in the middle of the main display
+            let name = format!("card-display-{}.png", if dark { "dark" } else { "light" });
+            let mut c = Card::new(sample(Shape::Tips), 380.0, false, 0.0);
+            (c.model, c.solid) = (true, 1.0);
+            run(&mut c, 2.7);
+            hud::sheet(gpu, &dir.join(name), 1280.0, 720.0, 1.5, dark, &mut |p| {
+                let th = Theme { dark: p.dark };
+                p.glass(R::new(-20.0, -20.0, 1320.0, 48.0), &Glass { tint: th.menu_tint(), frost: 0.8, shadow: 0.0, ..Glass::new(0.0) });
+                let dock = R::new(400.0, 720.0 - 6.0 - 62.0, 480.0, 62.0);
+                p.glass(dock, &Glass { tint: th.menu_tint(), frost: 0.5, shadow: 0.2, ..Glass::new(20.0) });
+                for i in 0..9 {
+                    generic_icon(p, R::new(dock.x + 8.0 + i as f32 * 52.0, dock.y + 7.0, 48.0, 48.0), ["Finder", "Mail", "Music", "Notes", "Photos", "Maps", "Books", "Clock", "Settings"][i]);
+                }
+                sheet(p, 640.0 - WIDTH / 2.0, dock.y - GAP - height(&c.pods), &c, look(Shape::Tips), true, &mut Hits::default());
+            })?;
+        }
+    }
     println!("written to {}", dir.display());
     Ok(())
 }
@@ -997,10 +1021,14 @@ mod tests {
         c.update(sample(Shape::Tips), c.last);
         to(&mut c, 7.0);
         assert!(c.stage == 1.0 && c.off == 0.0 && c.gone.is_none());
-        // buds in the ears, case shut in the pocket: nobody can say anything about the lid
+        // buds in the ears: nobody can say anything about the lid
         c.update(PodsInfo { lid: None, ..sample(Shape::Tips) }, c.last);
         to(&mut c, 9.0);
         assert!(c.stage == 1.0 && c.gone.is_none());
+        // one put back, and shut
+        c.update(PodsInfo { lid: Some(false), ..sample(Shape::Tips) }, c.last);
+        to(&mut c, 10.5);
+        assert!(c.stage == 0.0 && c.gone.is_some());
         // connected from the menu while the buds lie in the shut case
         let mut c = come(PodsInfo { lid: Some(false), connected: true, ..sample(Shape::Tips) });
         to(&mut c, 4.0);
