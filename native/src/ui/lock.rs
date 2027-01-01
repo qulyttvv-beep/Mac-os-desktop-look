@@ -1664,7 +1664,8 @@ impl Lock {
             }
             if std::mem::take(&mut self.draw_chips) {
                 let info = &self.info;
-                f.chips.draw(gpu, origin(f.at.chips), k, &mut |p| chips(p, svgs, info, t, icon))?;
+                let dim = veil(gpu, &m, f.at.chips, shade_for(gpu, &m));
+                f.chips.draw(gpu, origin(f.at.chips), k, &mut |p| chips(p, info, t, dim, icon))?;
             }
             if std::mem::take(&mut self.draw_foot) {
                 let v = View {
@@ -1678,11 +1679,12 @@ impl Lock {
                     hint: self.hint.0,
                     hover: self.hover,
                     press: self.press,
+                    veil: veils(gpu, &m, f.at.foot),
                 };
                 let hits = &mut self.hits;
                 hits.clear();
                 let corner = (f.at.foot.x, f.at.foot.y);
-                f.foot.draw(gpu, origin(f.at.foot), k, &mut |p| foot(p, svgs, &v, hits, corner))?;
+                f.foot.draw(gpu, origin(f.at.foot), k, &mut |p| foot(p, svgs, looks.disc.as_ref(), &v, hits, corner))?;
             }
         }
         if std::mem::take(&mut self.moved) {
@@ -1751,10 +1753,18 @@ float3 smooth_at(float2 w) {
   return l * s0.y + h * s1.y;
 }
 "#;
-/// P[0]: the display's part of the wallpaper.
+/// P[0]: the display's part of the wallpaper. Out of focus, so that nobody sees how small it is.
 const PICTURE: &str = r#"
 float4 fx(float2 uv, float2 p) {
-  float3 c = smooth_at(P[0].xy + uv * P[0].zw);
+  float2 sz; uBack.GetDimensions(sz.x, sz.y);
+  float3 c = 0; float n = 0;
+  for (int i = 0; i < 16; i++) {
+    float r = sqrt((i + .5) / 16.), a = i * 2.39996;
+    float w = exp(-r * r * 1.6);
+    c += smooth_at(P[0].xy + uv * P[0].zw + float2(cos(a), sin(a)) * r * 3.2 / max(sz, 1)) * w;
+    n += w;
+  }
+  c /= n;
   float l = dot(c, float3(.2126, .7152, .0722));
   c = lerp(l.xxx, c, 1.15) * .9;
   return float4(saturate(c + (hash12(p * 7.3) - .5) / 255.), 1);
@@ -1769,32 +1779,52 @@ float4 fx(float2 uv, float2 p) {
 }
 "#;
 /// The digits, cut from milky glass. uTex: how far the edge is (R, .5 = on it), P[0].x: the
-/// distance from black to white. P[1]: how milky, the shadow.
+/// distance from black to white, P[0].yz: where the digits begin and end. P[1]: the shadow, how
+/// round the edges are, how much they bend what is behind.
 const DIGITS: &str = r#"
 float sd(float2 uv) { return (uTex.SampleLevel(lin, uv, 0).r - .5) * P[0].x; }
 float3 behind(float2 uv) { return smooth_at(uMap.xy + uv * uMap.zw); }
 float4 fx(float2 uv, float2 p) {
   float2 e = 1 / uView.xy;
   float d = sd(uv);
-  float s = sd(uv - float2(0, 7) * e);
-  float sh = P[1].y * pow(saturate(1 - max(s, 0) / 30), 2.6);
-  float cov = saturate(.5 - d * uView.z);
-  if (cov <= 0) return float4(0, 0, 0, sh);
-  float2 g = float2(sd(uv + float2(1.3, 0) * e) - sd(uv - float2(1.3, 0) * e), sd(uv + float2(0, 1.3) * e) - sd(uv - float2(0, 1.3) * e));
+  float s = sd(uv - float2(0, 8) * e);
+  float sh = P[1].x * pow(saturate(1 - max(s, 0) / 34), 2.8);
+  float a = saturate(.5 - d * uView.z);
+  if (a <= 0) return float4(0, 0, 0, sh);
+  float2 g = float2(sd(uv + float2(1.6, 0) * e) - sd(uv - float2(1.6, 0) * e), sd(uv + float2(0, 1.6) * e) - sd(uv - float2(0, 1.6) * e));
   float2 n = g / max(length(g), 1e-3);
-  float t = saturate(1 + d / P[1].z);
+  // flat in the middle, round at the edge: there it bends what is behind
+  float t = saturate(1 + d / P[1].y);
   float m = 1 - sqrt(max(1 - t * t, 0));
-  float2 bend = -n * m * P[1].w * e;
-  float3 c = float3(behind(uv + bend * 1.15).r, behind(uv + bend).g, behind(uv + bend * .85).b);
+  float2 bend = -n * m * P[1].z * e;
+  float3 c = float3(behind(uv + bend * 1.2).r, behind(uv + bend).g, behind(uv + bend * .8).b);
   float l = dot(c, float3(.2126, .7152, .0722));
-  c = lerp(l.xxx, c, 1.6) * 1.2 + .05;
-  float3 body = lerp(c, 1, P[1].x * (1 - .35 * m));
-  float f = dot(n, normalize(float2(-.5, -.87)));
-  float rim = smoothstep(2.4, .3, abs(d + 1.1));
-  body *= 1 - .22 * m * saturate(.25 - f);
-  body += rim * (.6 * pow(saturate(f), 1.4) + .3 * pow(saturate(-f), 3));
-  float a = cov;
+  c = lerp(l.xxx, c, 1.7) * 1.15 + .06;
+  // full of light at the top, clearer further down
+  float y = saturate((uv.y - P[0].y) / (P[0].z - P[0].y));
+  float3 body = lerp(c, 1, lerp(.86, .58, y * y * (3 - 2 * y)) - .16 * m);
+  float f = dot(n, normalize(float2(-.45, -.89)));
+  // the light runs along the edge, and a little of it comes back on the far side
+  float edge = smoothstep(2.1, .4, abs(d + 1.0));
+  float glow = saturate(1 + d / 7) * saturate(-d);
+  body += glow * .12 * saturate(f) - glow * .16 * saturate(-f);
+  body = lerp(body, 1, edge * saturate(.16 + .8 * pow(saturate(f), 1.3) + .42 * pow(saturate(-f), 2.5)));
   return float4(saturate(body) * a, a) + float4(0, 0, 0, sh) * (1 - a);
+}
+"#;
+/// The round picture of the user, a little raised. P[0], P[1]: its colours.
+const DISC: &str = r#"
+float4 fx(float2 uv, float2 p) {
+  float2 q = uv * 2 - 1;
+  float r = length(q), a = saturate((1 - r) * uView.x * uView.z * .5 + .5);
+  float3 c = lerp(P[0].rgb, P[1].rgb, smoothstep(0, 1, uv.y + .08 * q.x));
+  float k = smoothstep(.5, 1, r);
+  float3 n = normalize(float3(q * k * 1.2, 1));
+  c += .16 * exp(-dot(q - float2(-.25, -.62), q - float2(-.25, -.62)) * 2.6);
+  c += .34 * pow(saturate(dot(n, normalize(float3(-.42, -.78, .45)))), 6) * k;
+  c *= 1 - .3 * k * saturate(dot(n.xy, float2(.3, .8)));
+  c += smoothstep(.945, .985, r) * (.12 + .4 * saturate(-q.y - .1 * q.x));
+  return float4(saturate(c) * a, a);
 }
 "#;
 fn soft(src: &str) -> String {
@@ -1803,7 +1833,7 @@ fn soft(src: &str) -> String {
 
 /// Compile the shaders ahead of time, from a quiet thread.
 pub fn warm() {
-    for s in [PICTURE, SHADE, DIGITS] {
+    for s in [PICTURE, SHADE, DIGITS, DISC] {
         warm_effect(&soft(s));
     }
 }
@@ -1821,16 +1851,34 @@ fn shade_for(gpu: &Gpu, m: &Mon) -> (f32, f32) {
     (lerp(0.12, 0.42, luma(0.06, 0.3)), lerp(0.24, 0.62, luma(0.68, 0.98)))
 }
 
+/// How much of the shade is over this rectangle of the display, and more on a light wallpaper:
+/// glass shows the wallpaper as it is, and white writing has to be read on it.
+fn veil(gpu: &Gpu, m: &Mon, r: R, dark: (f32, f32)) -> f32 {
+    let h = (m.rc.bottom - m.rc.top) as f32 / m.scale;
+    let y = r.cy() / h;
+    let shade = dark.0 * clamp(1.0 - y / 0.46, 0.0, 1.0).powf(1.5) + dark.1 * clamp((y - 0.5) / 0.5, 0.0, 1.0).powf(1.35) + 0.05;
+    let luma = gpu.backdrop_luma(m.rc.left as f32 + r.x * m.scale, m.rc.top as f32 + r.y * m.scale, r.w * m.scale, r.h * m.scale).unwrap_or(0.3);
+    clamp(shade + 0.4 * crate::util::smooth(clamp((luma - 0.3) / 0.45, 0.0, 1.0)), 0.0, 0.8)
+}
+
+/// The same for the card and for the field of the lower part.
+fn veils(gpu: &Gpu, m: &Mon, foot: R) -> (f32, f32) {
+    let dark = shade_for(gpu, m);
+    let at = |x: f32, y: f32, w: f32, h: f32| veil(gpu, m, R::new(foot.cx() - w / 2.0 + x, foot.y + y, w, h), dark);
+    (at(0.0, 24.0, 400.0, 78.0), at(0.0, foot.h - 122.0, 236.0, 38.0))
+}
+
 struct Looks {
     picture: Option<Effect>,
     shade: Option<Effect>,
     digits: Option<Effect>,
+    disc: Option<Effect>,
 }
 impl Looks {
     fn new(gpu: &Gpu) -> Looks {
         // the first two are small enough to be compiled on the spot; the digits wait for warm()
         // and are plain until then
-        Looks { picture: gpu.effect(&soft(PICTURE)).ok(), shade: gpu.effect(&soft(SHADE)).ok(), digits: gpu.effect_cached(&soft(DIGITS)) }
+        Looks { picture: gpu.effect(&soft(PICTURE)).ok(), shade: gpu.effect(&soft(SHADE)).ok(), digits: gpu.effect_cached(&soft(DIGITS)), disc: gpu.effect_cached(&soft(DISC)) }
     }
     fn picture(&self, p: &mut Paint, uv: [f32; 4]) {
         let r = R::new(0.0, 0.0, p.w, p.h);
@@ -1856,7 +1904,7 @@ impl Looks {
             (Some(fx), Some(d)) => {
                 let r = R::new(((w - d.w) / 2.0).round(), top, d.w, d.h);
                 let k = size / 190.0;
-                p.effect(r, fx, &[[RANGE, 0.0, 0.0, 0.0], [0.6, 0.3, 11.0 * k, 44.0 * k]], Some(&d.srv));
+                p.effect(r, fx, &[[RANGE, PAD / d.h, 1.0 - PAD / d.h, 0.0], [0.34, 11.0 * k, 46.0 * k, 0.0]], Some(&d.srv));
             }
             _ => {
                 let (glyphs, gw) = spread(p.gpu, &t.time, size);
@@ -1886,8 +1934,10 @@ fn spread(gpu: &Gpu, text: &str, size: f32) -> (Vec<(String, f32, f32)>, f32) {
 
 /// The distance to the edge that the texture can say, from one end to the other (DIPs).
 const RANGE: f32 = 64.0;
-/// The shape of the time as a texture: at every point how far the next edge is. One pixel for
-/// a DIP is enough for any display: distances can be enlarged without getting soft.
+/// The pixels of its texture for a DIP. Enough for any display: distances can be enlarged
+/// without getting soft.
+const FINE: f32 = 2.0;
+/// The shape of the time as a texture: at every point how far the next edge is.
 struct Digits {
     text: String,
     size: f32,
@@ -1899,10 +1949,10 @@ impl Digits {
     fn new(gpu: &Gpu, text: &str, size: f32) -> Option<Digits> {
         let (glyphs, w) = spread(gpu, text, size);
         let (w, h) = ((w + 2.0 * PAD).ceil(), (size * CAP + 2.0 * PAD).ceil());
-        let (pw, ph) = (w as u32, h as u32);
+        let (pw, ph) = ((w * FINE) as u32, (h * FINE) as u32);
         let off = gpu.offscreen(pw, ph).ok()?;
         let mut tex = None;
-        gpu.paint(&off.rt, pw, ph, (0.0, 0.0), 1.0, true, &mut |p| {
+        gpu.paint(&off.rt, pw, ph, (0.0, 0.0), FINE, true, &mut |p| {
             tex = unsafe { texture_of(p) };
             p.reset_transform();
             for (g, x, dy) in &glyphs {
@@ -1911,7 +1961,9 @@ impl Digits {
         });
         let px = unsafe { read(gpu, &tex?, pw, ph) }.ok()?;
         let cover: Vec<f32> = px.chunks_exact(4).map(|c| c[3] as f32 / 255.0).collect();
-        let d: Vec<u16> = distance(&cover, pw as usize, ph as usize).iter().map(|d| (clamp(d / RANGE + 0.5, 0.0, 1.0) * 65535.0) as u16).collect();
+        let mut d = distance(&cover, pw as usize, ph as usize);
+        even(&mut d, pw as usize, ph as usize);
+        let d: Vec<u16> = d.iter().map(|d| (clamp(d / FINE / RANGE + 0.5, 0.0, 1.0) * 65535.0) as u16).collect();
         unsafe {
             let desc = D3D11_TEXTURE2D_DESC { Width: pw, Height: ph, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_R16_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_IMMUTABLE, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..Default::default() };
             let init = D3D11_SUBRESOURCE_DATA { pSysMem: d.as_ptr() as _, SysMemPitch: pw * 2, SysMemSlicePitch: 0 };
@@ -1988,9 +2040,37 @@ fn distance(cover: &[f32], w: usize, h: usize) -> Vec<f32> {
     out.iter().zip(&inn).map(|(o, i)| o.max(0.0).sqrt() - i.max(0.0).sqrt()).collect()
 }
 
-/// The glass of the small things on the lock.
-fn pane(radius: f32, liquid: bool, bright: f32) -> Glass {
-    Glass { radius, band: 11.0, disp: if liquid { 20.0 } else { 0.0 }, frost: if liquid { 0.5 } else { 0.85 }, tint: C::white(0.1 + bright), rim: 1.0, shadow: 0.2, shadow_blur: 16.0, shadow_y: 5.0, opacity: 1.0, pointer: None }
+/// Every value a mean of itself and its neighbours: the light on an edge shows every step in it.
+fn even(d: &mut [f32], w: usize, h: usize) {
+    if w < 3 || h < 3 {
+        return;
+    }
+    for y in 0..h {
+        let row = &mut d[y * w..(y + 1) * w];
+        let mut before = row[0];
+        for x in 1..w - 1 {
+            let v = row[x];
+            row[x] = (before + 2.0 * v + row[x + 1]) / 4.0;
+            before = v;
+        }
+    }
+    let mut above = d[..w].to_vec();
+    for y in 1..h - 1 {
+        for x in 0..w {
+            let v = d[y * w + x];
+            d[y * w + x] = (above[x] + 2.0 * v + d[(y + 1) * w + x]) / 4.0;
+            above[x] = v;
+        }
+    }
+}
+
+/// The glass of the small things on the lock: as dark as what is around it (`veil`), then a
+/// little lighter.
+fn pane(radius: f32, liquid: bool, bright: f32, veil: f32) -> Glass {
+    let b = 0.1 + bright;
+    let a = 1.0 - (1.0 - veil) * (1.0 - b);
+    let c = b / a.max(0.001);
+    Glass { radius, band: 11.0, disp: if liquid { 20.0 } else { 0.0 }, frost: if liquid { 0.45 } else { 0.85 }, tint: C::new(c, c, c, a), rim: 1.0, shadow: 0.22, shadow_blur: 16.0, shadow_y: 5.0, opacity: 1.0, pointer: None }
 }
 fn words(p: &mut Paint, s: &str, r: R, size: f32, weight: u32, c: C, a: Align) -> f32 {
     p.text_in(s, r.off(0.0, 0.7), size, weight, C::black(0.25 * c.a), a);
@@ -2006,7 +2086,7 @@ fn left(sec: f64) -> String {
 }
 
 /// A row of small capsules below the clock: what waits, what runs down, the battery.
-fn chips(p: &mut Paint, _svgs: &Svgs, i: &Info, t: f64, icon: &mut dyn FnMut(&mut Paint, R, &str) -> bool) {
+fn chips(p: &mut Paint, i: &Info, t: f64, veil: f32, icon: &mut dyn FnMut(&mut Paint, R, &str) -> bool) {
     const H: f32 = 34.0;
     enum What<'a> {
         Note(&'a Note),
@@ -2051,7 +2131,7 @@ fn chips(p: &mut Paint, _svgs: &Svgs, i: &Info, t: f64, icon: &mut dyn FnMut(&mu
     let y = (p.h - H) / 2.0;
     for (what, a, b, wa, w) in row {
         let r = R::new(x, y, w.round(), H);
-        p.glass(r, &pane(H / 2.0, i.glass, 0.02));
+        p.glass(r, &pane(H / 2.0, i.glass, 0.03, veil));
         let mut at = r.x + 14.0;
         let c = C::white(0.95);
         match what {
@@ -2092,10 +2172,12 @@ struct View<'a> {
     hint: &'a str,
     hover: Option<Hit>,
     press: Option<Hit>,
+    /// how dark the shade is behind the card and behind the field
+    veil: (f32, f32),
 }
 
 /// The lower part: what plays, who is signed in, how to get in.
-fn foot(p: &mut Paint, svgs: &Svgs, v: &View, hits: &mut Hits<Hit>, corner: (f32, f32)) {
+fn foot(p: &mut Paint, svgs: &Svgs, disc: Option<&Effect>, v: &View, hits: &mut Hits<Hit>, corner: (f32, f32)) {
     let (w, h) = (p.w, p.h);
     let cx = w / 2.0;
     let mut hit = |r: R, a: Hit| hits.add(r.off(corner.0, corner.1), a);
@@ -2103,9 +2185,9 @@ fn foot(p: &mut Paint, svgs: &Svgs, v: &View, hits: &mut Hits<Hit>, corner: (f32
 
     // --- what plays
     if let Some(m) = &v.info.media {
-        let r = R::new(cx - 182.0, 24.0, 364.0, 78.0);
+        let r = R::new(cx - 200.0, 24.0, 400.0, 78.0);
         hit(r, Hit::Card);
-        p.glass(r, &pane(22.0, v.info.glass, 0.0));
+        p.glass(r, &pane(22.0, v.info.glass, 0.0, v.veil.0));
         let art = R::new(r.x + 13.0, r.y + 13.0, 52.0, 52.0);
         p.shadow(art, 11.0, 0.3, 10.0, 3.0);
         p.gradient_rrect(art, 11.0, C::hex("#ff6482"), C::hex("#e8264f"));
@@ -2136,9 +2218,14 @@ fn foot(p: &mut Paint, svgs: &Svgs, v: &View, hits: &mut Hits<Hit>, corner: (f32
     let ay = h - 212.0;
     let face = R::new(cx - 42.0, ay - 42.0, 84.0, 84.0);
     p.shadow(face, 42.0, 0.34, 22.0, 7.0);
-    p.gradient_rrect(face, 42.0, C::hex("#b9c4d6"), C::hex("#6d7a92"));
-    p.gradient_rrect(R::new(face.x + 7.0, face.y + 3.0, 70.0, 44.0), 22.0, C::white(0.3), C::white(0.0));
-    p.circle_stroke(cx, ay, 41.4, 1.2, C::white(0.4));
+    // a colour that belongs to the name
+    let hue = v.info.user.bytes().fold(5u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) as usize;
+    let (a, b) = [("#93b4e6", "#3f5fa8"), ("#a9a4ee", "#5a4fb0"), ("#84c9cf", "#2f7f8f"), ("#e8a0b4", "#a8486c"), ("#e9bd8d", "#ad6b3c"), ("#a9b6c8", "#566379")][hue % 6];
+    let (a, b) = (C::hex(a), C::hex(b));
+    match disc {
+        Some(fx) => p.effect(face, fx, &[[a.r, a.g, a.b, 1.0], [b.r, b.g, b.b, 1.0]], None),
+        None => p.gradient_rrect(face, 42.0, a, b),
+    }
     let initial: String = v.info.user.trim().chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
     p.text_in(&initial, face.off(0.0, 1.2), 38.0, 600, C::black(0.18), Align::Center);
     p.text_in(&initial, face, 38.0, 600, C::white(1.0), Align::Center);
@@ -2147,7 +2234,7 @@ fn foot(p: &mut Paint, svgs: &Svgs, v: &View, hits: &mut Hits<Hit>, corner: (f32
     // --- how
     let pill = R::new(cx - 118.0, h - 122.0, 236.0, 38.0);
     let s = on(Hit::Pill);
-    p.glass(pill, &pane(19.0, v.info.glass, [0.05, 0.12, 0.2][s]));
+    p.glass(pill, &pane(19.0, v.info.glass, [0.05, 0.12, 0.2][s], v.veil.1));
     p.rrect_stroke(pill, 19.0, 0.8, C::white(if s > 0 { 0.4 } else { 0.24 }));
     let (text, busy) = match v.busy {
         Some((what, _)) => (what, true),
@@ -2242,10 +2329,14 @@ fn preview(dir: &std::path::Path) {
     // one display as it looks once everything has settled, or on its way (how much of the covers, how much of the writing)
     let shot = |name: &str, m: Mon, day: f32, main: bool, info: &Info, busy: Option<(&'static str, f64)>, time: &Time, back: f32, face: f32, small: u32| {
         let (w, h) = ((m.rc.right - m.rc.left) as u32, (m.rc.bottom - m.rc.top) as u32);
-        let all = (5120.0f32, 1440.0f32);
-        if let Ok(o) = gpu.offscreen(640, 180) {
-            gpu.paint(&o.rt, 640, 180, (0.0, 0.0), 1.0, true, &mut |p| p.effect(R::new(0.0, 0.0, 640.0, 180.0), &paper, &[[day, 0.0, 2.0, 0.0]], None));
-            gpu.set_backdrop(640, 180, &o.read(&gpu), (0.0, 0.0), all);
+        // small, as the app has it: every pixel the mean of 4 x 4
+        let two = w == 2560;
+        let all = (if two { 5120.0 } else { w as f32 }, h as f32);
+        let (sw, sh) = (if two { 640 } else { 320 }, if two { 180 } else { (320 * h / w).max(8) });
+        if let Ok(o) = gpu.offscreen(sw * 4, sh * 4) {
+            gpu.paint(&o.rt, sw * 4, sh * 4, (0.0, 0.0), 1.0, true, &mut |p| p.effect(R::new(0.0, 0.0, p.w, p.h), &paper, &[[day, 0.0, if two { 2.0 } else { 1.0 }, 0.0]], None));
+            let (_, _, px) = shrink(&o.read(&gpu), sw * 4, sh * 4, 4);
+            gpu.set_backdrop(sw, sh, &px, (0.0, 0.0), all);
         }
         let Ok(off) = gpu.offscreen(w, h) else { return };
         let (uv, dark) = (backdrop_of(&gpu, &m), shade_for(&gpu, &m));
@@ -2264,7 +2355,8 @@ fn preview(dir: &std::path::Path) {
             }
             p.alpha = back;
             if info.live {
-                p.effect(all, &paper, &[[day, uv[0] * 2.0, uv[2] * 2.0, 0.0]], None);
+                let n = if two { 2.0 } else { 1.0 };
+                p.effect(all, &paper, &[[day, uv[0] * n, uv[2] * n, 0.0]], None);
             } else {
                 looks.picture(p, uv);
             }
@@ -2279,8 +2371,8 @@ fn preview(dir: &std::path::Path) {
                     p.translate(r.x, r.y + if i < 2 { -0.7 * rise } else { rise });
                     match i {
                         0 => looks.clock(p, time, digits.as_ref(), at.size),
-                        1 => chips(p, &svgs, info, now, &mut |_, _, _| false),
-                        _ => foot(p, &svgs, &View { info, busy, hello: true, hint: "", hover: None, press: None }, &mut Hits::default(), (0.0, 0.0)),
+                        1 => chips(p, info, now, veil(&gpu, &m, r, dark), &mut |_, _, _| false),
+                        _ => foot(p, &svgs, looks.disc.as_ref(), &View { info, busy, hello: true, hint: "", hover: None, press: None, veil: veils(&gpu, &m, r) }, &mut Hits::default(), (0.0, 0.0)),
                     }
                     p.reset_transform();
                 }
