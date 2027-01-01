@@ -279,13 +279,10 @@ impl Launchpad {
                 if sel == Some(slot) {
                     p.rrect(ir.inset(-10.0), 22.0, C::white(0.16));
                 }
-                p.squircle(ir.inset(s * 0.04).off(0.0, 2.0), C::black(0.12));
+                let look = art::Look { press: if pressed == Some(slot) { 1.0 } else { 0.0 }, dark: true, ..Default::default() };
                 match imgs.get(p.gpu, icons, &a.icon) {
-                    Some(img) => p.image(img, ir, 1.0),
+                    Some(img) => art::draw_icon(p, img, ir, &look),
                     None => generic_icon(p, ir, &a.name),
-                }
-                if pressed == Some(slot) {
-                    p.squircle(ir.inset(s * 0.04), C::black(0.35));
                 }
                 let lr = R::new(cxz - cw / 2.0 + 6.0, ir.b() + 8.0, cw - 12.0, 18.0);
                 p.text_al(&a.name, lr.x, lr.y + 0.8, 13.0, 500, C::black(0.35), lr.w, Align::Center);

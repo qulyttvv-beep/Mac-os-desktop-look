@@ -18,6 +18,50 @@ thread_local! {
     static ANSWER: Cell<DROPEFFECT> = const { Cell::new(DROPEFFECT_NONE) };
 }
 
+thread_local! {
+    static STRICT: Cell<bool> = const { Cell::new(false) };
+    static MOVES: Cell<bool> = const { Cell::new(true) };
+}
+/// Where the pointer is now (the Trash) only what can be moved is welcome.
+pub fn only_moves(on: bool) {
+    STRICT.with(|s| s.set(on));
+}
+/// The files of the last drop may be taken from where they are.
+pub fn may_move() -> bool {
+    MOVES.with(|m| m.get())
+}
+
+/// Files in the temp folder are gone as soon as the drop is over (an archiver unpacks them
+/// only for it): keep them under a second name. None: it is not one of those.
+fn keep(path: &str, to: &std::path::Path) -> Option<String> {
+    let src = std::path::Path::new(path);
+    let temp = std::env::temp_dir();
+    if !src.starts_with(&temp) || src.starts_with(own_temp()) {
+        return None;
+    }
+    fn link(a: &std::path::Path, b: &std::path::Path, left: &mut u32) -> bool {
+        if *left == 0 {
+            return false;
+        }
+        *left -= 1;
+        if a.is_dir() {
+            std::fs::create_dir_all(b).is_ok() && std::fs::read_dir(a).is_ok_and(|d| d.flatten().all(|e| link(&e.path(), &b.join(e.file_name()), left)))
+        } else {
+            std::fs::hard_link(a, b).is_ok() || std::fs::copy(a, b).is_ok()
+        }
+    }
+    let dst = to.join(src.file_name()?);
+    std::fs::create_dir_all(to).ok()?;
+    link(src, &dst, &mut 20_000).then(|| dst.to_string_lossy().into_owned())
+}
+fn own_temp() -> std::path::PathBuf {
+    std::env::temp_dir().join("Mac Desktop drops")
+}
+/// What earlier drops left behind.
+pub fn clean_up() {
+    let _ = std::fs::remove_dir_all(own_temp());
+}
+
 /// What a drop would do where the pointer is: DROPEFFECT_COPY (open), _MOVE, or _NONE.
 pub fn answer(e: DROPEFFECT) {
     ANSWER.with(|a| a.set(e));
@@ -38,7 +82,7 @@ fn files(d: &IDataObject) -> Vec<String> {
         let mut out = vec![];
         if !g.is_invalid() && !GlobalLock(g).is_null() {
             let h = HDROP(g.0);
-            for i in 0..DragQueryFileW(h, u32::MAX, None).min(2000) {
+            for i in 0..DragQueryFileW(h, u32::MAX, None) {
                 let n = DragQueryFileW(h, i, None) as usize;
                 let mut b = vec![0u16; n + 1];
                 if DragQueryFileW(h, i, Some(&mut b)) > 0 {
@@ -70,7 +114,7 @@ impl Target_Impl {
         // (a source that only copies cannot be moved from, and the other way round)
         let want = if self.files.get() { ANSWER.with(|a| a.get()) } else { DROPEFFECT_NONE };
         let can = *effect;
-        *effect = if want == DROPEFFECT_NONE {
+        *effect = if want == DROPEFFECT_NONE || (can.0 & want.0 == 0 && STRICT.with(|s| s.get())) {
             DROPEFFECT_NONE
         } else if can.0 & want.0 != 0 {
             want
@@ -114,7 +158,22 @@ impl IDropTarget_Impl for Target_Impl {
     }
     fn Drop(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         *self.data.borrow_mut() = None;
-        let list = data.as_ref().map(files).unwrap_or_default();
+        let mut list = data.as_ref().map(files).unwrap_or_default();
+        let moves = unsafe { effect.as_ref() }.is_none_or(|e| e.0 & DROPEFFECT_MOVE.0 != 0);
+        if STRICT.with(|s| s.get()) {
+            if !moves {
+                list.clear();
+            }
+        } else {
+            let to = own_temp().join(format!("{:x}", (crate::util::now() * 1000.0) as u64));
+            for f in &mut list {
+                if let Some(k) = keep(f, &to) {
+                    *f = k;
+                }
+            }
+        }
+        // (our own second names may always be moved)
+        MOVES.with(|m| m.set(moves || list.iter().all(|f| std::path::Path::new(f).starts_with(own_temp()))));
         unsafe {
             if let (Some(h), Some(d)) = (&self.helper, data.as_ref()) {
                 let _ = h.Drop(d, &POINT { x: pt.x, y: pt.y }, DROPEFFECT_NONE);

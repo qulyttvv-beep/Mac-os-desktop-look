@@ -364,13 +364,25 @@ pub fn mend(p: &Value, index: &[IndexApp], known_id: &dyn Fn(&str) -> bool) -> M
     let found = index
         .iter()
         .find(|a| lower(&a.id) == id)
-        .or_else(|| index.iter().find(|a| base.ends_with(".exe") && base != "update.exe" && a.base == base))
+        // (many programs are called launcher.exe: the name or the folders must fit as well)
+        .or_else(|| index.iter().find(|a| base.ends_with(".exe") && base != "update.exe" && a.base == base && (lower(&a.name) == name || a.exe.as_deref().is_some_and(|e| folders(e) == folders(v)))))
         .or_else(|| index.iter().find(|a| !name.is_empty() && lower(&a.name) == name))
         .filter(|a| a.lnk.as_deref().map(there).unwrap_or(true) && a.exe.as_deref().map(there).unwrap_or(true));
     match found {
         Some(a) => with(index_launch(a), Some(&a.icon_src)),
         None => Mend::Missing,
     }
+}
+
+/// The id of a Store app, when an item of the Dock is one.
+fn store_id(item: &Option<Value>, rs: &[Running]) -> Option<String> {
+    let pin = item.iter().filter(|p| p["launch"]["type"] == "appid").filter_map(|p| p["launch"]["value"].as_str().map(|s| s.to_string()));
+    rs.iter().map(|r| r.aumid.clone()).chain(pin).find(|a| a.contains('!'))
+}
+
+/// The last two folders a file is in.
+fn folders(path: &str) -> Vec<String> {
+    lower(path).rsplit('\\').skip(1).take(2).map(|s| s.to_string()).collect()
 }
 
 /// Whether Windows can start an app by this id.
@@ -872,12 +884,20 @@ impl Apps {
                 v.extend(p["launch"]["value"].as_str().map(|s| s.to_string()));
             }
             let (names, _) = self.match_names(p);
-            v.extend(self.index.iter().filter(|a| names.contains(&lower(&a.id)) || (!a.base.is_empty() && names.contains(&a.base))).map(|a| a.id.clone()));
+            v.extend(self.index.iter().filter(|a| names.contains(&lower(&a.id)) || (!a.base.is_empty() && !a.base.ends_with("_proxy.exe") && names.contains(&a.base))).map(|a| a.id.clone()));
         }
         let mut seen = HashSet::new();
         v.retain(|s| !s.is_empty() && seen.insert(lower(s)));
         v.truncate(6);
         v
+    }
+
+    /// What opens an item's documents: its file, or its id if it is a Store app.
+    pub fn opener(&self, pinned: &[Value], id: &str) -> String {
+        match self.find_item(pinned, id) {
+            Some((item, rs)) => store_id(&item, &rs).unwrap_or_else(|| self.exe_of(pinned, id)),
+            None => String::new(),
+        }
     }
 
     /// The program's file behind an item, "" when it has none of its own.
@@ -923,8 +943,7 @@ impl Apps {
         if rs.iter().any(|r| r.own || r.base == "explorer.exe") {
             return false;
         }
-        let store = rs.iter().map(|r| r.aumid.clone()).chain(item.iter().filter(|p| p["launch"]["type"] == "appid").filter_map(|p| p["launch"]["value"].as_str().map(|s| s.to_string()))).find(|a| a.contains('!'));
-        if let Some(a) = store {
+        if let Some(a) = store_id(&item, &rs) {
             win::open_in_store_app(&a, files);
             return true;
         }

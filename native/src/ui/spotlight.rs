@@ -309,7 +309,7 @@ impl Spotlight {
                     let ir = R::new(rr.x + 8.0, rr.y + 5.0, 32.0, 32.0);
                     match &r.icon {
                         Some(src) => match imgs.get(p.gpu, icons, src) {
-                            Some(img) => p.image(img, ir, 1.0),
+                            Some(img) => art::draw_icon(p, img, ir, &art::Look { dark, ..Default::default() }),
                             None => generic_icon(p, ir, &r.name),
                         },
                         None => {

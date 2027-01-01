@@ -167,7 +167,7 @@ impl Banners {
                 // the app's mark: its initial on a colour of its own
                 let ic = R::new(r.x + 12.0, r.y + 13.0, 34.0, 34.0);
                 if let Some(img) = n.icon.as_ref().and_then(|s| imgs.get(gpu, icons, s)) {
-                    p.image(img, ic.inset(-2.0), 1.0);
+                    art::draw_icon(p, img, ic.inset(-2.0), &art::Look { dark, ..Default::default() });
                 } else {
                 let hue = n.app.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 6;
                 let cols = [("#0a84ff", "#5e5ce6"), ("#30d158", "#00a86b"), ("#ff9f0a", "#ff375f"), ("#bf5af2", "#5e5ce6"), ("#64d2ff", "#0a84ff"), ("#ff453a", "#ff9f0a")];

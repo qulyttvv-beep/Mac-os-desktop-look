@@ -525,7 +525,9 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
             let parent = if spotlight || hidden { HWND::default() } else { desktop_workerw() };
             if hidden {
             } else if spotlight {
-                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), v.0, v.1, v.2, v.3, SWP_NOACTIVATE);
+                // (the lock screen's clock stays above it)
+                let below = crate::ui::lock::wallpaper_below().filter(|h| IsWindow(Some(*h)).as_bool());
+                let _ = SetWindowPos(hwnd, Some(below.unwrap_or(HWND_TOPMOST)), v.0, v.1, v.2, v.3, SWP_NOACTIVATE);
             } else if !parent.is_invalid() {
                 let _ = SetParent(hwnd, Some(parent));
                 let mut pr = RECT::default();

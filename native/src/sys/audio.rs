@@ -46,6 +46,23 @@ pub fn set_volume(flow_in: bool, v: f32) {
         }
     }
 }
+/// One press of a volume key, in Windows' steps of two percent; the sound comes back with it.
+pub fn step_volume(up: bool) -> Option<Level> {
+    let ep = endpoint(eRender).ok()?;
+    unsafe {
+        let level = stepped(ep.GetMasterVolumeLevelScalar().ok()?, up);
+        ep.SetMasterVolumeLevelScalar(level, std::ptr::null()).ok()?;
+        if ep.GetMute().is_ok_and(|m| m.as_bool()) {
+            let _ = ep.SetMute(false, std::ptr::null());
+        }
+        Some(Level { level, muted: false })
+    }
+}
+fn stepped(now: f32, up: bool) -> f32 {
+    let x = now * 50.0;
+    (if up { (x + 0.02).floor() + 1.0 } else { (x - 0.02).ceil() - 1.0 } / 50.0).clamp(0.0, 1.0)
+}
+
 pub fn set_mute(flow_in: bool, m: bool) {
     if let Ok(ep) = endpoint(if flow_in { eCapture } else { eRender }) {
         unsafe {
@@ -104,5 +121,21 @@ pub fn short_name(n: &str) -> String {
     match n.find(" (") {
         Some(i) if n.ends_with(')') => n[..i].to_string(),
         _ => n.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn volume_steps() {
+        let s = |v: f32, up| (super::stepped(v, up) * 100.0).round() as i32;
+        assert_eq!([s(0.5, true), s(0.5, false), s(0.33, true), s(0.33, false)], [52, 48, 34, 32]);
+        assert_eq!([s(1.0, true), s(0.0, false), s(0.01, false), s(0.99, true)], [100, 0, 0, 100]);
+        // a hundred presses lead all the way
+        let mut v = 0.0;
+        for _ in 0..50 {
+            v = super::stepped(v, true);
+        }
+        assert_eq!(v, 1.0);
     }
 }

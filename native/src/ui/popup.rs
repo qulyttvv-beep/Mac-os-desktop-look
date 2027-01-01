@@ -11,6 +11,26 @@ mod prefs;
 const PAD: f32 = 26.0;
 const ROW: f32 = 22.0;
 
+fn menu_height(items: &[Item]) -> f32 {
+    10.0 + items.iter().map(|i| if i.label == "-" { 11.0 } else { ROW }).sum::<f32>()
+}
+/// Take one entry out of a program's lists, or a window when there is none left.
+fn shorten(items: &mut Vec<Item>) -> bool {
+    let last = |f: fn(&Act) -> bool| items.iter().rposition(|i| i.act.as_ref().is_some_and(f));
+    let Some(at) = last(|a| matches!(a, Act::Jump(..))).or_else(|| last(|a| matches!(a, Act::ShowApp(_)))) else { return false };
+    items.remove(at);
+    // its heading and its line go with the last one
+    if at > 0 && items[at - 1].sc == HEAD && items.get(at).is_none_or(|i| i.label == "-") {
+        items.remove(at - 1);
+    }
+    for i in (1..items.len()).rev() {
+        if items[i].label == "-" && items[i - 1].label == "-" {
+            items.remove(i);
+        }
+    }
+    true
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     Menu(String),
@@ -134,6 +154,10 @@ impl Popup {
 
     pub fn open_list(&mut self, gpu: &Gpu, st: &State, kind: Kind, defs: Vec<(String, String, Option<Act>)>, x: i32, y: i32) {
         self.items = defs.into_iter().map(|(label, sc, act)| Item { label, sc, act }).collect();
+        // what does not fit on the display gives way, from the end of the longest lists
+        let screen = monitor_rect_at(x, y);
+        let room = (screen.bottom - screen.top) as f32 / monitor_scale_at(x, y) - 130.0;
+        while menu_height(&self.items) > room && shorten(&mut self.items) {}
         self.hi = None;
         self.kind = Some(kind);
         // context menus open above the point (the Dock is at the bottom)
@@ -143,8 +167,8 @@ impl Popup {
         let w = ((self.size.0 + PAD * 2.0) * s) as i32;
         let h = ((self.size.1 + PAD * 2.0) * s) as i32;
         let m = monitor_rect_at(x, y);
-        let nx = (x - w / 2).clamp(m.left, m.right - w);
-        let ny = (y - h + (PAD * s) as i32).clamp(m.top, m.bottom - h);
+        let nx = (x - w / 2).clamp(m.left, (m.right - w).max(m.left));
+        let ny = (y - h + (PAD * s) as i32).clamp(m.top, (m.bottom - h).max(m.top));
         self.win.place(gpu, nx, ny, self.size.0 + PAD * 2.0, self.size.1 + PAD * 2.0, s);
         self.win.show(true);
         self.win.dirty = true;
@@ -465,7 +489,7 @@ fn menu_defs(k: &str, st: &State) -> Vec<Item> {
             it("Restart…", "", Act::Confirm("restart".into())),
             it("Shut Down…", "", Act::Confirm("shutdown".into())),
             sep(),
-            it("Lock Screen", "Win+L", Act::Power("lock".into())),
+            it("Lock Screen", if st.settings["lock"]["mac"].as_bool().unwrap_or(true) { "Ctrl+Win+Q" } else { "Win+L" }, Act::Power("lock".into())),
             it(&format!("Log Out {}…", st.user), "", Act::Confirm("logout".into())),
             sep(),
             it("Quit Mac Desktop", "", Act::Quit),

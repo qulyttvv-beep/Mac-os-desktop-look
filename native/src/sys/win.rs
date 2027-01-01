@@ -341,6 +341,16 @@ pub fn is_foreground(h: HWND) -> bool {
 }
 
 /// Bring `h` to the front, out of the Dock if it is minimized.
+/// The window takes messages right now. (IsHungAppWindow only says so after five seconds, and
+/// whoever shows or hides a window waits for its program.)
+fn answers(h: HWND) -> bool {
+    unsafe {
+        let mut r = 0usize;
+        SetLastError(WIN32_ERROR(0));
+        SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 100, Some(&mut r)).0 != 0 || GetLastError() == ERROR_ACCESS_DENIED
+    }
+}
+
 pub fn focus(h: HWND) -> bool {
     if !alive(h) {
         return false;
@@ -348,7 +358,7 @@ pub fn focus(h: HWND) -> bool {
     unsafe {
         // A game may still be loading. Do not join its input queue or wait on
         // a synchronous restore while the shell owns the user's task switcher.
-        if IsHungAppWindow(h).as_bool() {
+        if !answers(h) {
             if IsIconic(h).as_bool() {
                 let _ = ShowWindowAsync(h, SW_RESTORE);
             }
@@ -427,7 +437,7 @@ pub fn window_op(h: HWND, op: &str) {
         match op {
             "minimize" => {
                 super::games::minimizing(h);
-                if IsHungAppWindow(h).as_bool() {
+                if !answers(h) {
                     syscmd(SC_MINIMIZE);
                     return;
                 }
@@ -437,7 +447,11 @@ pub fn window_op(h: HWND, op: &str) {
                 }
             }
             "zoom" => {
-                let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+                let to = if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE };
+                let _ = if answers(h) { ShowWindow(h, to) } else { ShowWindowAsync(h, to) };
+            }
+            "restore" if !answers(h) => {
+                let _ = ShowWindowAsync(h, SW_RESTORE);
             }
             "restore" => {
                 let _ = ShowWindow(h, SW_RESTORE);
@@ -946,7 +960,8 @@ fn aside(f: impl FnOnce() -> Result<()> + Send + 'static) {
 
 /// Files into the Recycle Bin (`folder` None) or into a folder, as Explorer does it: with its
 /// progress window, its questions and its Undo. What cannot be recycled is asked about.
-pub fn put_files(files: Vec<String>, folder: Option<String>) {
+/// `moves`: their source lets them be moved, else it gets to keep them.
+pub fn put_files(files: Vec<String>, folder: Option<String>, moves: bool) {
     use windows::Win32::System::Com::*;
     aside(move || unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
@@ -960,7 +975,7 @@ pub fn put_files(files: Vec<String>, folder: Option<String>) {
             let i: IShellItem = SHCreateItemFromParsingName(WStr::new(f).pcwstr(), None)?;
             match (&to, &folder) {
                 // like Explorer: within a drive it moves, from another one it copies
-                (Some(d), Some(p)) if f.get(..2).map(|x| x.to_lowercase()) == p.get(..2).map(|x| x.to_lowercase()) => op.MoveItem(&i, d, None, None)?,
+                (Some(d), Some(p)) if moves && f.get(..2).map(|x| x.to_lowercase()) == p.get(..2).map(|x| x.to_lowercase()) => op.MoveItem(&i, d, None, None)?,
                 (Some(d), _) => op.CopyItem(&i, d, None, None)?,
                 _ => op.DeleteItem(&i, None)?,
             }

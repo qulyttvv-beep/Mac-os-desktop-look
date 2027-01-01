@@ -72,6 +72,8 @@ fn pages(st: &State) -> Vec<Page> {
             Toggle("Icons of other programs", "What they would show next to the Windows clock", "menubar.extras", true),
             Toggle("Keyboard language", "", "menubar.input", true),
             Toggle("Battery", "", "menubar.showBattery", true),
+            Card("Keyboard"),
+            Toggle("Volume keys show the Mac's read-out", "", "menubar.volumeKeys", true),
         ]),
         page("Appearance", "droplet", "#55555c", "#2c2c31", vec![
             Card(""),
@@ -104,7 +106,7 @@ fn pages(st: &State) -> Vec<Page> {
             Toggle("Start-up screen", "Black with the star until the desktop is ready", "boot.on", true),
             Toggle("Start-up sound", "", "boot.sound", true),
             Card("Lock screen"),
-            Toggle("Mac lock screen", "In the menu bar's first menu, or Win+Shift+L", "lock.mac", true),
+            Toggle("Mac lock screen", "In the menu bar's first menu, or Ctrl+Win+Q", "lock.mac", true),
             Toggle("Ask for sign-in after the idle screen", "", "lock.afterIdle", false),
             Seg("Windows lock after", "lock.windowsAfter", &[("Never", "0"), ("10 min", "10"), ("30 min", "30")]),
             Toggle("Your wallpaper on the Windows lock screen", "Win+L and sleep always use that one", "lock.picture", true),

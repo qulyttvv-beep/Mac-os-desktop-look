@@ -112,6 +112,10 @@ impl Hud {
         self.until = t + STAY;
     }
 
+    pub fn window(&self) -> Option<HWND> {
+        self.win.as_ref().map(|w| w.hwnd)
+    }
+
     pub fn hide(&mut self) {
         self.gone = None;
         self.l.up = 0.0;

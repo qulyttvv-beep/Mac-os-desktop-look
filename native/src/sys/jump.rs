@@ -31,6 +31,8 @@ pub struct Entry {
     pub args: String,
     pub dir: String,
     pub document: bool,
+    /// "Run as Administrator": its link asks for it
+    pub admin: bool,
 }
 
 /// One list; without a name it is the program's tasks.
@@ -129,7 +131,8 @@ unsafe fn entry_of(l: &IShellLinkW) -> Option<Entry> {
         let mut d = [0u16; 1024];
         l.GetDescription(&mut d).ok().map(|_| from_wide(&d)).filter(|s| !s.is_empty())
     });
-    Some(Entry { title: title.unwrap_or_else(|| stem(&target)), target, args, dir, document: false })
+    let admin = l.cast::<IShellLinkDataList>().and_then(|d| d.GetFlags()).is_ok_and(|f| f & SLDF_RUNAS_USER.0 as u32 != 0);
+    Some(Entry { title: title.unwrap_or_else(|| stem(&target)), target, args, dir, document: false, admin })
 }
 
 fn parse(data: &[u8]) -> Vec<Part> {
@@ -252,14 +255,19 @@ pub fn quick(ids: Vec<String>) -> Vec<Group> {
     rx.recv_timeout(Duration::from_millis(200)).unwrap_or_default()
 }
 
-/// Do what an entry says; a document opens with `app` when that is a program's file.
+/// Do what an entry says; a document opens with `app`, a program's file or a Store app's id.
+/// Never with what Windows would do with it: that runs a script someone only wants to edit.
 pub fn open(e: &Entry, app: &str) {
-    if !e.document {
+    if e.admin {
+        win::open_as_admin(&e.target, &e.args);
+    } else if !e.document {
         win::open_in(&e.target, &e.args, &e.dir);
     } else if app.to_lowercase().ends_with(".exe") {
         win::open_in(app, &win::quoted(&e.target), "");
+    } else if app.contains('!') {
+        win::open_in_store_app(app, std::slice::from_ref(&e.target));
     } else {
-        win::open_path(&e.target, "");
+        win::explorer(&format!("/select,{}", win::quoted(&e.target)));
     }
 }
 

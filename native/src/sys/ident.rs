@@ -107,6 +107,10 @@ pub fn is_web_app(base: &str, id: &str) -> bool {
     // "Chrome", "Chrome.UserData.Profile1" are the browser; anything after that is a page
     // opened as an app
     let Some(rest) = ["Chrome.", "MSEdge.", "Brave.", "Chromium.", "Vivaldi."].iter().find_map(|p| id.strip_prefix(p)) else { return false };
+    // installed for one user only, it has a code between: "Chrome.ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let code = |s: &str| s.len() == 26 && s.bytes().all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b));
+    let (first, more) = rest.split_once('.').unwrap_or((rest, ""));
+    let rest = if !code(first) { rest } else if more.is_empty() { return false } else { more };
     match rest.strip_prefix("UserData.") {
         Some(p) => p.contains('.'),
         None => true,

@@ -154,6 +154,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRES
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
+            SetCapture(h);
             let (x, y) = xy(h, l);
             push(Ev::Down(h, x, y, 0));
             LRESULT(0)
@@ -576,10 +577,12 @@ pub fn generic_icon(p: &mut Paint, r: R, name: &str) {
 /// Icons by key: an app svg, or a cached PNG.
 pub struct IconImages {
     pub map: HashMap<String, Option<Image>>,
+    /// the shell's own icons
+    pub art: art::Art,
 }
 impl IconImages {
     pub fn new() -> Self {
-        IconImages { map: HashMap::new() }
+        IconImages { map: HashMap::new(), art: art::Art::new() }
     }
     pub fn get(&mut self, gpu: &Gpu, icons: &mut crate::sys::icons::Icons, src: &str) -> Option<&Image> {
         if !self.map.contains_key(src) {

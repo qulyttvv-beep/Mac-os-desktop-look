@@ -189,9 +189,15 @@ fn main() {
         }
     }));
     log!("start (native) pid {}", std::process::id());
+    let cover = {
+        let s = settings::Settings::load();
+        let on = |k: &str| s.get(k).as_bool().unwrap_or(true);
+        if on("boot.on") { ui::boot::start(on("boot.sound")) } else { None }
+    };
     match app::App::new() {
         Ok(mut a) => {
             a.restarts = restarts;
+            a.cover = cover;
             a.run()
         }
         Err(e) => {

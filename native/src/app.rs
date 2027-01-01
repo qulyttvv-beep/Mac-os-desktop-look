@@ -21,7 +21,7 @@ use crate::gfx::Gpu;
 use crate::settings::Settings;
 use crate::sys::apps::{self, Apps, DockItem, IndexApp};
 use crate::sys::icons::Icons;
-use crate::sys::{audio, brightness, games, ident, info, input, jump, session, tray, win};
+use crate::sys::{airpods, audio, brightness, games, ident, info, input, jump, session, tray, win};
 use crate::ui::dock::{Dock, Mode as DockMode};
 use crate::ui::launchpad::Launchpad;
 use crate::ui::menubar::{self, MenuBar};
@@ -45,6 +45,8 @@ pub const M_FAILED: u32 = 9; // something could not be opened (sys::win)
 pub const M_RENEW: u32 = 11; // start again in place (`--renew`)
 const M_HOT: u32 = 12; // a key of ours together with the Windows key
 const M_BRIGHT: u32 = 13; // the displays' brightness (sys::brightness)
+const M_PODS: u32 = 14; // headphones (sys::airpods)
+const M_LOCK: u32 = 15; // the lock screen's own (ui::lock)
 
 /// Live system values the Control Center and widgets show.
 #[derive(Default, Clone)]
@@ -53,6 +55,7 @@ pub struct Info {
     pub mic: Option<audio::Level>,
     pub outs: Vec<audio::Device>,
     pub bt: Option<bool>,
+    pub pods: Vec<airpods::Pods>,
     pub mons: Vec<info::Monitor>,
     pub media: Option<info::Media>,
     pub about: Option<info::About>,
@@ -203,9 +206,15 @@ static mut HOOK_NOTIFY: isize = 0;
 static HOOK_ON: AtomicBool = AtomicBool::new(false);
 static WIN_DOWN: AtomicBool = AtomicBool::new(false);
 static COMBO: AtomicBool = AtomicBool::new(false); // another key went down with it
-/// Keys that do something here together with the Windows key, a bit for each.
-static HOT: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+/// Keys that do something here, a bit for each: with the Windows key (and Shift), with Ctrl
+/// and the Windows key, and alone.
+static HOT: [[AtomicU32; 8]; 3] = [const { [const { AtomicU32::new(0) }; 8] }; 3];
+const WITH_WIN: usize = 0;
+const WITH_CTRL: usize = 1;
+const ALONE: usize = 2;
+/// The one that is held, and when it was last heard of (ms): a key's repeats come quickly.
 static HOT_DOWN: AtomicU32 = AtomicU32::new(0);
+static HOT_TIME: AtomicU32 = AtomicU32::new(0);
 
 /// A key let go where the hook cannot see it (the lock screen above all) must not count as
 /// held afterwards: "1" typed after Win+L is a 1.
@@ -215,27 +224,44 @@ fn forget_keys() {
     HOT_DOWN.store(0, Relaxed);
 }
 
-/// Take these keys (with the Windows key held, alone or with Shift) instead of Windows.
-fn set_hot(keys: &[u32]) {
+/// Take these keys instead of Windows.
+fn set_hot(how: usize, keys: &[u32]) {
     let mut v = [0u32; 8];
     for k in keys {
         v[(k >> 5) as usize & 7] |= 1 << (k & 31);
     }
-    for (a, b) in HOT.iter().zip(v) {
+    for (a, b) in HOT[how].iter().zip(v) {
         a.store(b, Relaxed);
     }
 }
-fn is_hot(vk: u32) -> bool {
-    vk < 256 && HOT[(vk >> 5) as usize].load(Relaxed) >> (vk & 31) & 1 != 0
+fn is_hot(how: usize, vk: u32) -> bool {
+    vk < 256 && HOT[how][(vk >> 5) as usize].load(Relaxed) >> (vk & 31) & 1 != 0
+}
+/// One of them went down: tell the app. True: it is held, this is a repeat.
+unsafe fn hot_down(k: &KBDLLHOOKSTRUCT, how: usize, shift: bool) -> bool {
+    let again = HOT_DOWN.swap(k.vkCode, Relaxed) == k.vkCode;
+    HOT_TIME.store(k.time, Relaxed);
+    let how = shift as isize | (again as isize) << 1 | (how as isize) << 2;
+    let _ = PostMessageW(Some(HWND(HOOK_NOTIFY as *mut _)), WM_APP + M_HOT, WPARAM(k.vkCode as usize), LPARAM(how));
+    again
 }
 
 unsafe extern "system" fn kb_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code >= 0 {
         let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
+        let m = w.0 as u32;
+        let down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+        // behind the lock screen nothing else happens, whoever sends the key
+        if ui::lock::swallow(k.vkCode, down, false, false, false, WIN_DOWN.load(Relaxed)) {
+            return LRESULT(1);
+        }
+        let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
+        // (the software of some keyboards sends the volume keys)
+        if down && is_hot(ALONE, k.vkCode) && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_LWIN) && !held(VK_RWIN) {
+            hot_down(k, ALONE, held(VK_SHIFT));
+            return LRESULT(1);
+        }
         if k.flags.0 & 0x10 == 0 {
-            let m = w.0 as u32;
-            let down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
-            let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
             if k.vkCode == 0x5b || k.vkCode == 0x5c {
                 if down {
                     // (its repeats say so again; the state from before this press does not)
@@ -258,20 +284,26 @@ unsafe extern "system" fn kb_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             } else if down && WIN_DOWN.load(Relaxed) {
                 COMBO.store(true, Relaxed);
                 games::win_combo(k.vkCode);
-                if is_hot(k.vkCode) && !held(VK_CONTROL) && !held(VK_MENU) {
-                    let again = HOT_DOWN.swap(k.vkCode, Relaxed) == k.vkCode;
-                    if !again {
+                let how = if held(VK_CONTROL) { WITH_CTRL } else { WITH_WIN };
+                if is_hot(how, k.vkCode) && !held(VK_MENU) {
+                    if !hot_down(k, how, held(VK_SHIFT)) {
                         // or Windows takes its key for pressed alone, and opens Start
                         keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0);
                         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
                     }
-                    let how = held(VK_SHIFT) as isize | (again as isize) << 1;
-                    let _ = PostMessageW(Some(HWND(HOOK_NOTIFY as *mut _)), WM_APP + M_HOT, WPARAM(k.vkCode as usize), LPARAM(how));
                     return LRESULT(1);
                 }
-            } else if !down && HOT_DOWN.compare_exchange(k.vkCode, 0, Relaxed, Relaxed).is_ok() {
-                // Windows never saw it go down
-                return LRESULT(1);
+            } else if HOT_DOWN.load(Relaxed) == k.vkCode && k.vkCode != 0 {
+                // the Windows key was let go first: its repeats write nothing, and Windows
+                // never saw it go down
+                if !down {
+                    HOT_DOWN.store(0, Relaxed);
+                    return LRESULT(1);
+                }
+                if k.time.wrapping_sub(HOT_TIME.swap(k.time, Relaxed)) < 1100 {
+                    return LRESULT(1);
+                }
+                HOT_DOWN.store(0, Relaxed);
             }
         }
     }
@@ -458,6 +490,17 @@ pub struct App {
     mons: Vec<Mon>,
     worker: Worker,
     bright: brightness::Brightness,
+    hud: ui::hud::Hud,
+    pods: airpods::Airpods,
+    card: ui::airpods::PodsCard,
+    lock: ui::lock::Lock,
+    /// everything else is behind the lock screen
+    covered: bool,
+    waiting: Vec<ui::lock::Note>, // notifications that came meanwhile
+    t_media: f64,
+    /// the start-up screen, until the desktop is ready
+    pub cover: Option<ui::boot::Cover>,
+    warmed: bool,
     quit: bool,
     locked: bool,
     t_clock: f64,
@@ -542,6 +585,7 @@ impl App {
         unsafe {
             let _ = windows::Win32::System::Ole::OleInitialize(None); // drag and drop on the Dock
         }
+        ui::drop::clean_up();
         let msg = ui::message_window();
         let settings = Settings::load();
         let mut pinned = settings.get("dock.pinned").clone();
@@ -584,6 +628,7 @@ impl App {
         let icons = Icons::new(msg);
         let worker = Worker::new(msg);
         let bright = brightness::Brightness::start(msg, WM_APP + M_BRIGHT);
+        let pods = airpods::Airpods::start(msg, WM_APP + M_PODS, pods_opts(&s2));
         let popup = Popup::new(&gpu);
         let spot = Spotlight::new(&gpu);
         let pad = Launchpad::new(&gpu);
@@ -614,6 +659,15 @@ impl App {
             mons: vec![],
             worker,
             bright,
+            hud: ui::hud::Hud::new(),
+            pods,
+            card: ui::airpods::PodsCard::new(),
+            lock: ui::lock::Lock::new(msg, M_LOCK),
+            covered: false,
+            waiting: vec![],
+            t_media: 0.0,
+            cover: None,
+            warmed: false,
             quit: false,
             locked: false,
             t_clock: 0.0,
@@ -770,6 +824,7 @@ impl App {
         // login item
         set_login_item(login);
         session::start_at_login(login); // (Windows holds the entry above back for a minute)
+        self.pods.set(pods_opts(&self.settings));
         self.st.clock = ui::clock_text(self.st.clock24, self.settings.bool("menubar.seconds"), self.settings.get("menubar.showDate").as_bool().unwrap_or(true));
         self.widgets.configure(&self.gpu, &self.st, &self.mons);
         for b in &mut self.bars {
@@ -945,10 +1000,13 @@ impl App {
     }
 
     fn animating(&self) -> bool {
-        self.docks.iter().any(|d| d.animating()) || self.popup.animating() || self.spot.animating() || self.pad.animating() || self.widgets.animating() || self.banners.animating()
+        self.docks.iter().any(|d| d.animating()) || self.popup.animating() || self.spot.animating() || self.pad.animating() || self.widgets.animating() || self.banners.animating() || self.hud.animating() || self.card.animating() || self.lock.animating()
     }
 
     fn next_timeout(&self) -> u32 {
+        if let Some(ms) = self.lock.wait() {
+            return ms;
+        }
         // the pointer is polled for the Dock (reveal at the screen edge, hover)
         let (cx, cy) = win::cursor();
         let near = self.mons.iter().zip(&self.docks).any(|(m, d)| {
@@ -1038,6 +1096,9 @@ impl App {
 
     // ---------------------------------------------------------------- events
     fn event(&mut self, e: Ev) {
+        if self.lock.event(&e) {
+            return;
+        }
         let mut acts = vec![];
         match &e {
             Ev::App(M_BACKDROP, ..) => {
@@ -1082,7 +1143,11 @@ impl App {
                 acts.push(Act::Open("launchpad".into()));
             }
             Ev::App(M_HOT, vk, how) => {
-                self.hot_key(*vk as u32, how & 1 != 0, how & 2 != 0, &mut acts);
+                self.hot_key(*vk as u32, *how as usize >> 2, how & 1 != 0, how & 2 != 0, &mut acts);
+            }
+            Ev::App(M_PODS, ..) => {
+                self.headphones();
+                return;
             }
             Ev::App(M_BRIGHT, ..) => {
                 let n = self.st.info.mons.len();
@@ -1166,6 +1231,9 @@ impl App {
                 return;
             }
             Ev::Session(code) => {
+                if self.lock.is_up() || self.mac_lock() {
+                    self.lock.session(*code as u32);
+                }
                 // 7 lock, 8 unlock
                 if *code == 7 || *code == 8 {
                     forget_keys();
@@ -1266,6 +1334,10 @@ impl App {
             } else if h == self.banners.win.hwnd {
                 if let Some(id) = self.banners.event(&e, now()) {
                     self.open_from(&id);
+                }
+            } else if self.card.is(h) {
+                if let Some(ui::airpods::CardAct::Connect(id)) = self.card.event(&e, now()) {
+                    self.pods.connect(id, true);
                 }
             } else if self.widgets.owns(h) {
                 self.widgets.event(&self.gpu, &e, &self.mons, &mut acts);
@@ -1490,6 +1562,15 @@ impl App {
     /// (a game) is on the main display: nothing pops up over a game.
     /// `id` is the AppUserModelID of the app it is from ("" = nobody to open).
     fn banner(&mut self, app: &str, id: &str, title: &str, body: &str) {
+        if self.covered {
+            // the lock screen says from whom, never what
+            let icon = self.apps.find_index(id).map(|a| a.icon_src.clone()).unwrap_or_default();
+            match self.waiting.iter_mut().find(|n| n.app == app) {
+                Some(n) => n.n += 1,
+                None => self.waiting.push(ui::lock::Note { app: app.into(), icon, n: 1 }),
+            }
+            return;
+        }
         if !self.settings.get("notifications.mac").as_bool().unwrap_or(true) || self.locked || self.fullscreen_mon.first().copied().unwrap_or(false) {
             return;
         }
@@ -1723,7 +1804,7 @@ impl App {
                     // what the program itself puts there: its lists, recent documents, tasks
                     let mut tasks = false;
                     if self.st.settings["dock"]["recent"].as_bool().unwrap_or(true) {
-                        let exe = self.apps.exe_of(&pinned, &id);
+                        let exe = self.apps.opener(&pinned, &id);
                         for g in jump::quick(self.apps.app_ids(&pinned, &id)) {
                             if !g.name.is_empty() {
                                 defs.push((g.name, ui::popup::HEAD.into(), None));
@@ -1882,6 +1963,10 @@ impl App {
                 self.close_popup();
                 self.popup.open(&self.gpu, &self.st, Kind::Confirm(op), x, y, false, false);
             }
+            Act::Power(op) if op == "lock" && self.mac_lock() => {
+                self.close_popup();
+                self.lock.lock(ui::lock::Why::User);
+            }
             Act::Power(op) => {
                 self.close_popup();
                 if matches!(op.as_str(), "restart" | "shutdown" | "logout") {
@@ -1967,10 +2052,10 @@ impl App {
             }
             Act::DropOn(id, files) => match id.as_str() {
                 "trash" => {
-                    win::put_files(files, None);
+                    win::put_files(files, None, true);
                     self.t_trash = now() + 1.0;
                 }
-                "downloads" => win::put_files(files, Some(win::folder("downloads"))),
+                "downloads" => win::put_files(files, Some(win::folder("downloads")), ui::drop::may_move()),
                 _ => {
                     let pinned = self.pinned();
                     if self.apps.open_with(&pinned, &id, &files) {
@@ -2011,9 +2096,9 @@ impl App {
                     return;
                 }
                 let (x, y) = win::cursor();
-                t.pointer(key, button, down, x, y);
+                let at = self.bars.iter().find(|b| b.mon == mon).and_then(|b| b.places(&self.st.extras).into_iter().find(|p| p.0 == key));
+                t.pointer(key, button, down, x, y, at.map(|a| a.1));
                 if button.is_none() {
-                    let at = self.bars.iter().find(|b| b.mon == mon).and_then(|b| b.places(&self.st.extras).into_iter().find(|p| p.0 == key));
                     if let Some((_, r)) = at {
                         self.tip.want(&t.tip(key), (r.left + r.right) / 2, r.bottom + 3);
                     }
@@ -2195,7 +2280,7 @@ impl App {
         let (cx, cy) = win::cursor();
         let mut acts = vec![];
         let mut spring = None;
-        for d in &mut self.docks {
+        for d in self.docks.iter_mut().filter(|_| !self.covered) {
             d.pointer(cx, cy, &mut acts);
             d.tick();
             spring = spring.or(d.spring());
@@ -2217,6 +2302,17 @@ impl App {
             }
         }
         self.popup.tick(&self.st);
+        self.tick_cover(t);
+        self.tick_lock(t);
+        self.hud.tick(t);
+        if self.card.animating() {
+            // above the Dock while that is there
+            if let Some(m) = self.mons.first() {
+                let dock = self.docks.first().filter(|d| d.visible()).map(|d| d.win.y + (d.shelf().y * d.win.scale) as i32);
+                self.card.stand_on(dock.unwrap_or(m.work.bottom));
+            }
+            self.card.tick(t);
+        }
         for b in &mut self.bars {
             b.tick();
         }
@@ -2499,11 +2595,19 @@ impl App {
         if self.idle.pending || t < self.idle.not_before || !self.idle_due() {
             return;
         }
+        if self.lock.is_up() {
+            return;
+        }
         self.idle.pending = true;
         self.worker.run(|| Bg::IdleMedia(info::media()));
     }
 
     fn set_idle(&mut self, on: bool) {
+        if on && self.mac_lock() && self.settings.bool("lock.afterIdle") {
+            // the same picture, but it opens only for the user
+            self.lock.lock(ui::lock::Why::Idle);
+            return;
+        }
         self.idle.on = on;
         self.idle.since = win::idle_ms();
         if let Some(w) = &self.wall {
@@ -2544,6 +2648,9 @@ impl App {
 
     /// The keys taken together with the Windows key. In a game they stay Windows' own.
     fn sync_hot(&self) {
+        let on = |k: &str| self.settings.get(k).as_bool().unwrap_or(true);
+        set_hot(WITH_CTRL, if self.mac_lock() && !self.gaming { &[b'Q' as u32] } else { &[] }); // as on a Mac
+        set_hot(ALONE, if on("menubar.volumeKeys") && !self.gaming { &[VK_VOLUME_MUTE.0 as u32, VK_VOLUME_DOWN.0 as u32, VK_VOLUME_UP.0 as u32] } else { &[] });
         let mut keys = vec![];
         if !self.gaming && self.settings.get("dock.numbers").as_bool().unwrap_or(true) {
             keys.extend(0x30..=0x39); // 1 to 9 and 0, like the taskbar's buttons
@@ -2551,22 +2658,179 @@ impl App {
         if self.settings.get("brightness.keys").as_bool().unwrap_or(true) {
             keys.extend([VK_F1.0 as u32, VK_F2.0 as u32]); // where a Mac has them
         }
-        set_hot(&keys);
+        set_hot(WITH_WIN, &keys);
     }
 
     /// The small panel that says how bright or loud it is now. Not over a game.
-    fn show_level(&mut self, _what: &str) {}
+    fn show_level(&mut self, kind: ui::hud::Kind, value: f32) {
+        if self.gaming {
+            return;
+        }
+        let m = self.cursor_mon();
+        self.hud.show(&self.gpu, kind, value, &m, now());
+        if let (true, Some(h)) = (self.lock.is_up(), self.hud.window()) {
+            self.lock.above(h);
+        }
+    }
+    fn show_brightness(&mut self) {
+        let m = self.cursor_mon();
+        match self.bright.at(&m.rc) {
+            Some(v) => self.show_level(ui::hud::Kind::Brightness, v),
+            // (nothing is said while the displays are still being asked)
+            None if !self.bright.all().is_empty() => self.show_level(ui::hud::Kind::Fixed, 0.0),
+            None => {}
+        }
+    }
+    fn show_volume(&mut self) {
+        if let Some(l) = self.st.info.vol {
+            self.show_level(if l.muted { ui::hud::Kind::Muted } else { ui::hud::Kind::Volume }, l.level);
+        }
+        self.popup.win.dirty |= matches!(self.popup.kind, Some(Kind::Control));
+    }
+
+    // -------------------------------------------------------------- the lock screen
+    /// Lock Screen means the Mac's (else Windows' own).
+    fn mac_lock(&self) -> bool {
+        self.settings.get("lock.mac").as_bool().unwrap_or(true)
+    }
+
+    fn tick_lock(&mut self, t: f64) {
+        if !self.lock.is_up() && !self.covered {
+            return;
+        }
+        if t >= self.t_media {
+            self.t_media = t + 3.0;
+            self.worker.run(|| Bg::Media(info::media()));
+        }
+        let info = ui::lock::Info {
+            user: self.st.user.clone(),
+            clock24: self.st.clock24,
+            glass: self.st.liquid_glass,
+            media: self.st.info.media.clone(),
+            notes: self.waiting.clone(),
+            timers: vec![],
+            battery: self.st.power.percent.filter(|_| self.st.power.has_battery).map(|p| (p as u32, self.st.power.charging)),
+            live: self.wall.is_some() && !self.gaming,
+            windows_after: self.settings.f("lock.windowsAfter", 0.0) as u32,
+        };
+        for a in self.lock.tick(t, &info) {
+            use ui::lock::LockAct::*;
+            match a {
+                Locked => {
+                    self.covered = true;
+                    self.close_popup();
+                    self.spot.hide();
+                    self.pad.hide();
+                    self.card.hide();
+                    self.idle.on = false;
+                }
+                Unlocked => {
+                    self.covered = false;
+                    self.waiting.clear();
+                    self.dirty_bars();
+                    for d in &mut self.docks {
+                        d.win.dirty = true;
+                    }
+                    self.t_apps = 0.0;
+                }
+                WallpaperUp(on) => {
+                    if let Some(w) = &self.wall {
+                        w.send(wall::Cmd::Spotlight(on));
+                    }
+                }
+                WindowsLock(why) => log_line(&format!("Windows locks: {why}")),
+                Media(cmd) => self.act(Act::Media(cmd.into())),
+            }
+        }
+        if !self.lock.is_up() {
+            self.covered = false;
+        }
+    }
+
+    // -------------------------------------------------------------- the start-up screen
+    fn tick_cover(&mut self, t: f64) {
+        let Some(c) = &self.cover else {
+            // once, when all is quiet: what these draw with is compiled before it is needed
+            if !self.warmed && t - self.started > 25.0 && !self.gaming {
+                self.warmed = true;
+                ui::boot::warm();
+                ui::lock::warm();
+                ui::airpods::warm();
+            }
+            return;
+        };
+        let apps = !self.apps.index.is_empty();
+        let wall = self.wall.as_ref().is_none_or(|w| w.dead() || w.shared.frames.load(Relaxed) > 3);
+        c.progress(0.4 + if apps { 0.25 } else { 0.0 } + if wall { 0.25 } else { 0.0 });
+        if (apps && wall) || c.gone() || t - self.started > 20.0 {
+            log_line(&format!("start-up screen: ready after {:.1} s", t - self.started));
+            self.cover = None; // (it finishes)
+        }
+    }
+
+    // -------------------------------------------------------------- headphones
+    fn headphones(&mut self) {
+        use airpods::PodsEvent::*;
+        let t = now();
+        for e in self.pods.events() {
+            match e {
+                Near(p) | Connected(p) => {
+                    if self.settings.get("airpods.card").as_bool().unwrap_or(true) && !self.gaming && !self.locked && !self.lock.is_up() && !self.fullscreen_mon.first().copied().unwrap_or(false) {
+                        if let Some(m) = self.mons.first().copied() {
+                            self.card.show(&self.gpu, &m, p, t);
+                        }
+                    }
+                    self.t_devbat = t + 2.0;
+                }
+                Update(p) | Disconnected(p) | EarOut(p) | EarIn(p) => self.card.update(p, t),
+                Gone(id) => {
+                    if self.card.shows() == Some(id) {
+                        self.card.hide();
+                    }
+                }
+                ConnectFailed(p) => self.card.failed(p.id, t),
+                Low(p, n) => self.banner("Bluetooth", "", &format!("{} battery low", p.name), &format!("{n}% left. Charge them soon.")),
+                Press(k) => airpods::press(k),
+            }
+        }
+        let pods = self.pods.pods();
+        if pods != self.st.info.pods {
+            self.st.info.pods = pods;
+            if matches!(self.popup.kind, Some(Kind::Control)) {
+                self.popup.relayout(&self.gpu, &self.st);
+            }
+        }
+    }
 
     /// One of those keys went down (`again`: it is held).
-    fn hot_key(&mut self, vk: u32, shift: bool, again: bool, acts: &mut Vec<Act>) {
+    fn hot_key(&mut self, vk: u32, how: usize, shift: bool, again: bool, acts: &mut Vec<Act>) {
+        if how == ALONE {
+            if vk == VK_VOLUME_MUTE.0 as u32 {
+                if again {
+                    return;
+                }
+                audio::set_mute(false, !audio::volume(false).is_some_and(|l| l.muted));
+                self.st.info.vol = audio::volume(false);
+            } else {
+                self.st.info.vol = audio::step_volume(vk == VK_VOLUME_UP.0 as u32);
+            }
+            self.show_volume();
+            return;
+        }
+        if how == WITH_CTRL {
+            if !again {
+                acts.push(Act::Power("lock".into()));
+            }
+            return;
+        }
         if vk == VK_F1.0 as u32 || vk == VK_F2.0 as u32 {
             // Shift: in quarters, like on a Mac
             let n = if shift { 0.25 } else { 1.0 };
             if self.bright.step(if vk == VK_F1.0 as u32 { -n } else { n }) {
                 self.st.info.mons = self.bright.displays();
                 self.popup.win.dirty |= matches!(self.popup.kind, Some(Kind::Control));
-                self.show_level("brightness");
             }
+            self.show_brightness();
             return;
         }
         if let (0x30..=0x39, false) = (vk, again) {
@@ -2734,6 +2998,25 @@ impl App {
 
     fn paint(&mut self) -> bool {
         let mut painted = false;
+        if self.lock.is_up() {
+            let (imgs, icons) = (&mut self.imgs, &mut self.icons);
+            self.lock.paint(&self.gpu, &self.st.svgs, &mut |p, r, k| match imgs.get(p.gpu, icons, k) {
+                Some(i) => {
+                    ui::art::draw_icon(p, i, r, &Default::default());
+                    true
+                }
+                None => false,
+            });
+            painted = true;
+        }
+        painted |= self.hud.paint(&self.gpu, &self.st);
+        if self.covered {
+            if painted {
+                self.gpu.end_frame();
+            }
+            return painted;
+        }
+        painted |= self.card.paint(&self.gpu, &self.st);
         for b in &mut self.bars {
             if b.win.dirty && b.win.shown {
                 b.paint(&self.gpu, &self.st);
@@ -2802,6 +3085,11 @@ pub fn load_pixels(gpu: &Gpu, path: &str, max_w: u32) -> Option<(u32, u32, Vec<u
         conv.CopyPixels(std::ptr::null(), tw * 4, &mut px).ok()?;
         Some((tw, th, px))
     }
+}
+
+fn pods_opts(s: &Settings) -> airpods::Opts {
+    let on = |k: &str| s.get(k).as_bool().unwrap_or(true);
+    airpods::Opts { card: on("airpods.card"), ear_pause: on("airpods.earPause"), low_battery: on("airpods.lowBattery") }
 }
 
 fn set_login_item(on: bool) {

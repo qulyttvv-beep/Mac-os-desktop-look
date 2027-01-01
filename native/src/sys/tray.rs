@@ -663,11 +663,12 @@ impl Tray {
 
     /// The pointer on an icon: `button` 0 left, 1 right, 2 middle; None = moved over it. The program
     /// gets what Explorer would send it.
-    pub fn pointer(&mut self, key: u64, button: Option<u8>, down: bool, x: i32, y: i32) {
+    /// `at`: where the icon is, in the menu bar of the display with the pointer.
+    pub fn pointer(&mut self, key: u64, button: Option<u8>, down: bool, x: i32, y: i32, at: Option<RECT>) {
         let (hwnd, uid, msg, version, rect) = {
             let t = self.table.lock().unwrap();
             let Some(i) = t.icons.iter().find(|i| i.key == key) else { return };
-            (HWND(i.hwnd as *mut _), i.uid, i.msg, i.version, i.rect)
+            (HWND(i.hwnd as *mut _), i.uid, i.msg, i.version, at.unwrap_or(i.rect))
         };
         if msg == 0 {
             return;
@@ -875,10 +876,10 @@ mod tests {
             // the old protocol: uid in wParam, the message in lParam
             let key = e[0].key;
             GOT.lock().unwrap().clear();
-            tray.pointer(key, Some(0), true, 50, 10);
-            tray.pointer(key, Some(0), false, 50, 10);
-            tray.pointer(key, Some(0), true, 50, 10);
-            tray.pointer(key, Some(1), false, 50, 10);
+            tray.pointer(key, Some(0), true, 50, 10, None);
+            tray.pointer(key, Some(0), false, 50, 10, None);
+            tray.pointer(key, Some(0), true, 50, 10, None);
+            tray.pointer(key, Some(1), false, 50, 10, None);
             pump(60);
             assert_eq!(*GOT.lock().unwrap(), vec![(CALLBACK, 5, WM_LBUTTONDOWN as isize), (CALLBACK, 5, WM_LBUTTONUP as isize), (CALLBACK, 5, WM_LBUTTONDBLCLK as isize), (CALLBACK, 5, WM_RBUTTONUP as isize)]);
 
@@ -887,8 +888,8 @@ mod tests {
             assert!(Shell_NotifyIconW(NIM_SETVERSION, &nid).as_bool());
             tray.placed(&[(key, RECT { left: 100, top: 0, right: 124, bottom: 28 })]);
             GOT.lock().unwrap().clear();
-            tray.pointer(key, Some(1), false, 110, 12);
-            tray.pointer(key, None, false, 110, 12);
+            tray.pointer(key, Some(1), false, 110, 12, None);
+            tray.pointer(key, None, false, 110, 12, None);
             tray.leave();
             pump(60);
             let l = |m: u32| (m | 5 << 16) as isize;
