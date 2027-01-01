@@ -246,6 +246,8 @@ impl BagleyPanel {
     fn chips(&self) -> &[String] {
         match &self.answer {
             Some(a) if matches!(a.card, Some(Card::Sure { .. })) => &[],
+            // the list says them already
+            Some(Answer { card: Some(Card::List(v)), .. }) if v.iter().any(|x| x.1.is_empty()) => &[],
             Some(a) => &a.chips,
             None => &self.ideas,
         }

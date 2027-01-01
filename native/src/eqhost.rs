@@ -126,6 +126,9 @@ pub fn run() {
 /// Tell Chrome where the host is: a manifest next to settings.json and its path in the
 /// registry (HKCU, nothing system-wide). Done at every start, so a moved exe still works.
 pub fn register() {
+    if crate::sys::session::sandbox() {
+        return;
+    }
     use windows::Win32::System::Registry::*;
     let Ok(exe) = std::env::current_exe() else { return };
     let manifest = crate::util::data_dir().join("chrome-eq-host.json");

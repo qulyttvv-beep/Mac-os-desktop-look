@@ -781,7 +781,7 @@ fn sheet(p: &mut Paint, x: f32, y: f32, c: &Card, fx: Option<&Effect>, liquid: b
 }
 
 // ------------------------------------------------------------------ previews
-fn sample(shape: Shape) -> PodsInfo {
+pub(crate) fn sample(shape: Shape) -> PodsInfo {
     let cell = |v: u8, charging: bool| Cell { pct: Some(v), charging };
     let (name, model, colour) = match shape {
         Shape::Long => ("AirPods", 0x200f, 0),

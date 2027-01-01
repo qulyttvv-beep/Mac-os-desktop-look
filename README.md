@@ -10,6 +10,21 @@ Run **Mac Desktop (Rust).lnk** if you have the local build. Its target is
 `dist\Mac Desktop Native\MacDesktop.exe`. The other shortcut starts the older Electron build.
 Run one version at a time.
 
+### What is new on the native desktop
+
+| Part | What it does |
+| --- | --- |
+| **Bagley** | The assistant, in the menu bar or with **Win+B**. Type what you want in Croatian or English: open and close apps, arrange windows, volume, brightness, dark mode, music, timers, alarms and reminders, sums and units, the weather, notes, the wallpaper, lock or shut down (he asks first). He is a small model of our own (800 KB, trained by `native/tools`) plus rules, and answers in about a millisecond. What he does not understand goes to the model in LM Studio, only if it is running and has one loaded; otherwise he offers a web search. He speaks when Windows has a voice for the language. The microphone button opens Windows' own voice typing. |
+| **Lock screen** | **Ctrl+Win+Q** or *Lock Screen* in the first menu: the wallpaper keeps moving behind the clock, the music, timers and the number of notifications by app (never what they say). Windows Hello asks for the PIN, face or finger; Mac Desktop never sees it. Whenever anything is in doubt (no Hello, a window that cannot be covered, the app crashes) the real Windows lock takes over. It is a curtain over a running session, so for real protection use **Win+L**: that one belongs to Windows and cannot be replaced, but it shows your wallpaper too. Your own lock picture is kept, and comes back when the option is off. |
+| **Start-up** | A start screen in the Mac's manner covers the sign-in until the desktop is ready, and the app starts at once instead of after the minute Windows makes start-up apps wait. |
+| **AirPods and other buds** | A card with the headphones in 3D appears when their case opens nearby: battery of each bud and the case, and a button to connect. Music pauses when you take a bud out; a banner says when they run low. |
+| **Brightness and volume** | **Win+F1 / Win+F2** dim the displays for real (DDC/CI or the laptop's panel; with Shift in quarter steps). The volume keys show the Mac's read-out instead of Windows'. |
+| **Icons** | Every icon is lit as a solid piece of glass and metal and leans towards the pointer. |
+| **Apps** | The Dock does the work of the taskbar: recent files and tasks of an app, dropping files on icons, any order, badges and progress, **Win+1…9**, middle click for a new window, *Open as Administrator*. Icons of background programs live in the menu bar. |
+| **Guard** | A second small process brings the taskbar back and starts the app again if it ever crashes or hangs. |
+
+All of it can be switched off in *Desktop Settings*.
+
 ### Games on the native desktop
 
 The Dock and menu bar stay out of the way on the game's display. Moving to the bottom

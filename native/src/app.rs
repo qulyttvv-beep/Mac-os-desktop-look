@@ -18,6 +18,8 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 mod assist;
+#[cfg(test)]
+mod whole;
 
 use crate::gfx::Gpu;
 use crate::settings::Settings;
@@ -760,7 +762,9 @@ impl App {
         app.update_fg(unsafe { GetForegroundWindow() });
         app.refresh_net();
         app.t_trash = now() + 1.5;
-        session::guard::start();
+        if !cfg!(test) {
+            session::guard::start();
+        }
         Ok(app)
     }
 
@@ -990,34 +994,39 @@ impl App {
 
     // ---------------------------------------------------------------- the loop
     pub fn run(&mut self) {
-        let mut msg = MSG::default();
         while !self.quit {
-            let busy = self.animating();
-            let timeout = if busy { 0 } else { self.next_timeout() };
-            unsafe {
-                if timeout > 0 {
-                    MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-                }
-                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        self.quit = true;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-            }
-            for e in ui::take_events() {
-                self.event(e);
-            }
-            self.tick();
-            let painted = self.paint();
-            if painted && self.animating() {
-                unsafe {
-                    let _ = DwmFlush();
-                }
-            }
+            self.turn();
         }
         self.shutdown();
+    }
+
+    /// Once around: wait for something to do, and do it.
+    fn turn(&mut self) {
+        let mut msg = MSG::default();
+        let busy = self.animating();
+        let timeout = if busy { 0 } else { self.next_timeout() };
+        unsafe {
+            if timeout > 0 {
+                MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            }
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    self.quit = true;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        for e in ui::take_events() {
+            self.event(e);
+        }
+        self.tick();
+        let painted = self.paint();
+        if painted && self.animating() {
+            unsafe {
+                let _ = DwmFlush();
+            }
+        }
     }
 
     fn animating(&self) -> bool {
@@ -3173,6 +3182,9 @@ fn pods_opts(s: &Settings) -> airpods::Opts {
 
 fn set_login_item(on: bool) {
     use windows::Win32::System::Registry::*;
+    if session::sandbox() {
+        return;
+    }
     unsafe {
         let mut key = HKEY::default();
         if RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), Some(0), KEY_READ | KEY_WRITE, &mut key).is_err() {

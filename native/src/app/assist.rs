@@ -411,8 +411,8 @@ impl App {
     /// Windows' own alarm sound, for a quarter of a minute or until he is opened.
     pub(super) fn alarm(&mut self, on: bool) {
         use windows::Win32::Media::Audio::*;
-        if !on && self.alarm_until == 0.0 {
-            return;
+        if !on && self.alarm_until == 0.0 || session::sandbox() {
+            return; // (a test is not to be heard)
         }
         self.alarm_until = if on { now() + 15.0 } else { 0.0 };
         let wav = HSTRING::from(format!("{}\\Media\\Alarm01.wav", std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())));
