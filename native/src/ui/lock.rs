@@ -2448,3 +2448,214 @@ fn shrink(px: &[u8], w: u32, h: u32, n: u32) -> (u32, u32, Vec<u8>) {
     }
     (sw, sh, out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// A PC that is not this one: nothing here is ever locked.
+    struct World {
+        t: f64,
+        /// Windows is locked, and whether it does that when it is asked to
+        locked: bool,
+        obeys: bool,
+        asked_windows: u32,
+        can_lock: bool,
+        cannot_cover: bool,
+        hello: Option<bool>,
+        answer: Option<Hello>,
+        cancelled: u32,
+        guarded: bool,
+    }
+    #[derive(Clone)]
+    struct Fake(Rc<RefCell<World>>);
+    impl Ask for Fake {
+        fn answer(&self) -> Option<Hello> {
+            self.0.borrow().answer
+        }
+        fn cancel(&self) {
+            self.0.borrow_mut().cancelled += 1;
+        }
+    }
+    impl Sys for Fake {
+        fn now(&self) -> f64 {
+            self.0.borrow().t
+        }
+        fn displays(&self) -> Vec<Mon> {
+            let rc = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+            vec![Mon { rc, work: rc, primary: true, scale: 1.0 }]
+        }
+        fn cannot_cover(&self) -> bool {
+            self.0.borrow().cannot_cover
+        }
+        fn lock_windows(&self) -> bool {
+            let mut w = self.0.borrow_mut();
+            w.asked_windows += 1;
+            w.locked |= w.obeys;
+            w.obeys
+        }
+        fn can_lock(&self) -> bool {
+            self.0.borrow().can_lock
+        }
+        fn windows_locked(&self) -> Option<bool> {
+            Some(self.0.borrow().locked)
+        }
+        fn elsewhere(&self) -> bool {
+            false
+        }
+        fn hello(&self) -> Option<bool> {
+            self.0.borrow().hello
+        }
+        fn probe(&self) {}
+        fn ask(&self, _: HWND, _: &str, _: HWND, _: u32) -> Box<dyn Ask> {
+            Box::new(self.clone())
+        }
+        fn foreground(&self) -> HWND {
+            HWND::default()
+        }
+        fn focus(&self, _: HWND) {}
+        fn own(&self, _: HWND) -> bool {
+            true
+        }
+        fn exe(&self, _: HWND) -> String {
+            String::new()
+        }
+        fn is_dialog(&self, _: HWND, _: HWND) -> bool {
+            false
+        }
+        fn guard(&self, up: bool, _: Option<HWND>) {
+            self.0.borrow_mut().guarded = up;
+        }
+    }
+
+    fn start() -> (Fake, Lock) {
+        let w = Fake(Rc::new(RefCell::new(World { t: 100.0, locked: false, obeys: true, asked_windows: 0, can_lock: true, cannot_cover: false, hello: Some(true), answer: None, cancelled: 0, guarded: false })));
+        let l = Lock::with(Box::new(w.clone()), HWND::default(), 1);
+        (w, l)
+    }
+    /// The time goes on by so many seconds; what the app was told to do meanwhile.
+    fn run(w: &Fake, l: &mut Lock, secs: f64) -> Vec<LockAct> {
+        let mut v = vec![];
+        for _ in 0..(secs * 20.0).round() as i32 {
+            w.0.borrow_mut().t += 0.05;
+            let t = w.0.borrow().t;
+            v.extend(l.tick(t, &Info::default()));
+        }
+        v
+    }
+    /// Covered, and Windows Hello is asked. (There are no windows here, so the lock must not
+    /// wait for its covers.)
+    fn asking() -> (Fake, Lock) {
+        let (w, mut l) = start();
+        l.lock(Why::User);
+        l.since = f64::MAX;
+        l.state(St::Asking { ask: Box::new(w.clone()), dialog: None, gone: None }, 100.0);
+        (w, l)
+    }
+    fn open(v: &[LockAct]) -> bool {
+        v.contains(&LockAct::Unlocked)
+    }
+
+    #[test]
+    fn it_opens_for_the_user_only() {
+        let (w, mut l) = asking();
+        assert!(!open(&run(&w, &mut l, 5.0)) && l.is_up());
+        w.0.borrow_mut().answer = Some(Hello::Verified);
+        assert!(open(&run(&w, &mut l, 2.0)));
+        assert!(!l.is_up() && !w.0.borrow().guarded && w.0.borrow().asked_windows == 0);
+    }
+
+    #[test]
+    fn a_no_is_a_no() {
+        let (w, mut l) = asking();
+        w.0.borrow_mut().answer = Some(Hello::Canceled);
+        assert!(!open(&run(&w, &mut l, 30.0)));
+        assert!(matches!(l.st, St::Up) && w.0.borrow().guarded && w.0.borrow().asked_windows == 0);
+        for a in [Hello::Busy, Hello::TooMany, Hello::Missing, Hello::Failed] {
+            let (w, mut l) = asking();
+            w.0.borrow_mut().answer = Some(a);
+            let v = run(&w, &mut l, 2.0);
+            assert!(!open(&v) && matches!(v[..], [LockAct::WindowsLock(_)]), "{a:?}: {v:?}");
+            assert!(w.0.borrow().locked && matches!(l.st, St::Behind { .. }));
+        }
+    }
+
+    #[test]
+    fn windows_takes_over_when_nothing_comes() {
+        // Hello shows nothing
+        let (w, mut l) = asking();
+        assert!(run(&w, &mut l, 9.0).is_empty());
+        assert!(matches!(run(&w, &mut l, 3.0)[..], [LockAct::WindowsLock(_)]));
+        // it stays locked until the sign-in, and only that opens it
+        assert!(!open(&run(&w, &mut l, 60.0)) && l.is_up());
+        w.0.borrow_mut().locked = false;
+        l.session(8);
+        assert!(open(&run(&w, &mut l, 2.0)) && !l.is_up());
+    }
+
+    #[test]
+    fn no_covers_no_lock_of_ours() {
+        let (w, mut l) = start();
+        l.lock(Why::Idle);
+        assert!(l.is_up() && w.0.borrow().guarded);
+        let v = run(&w, &mut l, 4.0);
+        assert!(matches!(v[..], [LockAct::WindowsLock(_)]) && w.0.borrow().locked);
+        // a game has the display, or somebody is far away: at once
+        let (w, mut l) = start();
+        w.0.borrow_mut().cannot_cover = true;
+        l.lock(Why::User);
+        assert!(!l.is_up() && w.0.borrow().locked);
+    }
+
+    #[test]
+    fn it_never_opens_because_windows_would_not_lock() {
+        let (w, mut l) = asking();
+        {
+            let mut w = w.0.borrow_mut();
+            w.obeys = false;
+            w.answer = Some(Hello::TooMany);
+        }
+        let v = run(&w, &mut l, 5.0);
+        assert!(!open(&v) && w.0.borrow().asked_windows >= 4, "it is asked again and again");
+        w.0.borrow_mut().answer = None;
+        assert!(!open(&run(&w, &mut l, 20.0)) && matches!(l.st, St::Up) && w.0.borrow().guarded);
+    }
+
+    #[test]
+    fn the_lock_of_windows_and_ours() {
+        // Win+L without ours: ours stands behind it and goes with it
+        let (w, mut l) = start();
+        w.0.borrow_mut().locked = true;
+        l.session(7);
+        assert!(l.is_up() && !open(&run(&w, &mut l, 10.0)));
+        // the event of the sign-in got lost
+        w.0.borrow_mut().locked = false;
+        assert!(open(&run(&w, &mut l, 4.0)) && !l.is_up());
+        // the session goes to another PC while ours is up
+        let (w, mut l) = asking();
+        l.session(3);
+        assert!(w.0.borrow().locked && w.0.borrow().cancelled == 1);
+        // a sign-in nobody waited for does nothing
+        let (_, mut l) = start();
+        l.session(8);
+        assert!(!l.is_up());
+    }
+
+    #[test]
+    fn keys_behind_the_lock() {
+        let none = Mods { alt: false, ctrl: false, altgr: false, win: false };
+        assert!(decide(b'A' as u32, none, false) == Verdict::Ask);
+        assert!(decide(b'A' as u32, none, true) == Verdict::Pass);
+        assert!(decide(0x1b, none, false) == Verdict::Take);
+        for typing in [false, true] {
+            assert!(decide(0x09, Mods { alt: true, ..none }, typing) == Verdict::Take, "Alt+Tab");
+            assert!(decide(0x73, Mods { alt: true, ..none }, typing) == Verdict::Take, "Alt+F4");
+            assert!(decide(0x1b, Mods { ctrl: true, ..none }, typing) == Verdict::Take, "Ctrl+Esc");
+            assert!(decide(b'R' as u32, Mods { win: true, ..none }, typing) == Verdict::Take, "Win+R");
+            assert!(decide(b'L' as u32, Mods { win: true, ..none }, typing) == Verdict::Windows, "Win+L");
+        }
+        assert!(decide(b'Q' as u32, Mods { alt: true, ctrl: true, altgr: true, ..none }, true) == Verdict::Pass, "AltGr writes");
+    }
+}

@@ -514,6 +514,8 @@ pub struct App {
     /// the start-up screen, until the desktop is ready
     pub cover: Option<ui::boot::Cover>,
     warmed: bool,
+    /// Windows' lock screen: what it shows, and when it gets what is on the desktop now
+    picture: (String, f64),
     quit: bool,
     locked: bool,
     t_clock: f64,
@@ -686,6 +688,7 @@ impl App {
             t_media: 0.0,
             cover: None,
             warmed: false,
+            picture: (String::new(), 0.0),
             quit: false,
             locked: false,
             t_clock: 0.0,
@@ -2280,6 +2283,7 @@ impl App {
             self.t_health = t + 1.0;
             session::guard::watch();
             self.bagley_second();
+            self.lock_picture(t);
             if self.gpu.is_lost() {
                 self.take_over("the graphics driver was reset");
                 return;
@@ -2394,6 +2398,15 @@ impl App {
             self.st.layouts = input::layouts();
             if self.apps.poll_running() {
                 self.update_dock_model();
+            }
+            // programs in Java or Python and web apps: the icon their window has
+            for (src, h) in std::mem::take(&mut self.apps.want_icons) {
+                self.worker.run(move || {
+                    if let Some((w, ht, px)) = win::window_icon(HWND(h as *mut _)) {
+                        crate::sys::icons::store(&src, w, ht, &px);
+                    }
+                    Bg::Done
+                });
             }
         }
         if t >= self.t_trash {
@@ -2725,6 +2738,30 @@ impl App {
     /// Lock Screen means the Mac's (else Windows' own).
     fn mac_lock(&self) -> bool {
         self.settings.get("lock.mac").as_bool().unwrap_or(true)
+    }
+
+    /// Windows' own lock screen (Win+L, sleep) shows what the desktop shows: taken when a
+    /// wallpaper has settled. Off: the user's own picture comes back.
+    fn lock_picture(&mut self, t: f64) {
+        if !self.settings.get("lock.picture").as_bool().unwrap_or(true) {
+            if self.picture.0 != "own" {
+                self.picture = ("own".into(), 0.0);
+                session::restore_lock_picture();
+            }
+            return;
+        }
+        let Some(w) = self.wall.as_ref().filter(|_| !self.gaming && !self.locked && !self.covered) else { return };
+        let what = format!("{} {}", self.settings.str("wallpaper.scene"), self.settings.get("wallpaper.fluxKind"));
+        if what != self.picture.0 {
+            self.picture = (what, t + 40.0);
+        }
+        if self.picture.1 > 0.0 && t > self.picture.1 {
+            self.picture.1 = 0.0;
+            w.shared.want_picture.store(true, Relaxed);
+        }
+        if let Some((px, pw, ph)) = w.shared.picture.lock().unwrap().take() {
+            session::set_lock_picture(px, pw, ph);
+        }
     }
 
     fn tick_lock(&mut self, t: f64) {

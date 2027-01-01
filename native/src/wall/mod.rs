@@ -101,6 +101,9 @@ pub struct Shared {
     pub notify: AtomicIsize, // UI window to post WM_APP+1 to when a new backdrop is ready
     pub running: AtomicBool,
     pub want_backdrop: AtomicBool,
+    /// Asked for once: the main display as it looks now (BGRA, w, h), for Windows' lock screen.
+    pub want_picture: AtomicBool,
+    pub picture: Mutex<Option<(Vec<u8>, u32, u32)>>,
     pub diag_fps: std::sync::atomic::AtomicU32, // diagnostics: cap the frame rate (0 = off)
     pub diag_pause: AtomicBool,                  // diagnostics: stop drawing
     pub diag_bits: std::sync::atomic::AtomicU32, // diagnostics: 1 no audio, 2 no Flux frame, 4 no Present
@@ -119,7 +122,7 @@ pub const WM_BACKDROP: u32 = WM_APP + 1;
 
 impl Wallpaper {
     pub fn start(cfg: Config, notify: HWND) -> Wallpaper {
-        let shared = Arc::new(Shared { backdrop: Mutex::new(None), notify: AtomicIsize::new(notify.0 as isize), running: AtomicBool::new(true), want_backdrop: AtomicBool::new(true), diag_fps: std::sync::atomic::AtomicU32::new(0), diag_pause: AtomicBool::new(false), diag_bits: std::sync::atomic::AtomicU32::new(0), mode: std::sync::atomic::AtomicU32::new(0), frames: std::sync::atomic::AtomicU64::new(0), levels: audio::spawn() });
+        let shared = Arc::new(Shared { backdrop: Mutex::new(None), notify: AtomicIsize::new(notify.0 as isize), running: AtomicBool::new(true), want_backdrop: AtomicBool::new(true), want_picture: AtomicBool::new(false), picture: Mutex::new(None), diag_fps: std::sync::atomic::AtomicU32::new(0), diag_pause: AtomicBool::new(false), diag_bits: std::sync::atomic::AtomicU32::new(0), mode: std::sync::atomic::AtomicU32::new(0), frames: std::sync::atomic::AtomicU64::new(0), levels: audio::spawn() });
         let (tx, rx) = channel();
         let s2 = shared.clone();
         let thread = std::thread::Builder::new()
@@ -772,6 +775,10 @@ fn run(mut cfg: Config, rx: Receiver<Cmd>, shared: Arc<Shared>) -> Result<()> {
                 if shared.want_backdrop.load(Ordering::Relaxed) {
                     feed.run(&g, &fin, &shared, v, now);
                 }
+                if shared.want_picture.swap(false, Ordering::Relaxed) {
+                    let main = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+                    *shared.picture.lock().unwrap() = cut_out(&read_tex(&g, &fin), fin.w, fin.h, v, main);
+                }
                 let r = if bits & 4 == 0 { target.sc.Present(1, DXGI_PRESENT(0)) } else { g.ctx.Flush(); S_OK };
                 if r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_RESET {
                     log_line("[wall] GPU device lost");
@@ -839,7 +846,7 @@ pub fn leak_probe(measure: &mut dyn FnMut(&str, usize, &mut dyn FnMut(usize))) {
     fl.resize(&g, w, h, frame_disps(v, &mons), false);
     let Ok(fin) = g.tex(w, h, DXGI_FORMAT_B8G8R8A8_UNORM) else { return };
     let Ok(mut feed) = Feed::new(&g, w, h) else { return };
-    let shared = Shared { backdrop: Mutex::new(None), notify: AtomicIsize::new(0), running: AtomicBool::new(true), want_backdrop: AtomicBool::new(true), diag_fps: std::sync::atomic::AtomicU32::new(0), diag_pause: AtomicBool::new(false), diag_bits: std::sync::atomic::AtomicU32::new(0), mode: std::sync::atomic::AtomicU32::new(0), frames: std::sync::atomic::AtomicU64::new(0), levels: audio::Levels::idle() };
+    let shared = Shared { backdrop: Mutex::new(None), notify: AtomicIsize::new(0), running: AtomicBool::new(true), want_backdrop: AtomicBool::new(true), want_picture: AtomicBool::new(false), picture: Mutex::new(None), diag_fps: std::sync::atomic::AtomicU32::new(0), diag_pause: AtomicBool::new(false), diag_bits: std::sync::atomic::AtomicU32::new(0), mode: std::sync::atomic::AtomicU32::new(0), frames: std::sync::atomic::AtomicU64::new(0), levels: audio::Levels::idle() };
     measure("occlusion", 1000, &mut |_| {
         let _ = occlusion(&mons);
     });
@@ -1124,6 +1131,24 @@ pub fn scene_preview(out: &std::path::Path, id: &str, times: &[f64]) {
     log_line(&format!("[wall] scene {id}: {:.2} ms a frame at {lw}x{lh} (worst {:.2})", total / 4.0, worst));
 }
 
+/// The main display (its corner is at 0, 0) out of a picture of the whole span `v`.
+fn cut_out(px: &[u8], w: u32, h: u32, v: (i32, i32, i32, i32), main: (i32, i32)) -> Option<(Vec<u8>, u32, u32)> {
+    if v.2 <= 0 || v.3 <= 0 || px.len() < (w * h * 4) as usize {
+        return None;
+    }
+    let to = |a: i32, span: i32, n: u32| ((a as i64 * n as i64 / span as i64).clamp(0, n as i64)) as usize;
+    let (x0, x1) = (to(-v.0, v.2, w), to(main.0 - v.0, v.2, w));
+    let (y0, y1) = (to(-v.1, v.3, h), to(main.1 - v.1, v.3, h));
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+    for y in y0..y1 {
+        out.extend_from_slice(&px[(y * w as usize + x0) * 4..(y * w as usize + x1) * 4]);
+    }
+    Some((out, (x1 - x0) as u32, (y1 - y0) as u32))
+}
+
 pub fn read_tex(g: &gpu::G, t: &gpu::Tex) -> Vec<u8> {
     unsafe {
         let d = D3D11_TEXTURE2D_DESC {
@@ -1159,6 +1184,17 @@ pub fn read_tex(g: &gpu::G, t: &gpu::Tex) -> Vec<u8> {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_main_display_is_cut_out() {
+        // two displays side by side, the main one on the right, drawn at half the size
+        let px: Vec<u8> = (0..8 * 2).flat_map(|i| [i as u8, 0, 0, 255]).collect();
+        let (p, w, h) = cut_out(&px, 8, 2, (-8, 0, 16, 4), (8, 4)).unwrap();
+        assert_eq!((w, h), (4, 2));
+        assert_eq!(p.chunks(4).map(|c| c[0]).collect::<Vec<_>>(), [4, 5, 6, 7, 12, 13, 14, 15]);
+        assert!(cut_out(&px, 8, 2, (0, 0, 0, 0), (8, 4)).is_none());
+        assert!(cut_out(&[], 8, 2, (0, 0, 16, 4), (8, 4)).is_none());
+    }
 
     #[test]
     #[ignore = "runs the real GPU loop in a hidden window"]
