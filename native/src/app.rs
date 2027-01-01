@@ -25,7 +25,7 @@ use crate::gfx::Gpu;
 use crate::settings::Settings;
 use crate::sys::apps::{self, Apps, DockItem, IndexApp};
 use crate::sys::icons::Icons;
-use crate::sys::{airpods, audio, brightness, games, ident, info, input, jump, session, tray, win};
+use crate::sys::{airpods, audio, brightness, games, gear, ident, info, input, jump, session, tray, win};
 use crate::ui::dock::{Dock, Mode as DockMode};
 use crate::ui::launchpad::Launchpad;
 use crate::ui::menubar::{self, MenuBar};
@@ -68,8 +68,9 @@ pub struct Info {
     pub mem: (u64, u64),
     pub disk: Option<(u64, u64)>,
     pub uptime: u64,
-    pub batteries: Vec<(String, u8)>, // devices that report their battery (name, percent)
-    pub eq_linked: bool,              // the Chrome equalizer is connected
+    pub gear: Vec<gear::Gear>,      // what the devices say about their batteries
+    pub batteries: Vec<gear::Gear>, // the same with the headphones, as the panels show it
+    pub eq_linked: bool,            // the Chrome equalizer is connected
 }
 
 pub struct State {
@@ -173,7 +174,7 @@ pub enum Bg {
     About(info::About),
     Weather(info::Weather),
     IdleMedia(Option<info::Media>),
-    Batteries(Vec<(String, u8)>),
+    Batteries(Vec<gear::Gear>),
     Pins(Vec<(Value, apps::Mend)>),
     Bagley(Box<assist::Heard>),
     Done,
@@ -1412,20 +1413,23 @@ impl App {
                 self.popup.win.dirty = true;
             }
             Bg::Batteries(b) => {
-                // a device running low: a banner, once until it has been charged again
-                for (name, pct) in &b {
-                    let warned = self.low_warned.contains(name);
-                    if *pct <= 15 && !warned {
-                        self.low_warned.push(name.clone());
-                        self.banner("Bluetooth", "", &format!("{name} battery low"), &format!("{pct}% left. Charge it soon."));
-                    } else if *pct >= 30 && warned {
-                        self.low_warned.retain(|n| n != name);
+                // a device running low: a banner, once until it has been charged again (the
+                // headphones have a warning of their own)
+                let tell = self.settings.get("batteries.low").as_bool().unwrap_or(true);
+                for g in &b {
+                    let low = !g.charging && (g.pct.is_some_and(|p| p <= 15) || matches!(g.step, Some("Low" | "Empty")));
+                    let full = g.charging || g.pct.is_some_and(|p| p >= 30) || matches!(g.step, Some("Medium" | "Full"));
+                    let warned = self.low_warned.contains(&g.name);
+                    if low && !warned && tell && !self.st.info.pods.iter().any(|p| gear::same(&p.name, &g.name)) {
+                        self.low_warned.push(g.name.clone());
+                        let left = g.pct.map_or_else(|| "Almost empty".to_string(), |p| format!("{p}% left"));
+                        self.banner("Bluetooth", "", &format!("{} battery low", g.name), &format!("{left}. Charge it soon."));
+                    } else if full && warned {
+                        self.low_warned.retain(|n| *n != g.name);
                     }
                 }
-                if b != self.st.info.batteries {
-                    self.st.info.batteries = b;
-                    self.popup.relayout(&self.gpu, &self.st);
-                }
+                self.st.info.gear = b;
+                self.batteries();
             }
             Bg::Media(m) => {
                 if m != self.st.info.media {
@@ -1663,7 +1667,7 @@ impl App {
                 self.worker.run(|| Bg::Bt(info::bluetooth()));
                 self.bright.refresh();
                 self.worker.run(|| Bg::Media(info::media()));
-                self.worker.run(|| Bg::Batteries(info::device_batteries()));
+                self.worker.run(|| Bg::Batteries(gear::read()));
                 self.refresh_net();
                 true
             }
@@ -1742,6 +1746,7 @@ impl App {
                                     self.popup.choose_page(&self.st, p);
                                 }
                                 self.bright.refresh();
+                                self.worker.run(|| Bg::Batteries(gear::read()));
                                 Kind::Settings
                             }
                             "eqsetup" => {
@@ -2440,7 +2445,7 @@ impl App {
         }
         if t >= self.t_devbat {
             self.t_devbat = t + 5.0 * 60.0;
-            self.worker.run(|| Bg::Batteries(info::device_batteries()));
+            self.worker.run(|| Bg::Batteries(gear::read()));
         }
         // the Chrome equalizer's link: often while a panel shows it, now and then otherwise
         if t >= self.t_eqlink {
@@ -2499,7 +2504,7 @@ impl App {
                     self.popup.win.dirty = true;
                 }
                 self.worker.run(|| Bg::Media(info::media()));
-                self.worker.run(|| Bg::Batteries(info::device_batteries()));
+                self.worker.run(|| Bg::Batteries(gear::read()));
             }
         }
         if t >= self.t_weather {
@@ -2895,9 +2900,19 @@ impl App {
         let pods = self.pods.pods();
         if pods != self.st.info.pods {
             self.st.info.pods = pods;
-            if matches!(self.popup.kind, Some(Kind::Control)) {
+            if matches!(self.popup.kind, Some(Kind::Control | Kind::Settings)) {
                 self.popup.relayout(&self.gpu, &self.st);
             }
+            self.batteries();
+        }
+    }
+
+    /// The headphones or another device said something new about its battery.
+    fn batteries(&mut self) {
+        let l = gear::list(&self.st.info.pods, &self.st.info.gear);
+        if l != self.st.info.batteries {
+            self.st.info.batteries = l;
+            self.popup.relayout(&self.gpu, &self.st);
         }
     }
 

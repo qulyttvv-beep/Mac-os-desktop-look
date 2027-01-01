@@ -11,7 +11,7 @@ use super::*;
 use crate::app::State;
 use crate::gfx::{Align, Effect, Glass, ACCENT};
 pub use crate::sys::airpods::Pods as PodsInfo;
-use crate::sys::airpods::{Cell, Shape};
+use crate::sys::airpods::{about, Cell, Shape};
 use crate::util::{approach, lerp, smooth};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -231,8 +231,17 @@ fn here(p: &PodsInfo) -> [f32; 2] {
 fn has_line(p: &PodsInfo) -> bool {
     [p.left, p.right, p.case, p.one].iter().any(|c| c.pct.is_some())
 }
+/// The top of the card: the name, and under it which generation they are.
+fn head(p: &PodsInfo) -> f32 {
+    if about(p).model.is_empty() { HEAD } else { HEAD + 17.0 }
+}
+/// How noise cancellation and transparency are switched, for the headphones that have both.
+fn hint(p: &PodsInfo) -> String {
+    let a = about(p);
+    if a.switch.is_empty() { String::new() } else { format!("{}: noise cancellation or transparency", a.switch.split(" until").next().unwrap_or("")) }
+}
 fn height(p: &PodsInfo) -> f32 {
-    HEAD + VIEW.1 + if has_line(p) { LINE } else { 6.0 } + 18.0 + BUTTON + EDGE
+    head(p) + VIEW.1 + if has_line(p) { LINE } else { 6.0 } + if hint(p).is_empty() { 0.0 } else { 20.0 } + 18.0 + BUTTON + EDGE
 }
 
 impl Card {
@@ -613,7 +622,7 @@ pub fn warm() {
 
 // ------------------------------------------------------------------ drawing
 /// The battery of the Mac: a green filling and a bolt while it charges, red when it is low.
-fn battery(p: &mut Paint, x: f32, cy: f32, v: u8, charging: bool, fg: C) {
+pub(crate) fn battery(p: &mut Paint, x: f32, cy: f32, v: u8, charging: bool, fg: C) {
     let r = R::new(x, cy - 6.5, 25.0, 13.0);
     p.rrect_stroke(r.inset(0.5), 4.0, 1.0, fg.alpha(0.38));
     p.rrect(R::new(r.r() + 1.1, cy - 2.2, 1.5, 4.4), 0.75, fg.alpha(0.42));
@@ -735,7 +744,7 @@ fn sheet(p: &mut Paint, x: f32, y: f32, c: &Card, fx: Option<&Effect>, liquid: b
     let all = p.alpha;
     p.glass(r, &Glass { radius: RADIUS, band: 14.0, disp: if liquid { 24.0 } else { 0.0 }, frost: if liquid { 0.65 } else { 0.92 }, tint: th.menu_tint(), rim: 1.0, shadow: 0.30, shadow_blur: 20.0, shadow_y: 8.0, opacity: 1.0, pointer: None });
     p.rrect_stroke(r.inset(0.25), RADIUS, 0.5, if p.dark { C::white(0.18) } else { C::black(0.12) });
-    let view = R::new(r.cx() - VIEW.0 / 2.0, r.y + HEAD, VIEW.0, VIEW.1);
+    let view = R::new(r.cx() - VIEW.0 / 2.0, r.y + head(pods), VIEW.0, VIEW.1);
     let t = (c.last - c.born) as f32;
     if let Some(fx) = fx.filter(|_| c.solid > 0.004) {
         p.alpha = all * smooth(c.solid);
@@ -746,6 +755,10 @@ fn sheet(p: &mut Paint, x: f32, y: f32, c: &Card, fx: Option<&Effect>, liquid: b
         flat(p, view, c);
     }
     p.text_in(&pods.name, R::new(r.x + 50.0, r.y + 17.0, r.w - 100.0, 26.0), 19.0, 650, th.text(), Align::Center);
+    let sub = about(pods).model;
+    if !sub.is_empty() {
+        p.text_in(sub, R::new(r.x + 30.0, r.y + 41.0, r.w - 60.0, 18.0), 12.5, 500, th.text2(), Align::Center);
+    }
     // the cross
     let (x, y) = (r.r() - EDGE - 13.0, r.y + EDGE + 13.0);
     p.circle(x, y, 13.0, if p.dark { C::white(0.13 + 0.10 * c.glow[1]) } else { C::black(0.07 + 0.07 * c.glow[1]) });
@@ -773,6 +786,10 @@ fn sheet(p: &mut Paint, x: f32, y: f32, c: &Card, fx: Option<&Effect>, liquid: b
         }
     }
     let b = R::new(r.x + EDGE, r.b() - EDGE - BUTTON, r.w - EDGE * 2.0, BUTTON);
+    let tip = hint(pods);
+    if !tip.is_empty() {
+        p.text_in(&tip, R::new(r.x + 12.0, b.y - 27.0, r.w - 24.0, 18.0), 11.5, 500, th.text2(), Align::Center);
+    }
     button(p, b, c);
     if matches!(c.link, Link::Offer | Link::Failed) {
         hits.add(b, Hit::Button);
@@ -821,7 +838,7 @@ fn run(c: &mut Card, to: f64) {
 }
 
 fn preview(gpu: &Gpu, dir: &std::path::Path, only: &str) -> Result<()> {
-    let (cw, ch) = (WIDTH + 28.0, 334.0 + 28.0);
+    let (cw, ch) = (WIDTH + 28.0, height(&sample(Shape::Tips)) + 28.0);
     let kinds = [("pro", Shape::Tips), ("short", Shape::Short), ("long", Shape::Long), ("max", Shape::Max), ("buds", Shape::Buds), ("headphones", Shape::Headphones)];
     let fx = [gpu.effect(&source(false))?, gpu.effect(&source(true))?];
     let look = |s: Shape| Some(&fx[over_ear(s) as usize]);

@@ -53,48 +53,96 @@ pub enum Shape {
 pub struct Model {
     pub id: u16,
     pub name: &'static str,
+    /// with the generation said in full
+    pub full: &'static str,
     pub shape: Shape,
     /// one battery for the whole headset
     pub one: bool,
+    /// what it does with the noise around
+    can: u8,
 }
-const fn m(id: u16, name: &'static str, shape: Shape, one: bool) -> Model {
-    Model { id, name, shape, one }
+const CANCELS: u8 = 1;
+/// transparency: voices and the world around come through
+const VOICES: u8 = 2;
+/// Adaptive Audio and Conversation Awareness
+const ADAPTS: u8 = 4;
+const BOTH: u8 = CANCELS | VOICES;
+const ALL: u8 = BOTH | ADAPTS;
+/// not known: nothing is said about it
+const UNSAID: u8 = 128;
+const fn m(id: u16, name: &'static str, full: &'static str, shape: Shape, one: bool, can: u8) -> Model {
+    Model { id, name, full, shape, one, can }
 }
 /// The numbers are Bluetooth product ids: the same in the announcement and in the pairing.
 const MODELS: [Model; 30] = [
-    m(0x2002, "AirPods", Shape::Long, false),
-    m(0x200f, "AirPods 2", Shape::Long, false),
-    m(0x2013, "AirPods 3", Shape::Short, false),
-    m(0x2019, "AirPods 4", Shape::Short, false),
-    m(0x201b, "AirPods 4 ANC", Shape::Short, false),
-    m(0x2036, "AirPods 5", Shape::Short, false),
-    m(0x2030, "AirPods 5", Shape::Short, false),
-    m(0x200e, "AirPods Pro", Shape::Tips, false),
-    m(0x2014, "AirPods Pro 2", Shape::Tips, false),
-    m(0x2024, "AirPods Pro 2 USB-C", Shape::Tips, false),
-    m(0x2027, "AirPods Pro 3", Shape::Tips, false),
-    m(0x200a, "AirPods Max", Shape::Max, true),
-    m(0x201f, "AirPods Max USB-C", Shape::Max, true),
-    m(0x202d, "AirPods Max 2", Shape::Max, true),
-    m(0x200b, "Powerbeats Pro", Shape::Buds, false),
-    m(0x201d, "Powerbeats Pro 2", Shape::Buds, false),
-    m(0x2011, "Beats Studio Buds", Shape::Buds, false),
-    m(0x2016, "Beats Studio Buds +", Shape::Buds, false),
-    m(0x2012, "Beats Fit Pro", Shape::Buds, false),
-    m(0x2026, "Beats Solo Buds", Shape::Buds, false),
-    m(0x2003, "Powerbeats 3", Shape::Buds, true),
-    m(0x200d, "Powerbeats 4", Shape::Buds, true),
-    m(0x2005, "BeatsX", Shape::Buds, true),
-    m(0x2010, "Beats Flex", Shape::Buds, true),
-    m(0x2006, "Beats Solo 3", Shape::Headphones, true),
-    m(0x2025, "Beats Solo 4", Shape::Headphones, true),
-    m(0x200c, "Beats Solo Pro", Shape::Headphones, true),
-    m(0x2009, "Beats Studio 3", Shape::Headphones, true),
-    m(0x2017, "Beats Studio Pro", Shape::Headphones, true),
-    m(0x2038, "Beats 360", Shape::Headphones, true),
+    m(0x2002, "AirPods", "AirPods, 1st generation", Shape::Long, false, 0),
+    m(0x200f, "AirPods 2", "AirPods, 2nd generation", Shape::Long, false, 0),
+    m(0x2013, "AirPods 3", "AirPods, 3rd generation", Shape::Short, false, 0),
+    m(0x2019, "AirPods 4", "AirPods, 4th generation", Shape::Short, false, 0),
+    m(0x201b, "AirPods 4 ANC", "AirPods, 4th generation with ANC", Shape::Short, false, ALL),
+    m(0x2036, "AirPods 5", "AirPods, 5th generation", Shape::Short, false, ALL),
+    m(0x2030, "AirPods 5", "AirPods, 5th generation", Shape::Short, false, ALL),
+    m(0x200e, "AirPods Pro", "AirPods Pro, 1st generation", Shape::Tips, false, BOTH),
+    m(0x2014, "AirPods Pro 2", "AirPods Pro, 2nd generation (Lightning)", Shape::Tips, false, ALL),
+    m(0x2024, "AirPods Pro 2 USB-C", "AirPods Pro, 2nd generation (USB-C)", Shape::Tips, false, ALL),
+    m(0x2027, "AirPods Pro 3", "AirPods Pro, 3rd generation", Shape::Tips, false, ALL),
+    m(0x200a, "AirPods Max", "AirPods Max, 1st generation (Lightning)", Shape::Max, true, BOTH),
+    m(0x201f, "AirPods Max USB-C", "AirPods Max, 1st generation (USB-C)", Shape::Max, true, BOTH),
+    m(0x202d, "AirPods Max 2", "AirPods Max, 2nd generation", Shape::Max, true, ALL),
+    m(0x200b, "Powerbeats Pro", "Powerbeats Pro", Shape::Buds, false, 0),
+    m(0x201d, "Powerbeats Pro 2", "Powerbeats Pro 2", Shape::Buds, false, BOTH),
+    m(0x2011, "Beats Studio Buds", "Beats Studio Buds", Shape::Buds, false, BOTH),
+    m(0x2016, "Beats Studio Buds +", "Beats Studio Buds +", Shape::Buds, false, BOTH),
+    m(0x2012, "Beats Fit Pro", "Beats Fit Pro", Shape::Buds, false, BOTH),
+    m(0x2026, "Beats Solo Buds", "Beats Solo Buds", Shape::Buds, false, 0),
+    m(0x2003, "Powerbeats 3", "Powerbeats 3", Shape::Buds, true, 0),
+    m(0x200d, "Powerbeats 4", "Powerbeats 4", Shape::Buds, true, 0),
+    m(0x2005, "BeatsX", "BeatsX", Shape::Buds, true, 0),
+    m(0x2010, "Beats Flex", "Beats Flex", Shape::Buds, true, 0),
+    m(0x2006, "Beats Solo 3", "Beats Solo 3", Shape::Headphones, true, 0),
+    m(0x2025, "Beats Solo 4", "Beats Solo 4", Shape::Headphones, true, 0),
+    m(0x200c, "Beats Solo Pro", "Beats Solo Pro", Shape::Headphones, true, BOTH),
+    m(0x2009, "Beats Studio 3", "Beats Studio 3", Shape::Headphones, true, CANCELS),
+    m(0x2017, "Beats Studio Pro", "Beats Studio Pro", Shape::Headphones, true, BOTH),
+    m(0x2038, "Beats 360", "Beats 360", Shape::Headphones, true, UNSAID),
 ];
 pub fn model(id: u16) -> Option<&'static Model> {
     MODELS.iter().find(|m| m.id == id)
+}
+
+/// What a pair can do, as far as that is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct About {
+    /// "AirPods Pro, 1st generation"
+    pub model: &'static str,
+    pub cancels: Option<bool>,
+    pub voices: Option<bool>,
+    pub adapts: bool,
+    /// How to go from one to the other on the headphones themselves. From Windows it cannot be
+    /// done: Apple's commands go over an L2CAP channel, which Windows opens for drivers only.
+    pub switch: &'static str,
+}
+/// Other brands, by their name: cancels noise, lets voices in, how to switch.
+const OTHERS: [(&str, bool, bool, &str); 3] = [
+    ("redmi buds 6 active", false, false, ""),
+    ("wh-1000xm", true, true, "Press the button on the left cup"),
+    ("wf-1000xm", true, true, "Tap the left bud"),
+];
+pub fn about(p: &Pods) -> About {
+    if let Some(m) = model(p.model) {
+        if m.can == UNSAID {
+            return About { model: m.full, ..Default::default() };
+        }
+        let cancels = m.can & CANCELS != 0;
+        let switch = match m.shape {
+            Shape::Tips | Shape::Short if cancels => "Hold a stem until it chimes",
+            Shape::Max if cancels => "Press the long button",
+            _ => "",
+        };
+        return About { model: m.full, cancels: Some(cancels), voices: Some(m.can & VOICES != 0), adapts: m.can & ADAPTS != 0, switch };
+    }
+    let n = p.name.to_lowercase();
+    OTHERS.iter().find(|o| n.contains(o.0)).map(|o| About { cancels: Some(o.1), voices: Some(o.2), switch: o.3, ..Default::default() }).unwrap_or_default()
 }
 
 /// Other brands say only "headset" about themselves, the rest is in the name.
@@ -1863,6 +1911,25 @@ mod tests {
         let mut f = Follow::default();
         f.hear(1, -50, &other, false, 1.0);
         assert!(f.ours(8, -80, &ad("0E 20 2B 55 8F 01 00 05"), false, 640.0));
+    }
+
+    #[test]
+    fn says_what_a_pair_can_do() {
+        let of = |model: u16, name: &str| about(&Pods { model, name: name.into(), ..Default::default() });
+        let pro = of(0x200e, "someone's AirPods");
+        assert_eq!((pro.model, pro.cancels, pro.voices, pro.adapts), ("AirPods Pro, 1st generation", Some(true), Some(true), false));
+        assert!(pro.switch.contains("stem") && of(0x2014, "").adapts);
+        assert_eq!((of(0x2013, "").cancels, of(0x2013, "").voices, of(0x2013, "").switch), (Some(false), Some(false), ""));
+        assert!(of(0x202d, "").switch.contains("button") && of(0x202d, "").model.ends_with("2nd generation"));
+        // headphones that only play: nothing to switch; not known: nothing is said
+        assert_eq!((of(0x2009, "").cancels, of(0x2009, "").voices), (Some(true), Some(false)));
+        assert_eq!(of(0x2038, "").cancels, None);
+        assert_eq!(of(0, "Redmi Buds 6 Active").cancels, Some(false));
+        assert_eq!(of(0, "WH-1000XM5").voices, Some(true));
+        assert_eq!(of(0, "Something else"), About::default());
+        for m in &MODELS {
+            assert!(!m.full.is_empty() && m.full.len() < 44, "{}", m.full);
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::gfx::Gpu;
 use crate::settings::Settings;
 use crate::sys::apps::{self, Apps};
 use crate::sys::icons::Icons;
-use crate::sys::{audio, info, win};
+use crate::sys::{airpods, audio, info, win};
 use crate::ui::dock::Dock;
 use crate::ui::launchpad::Launchpad;
 use crate::ui::menubar::MenuBar;
@@ -90,8 +90,19 @@ pub fn run(out: &Path, backdrop: Option<&str>) {
     st.info.mic = audio::volume(true);
     st.info.outs = audio::devices(false);
     st.info.bt = info::bluetooth();
-    st.info.batteries = info::device_batteries();
-    crate::log!("ui selftest: batteries {:?}", st.info.batteries);
+    {
+        // what is really there, and something of every kind for the pictures
+        use crate::sys::gear::{self, Gear, Kind};
+        st.info.pods = vec![airpods::Pods { connected: true, ..crate::ui::airpods::sample(airpods::Shape::Tips) }];
+        st.info.gear = gear::read();
+        crate::log!("ui selftest: {} devices say their battery", st.info.gear.len());
+        for (name, kind, pct, step, charging) in [("DualSense", Kind::Controller, Some(85), None, true), ("Xbox controller", Kind::Controller, None, Some("Medium"), false), ("MX Master 3S", Kind::Mouse, Some(45), None, false), ("Keyboard K380", Kind::Keyboard, Some(14), None, false)] {
+            if !st.info.gear.iter().any(|g| g.name == name) {
+                st.info.gear.push(Gear { name: name.into(), kind, pct, step, charging, more: String::new() });
+            }
+        }
+        st.info.batteries = gear::list(&st.info.pods, &st.info.gear);
+    }
     st.info.media = Some(info::Media { title: "Midnight City".into(), artist: "M83".into(), playing: true, app: String::new() });
     st.info.about = Some(info::about());
     // a made-up spectrum for the Music panel

@@ -148,7 +148,7 @@ fn main() {
         return;
     }
     // previews, tests and helper processes of the newer parts, each with switches of its own
-    let parts: [fn(&[String]) -> bool; 11] = [sys::relief::cli, ui::art::cli, sys::session::cli, ui::boot::cli, ui::lock::cli, sys::airpods::cli, ui::airpods::cli, sys::brightness::cli, ui::hud::cli, bagley::cli, ui::bagley::cli];
+    let parts: [fn(&[String]) -> bool; 12] = [sys::gear::cli, sys::relief::cli, ui::art::cli, sys::session::cli, ui::boot::cli, ui::lock::cli, sys::airpods::cli, ui::airpods::cli, sys::brightness::cli, ui::hud::cli, bagley::cli, ui::bagley::cli];
     if parts.iter().any(|f| f(&args)) {
         return;
     }

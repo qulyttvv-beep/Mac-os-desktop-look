@@ -32,6 +32,16 @@ pub struct Sky {
     pub days: Vec<(f32, f32, i32, u8)>,
 }
 
+/// A model of headphones: "AirPods Pro, 1st generation".
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hp {
+    pub model: String,
+    pub cancels: Option<bool>,
+    pub voices: Option<bool>,
+    /// it is switched by holding a stem
+    pub stem: bool,
+}
+
 /// What the shell knows at this moment.
 #[derive(Clone, Debug, Default)]
 pub struct Ctx {
@@ -53,6 +63,8 @@ pub struct Ctx {
     pub bluetooth: Option<bool>,
     /// the paired headphones, and whether they are connected
     pub headphones: Option<(String, bool)>,
+    /// which ones they are and what they can do, when that is known
+    pub hp: Option<Hp>,
     pub batteries: Vec<(String, u8)>,
     pub song: Option<Song>,
     pub sky: Option<Sky>,
@@ -228,6 +240,9 @@ impl Ask<'_> {
         words.split(' ').any(|w| self.t.iter().any(|t| t.w == w))
     }
 }
+
+/// What headphones are called.
+const EARS: &str = "airpods airpodsi airpodsima airpodse airpodsa slusalice slusalica slusalicama slusalicu earbuds earphones headphones headset buds";
 
 enum Wait {
     /// do this on a yes, then say that
@@ -493,6 +508,10 @@ impl Brain {
         }
         if !talks && n <= 6 && domain(a.text).is_some() {
             return ("site_open", 1.0);
+        }
+        // which headphones these are and what they can do: the model was never taught that
+        if !talks && a.has(EARS) && a.has("generation generacija generacije generaciju gen model modela noise cancellation cancelling canceling anc transparency transparent transparentnost transparentni buka buku buke bukom ponistavanje ponistavanja ponistava propustaju propusta voices glasove") || !talks && a.has("transparency transparentnost transparentni anc") {
+            return ("hp_info", 1.0);
         }
         // the bare name of a program
         if n <= 3 && matches!(g.name, "unknown" | "app_open" | "site_open") && g.p < 0.95 {
@@ -897,6 +916,7 @@ impl Brain {
                 r.act(Do::Headphones(on))
             }
             "battery" => self.battery(a),
+            "hp_info" => self.ears(a),
             "play" => match &c.song {
                 Some(s) if s.playing => say(l, self.pick(a, &["Već svira.", "Svira cijelo vrijeme, samo pojačaj."], &["It's already playing.", "It's been playing all along. Try the volume."])).card(Card::Song(s.clone())),
                 Some(s) => {
@@ -1301,14 +1321,37 @@ impl Brain {
         self.ask_more(a, "eq_preset", "", "").with(format!("{} {}.", l.of("Koji? Ima ih osam:", "Which one? There are eight:"), list(&v, l)))
     }
 
+    /// Which headphones these are, and what they do with the noise around.
+    fn ears(&mut self, a: &Ask) -> Answer {
+        let l = a.l;
+        let Some(h) = a.c.hp.clone() else {
+            return say(l, if a.c.headphones.is_some() { l.of("Ne znam što te slušalice mogu, ne javljaju svoj model.", "I can't tell what those headphones can do. They don't say which model they are.") } else { l.of("Ne vidim uparene slušalice.", "I don't see any paired headphones.") });
+        };
+        let mut model = h.model.clone();
+        if l.hr() {
+            for (en, hr) in [("1st generation", "1. generacija"), ("2nd generation", "2. generacija"), ("3rd generation", "3. generacija"), ("4th generation", "4. generacija"), ("5th generation", "5. generacija"), ("with ANC", "s poništavanjem buke")] {
+                model = model.replace(en, hr);
+            }
+        }
+        let can = match (h.cancels, h.voices) {
+            (Some(true), Some(true)) => l.of("Poništavaju buku i imaju transparentnost, koja propušta glasove.", "They have noise cancellation, and transparency, which lets voices in."),
+            (Some(true), _) => l.of("Poništavaju buku, a transparentnost nemaju.", "They have noise cancellation, but no transparency."),
+            (Some(false), _) => l.of("Nemaju poništavanje buke ni transparentnost.", "They have no noise cancellation or transparency."),
+            _ => "",
+        };
+        let how = if h.stem { l.of("Mijenjaš ih tako da držiš dršku dok ne zazvoni; iz Windowsa se to ne može.", "Hold a stem until it chimes to switch. Windows can't do it.") } else { "" };
+        say(l, [format!("{model}."), can.into(), how.into()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "))
+    }
+
     fn battery(&mut self, a: &Ask) -> Answer {
         let (l, c) = (a.l, a.c);
         if c.batteries.is_empty() {
             return say(l, self.pick(a, &["Nijedan uređaj ne javlja koliko ima baterije."], &["No device is telling me about its battery."]));
         }
         let kind = |words: &str, names: &[&str]| a.has(words).then(|| c.batteries.iter().filter(|b| { let n = b.0.to_lowercase(); names.iter().any(|x| n.contains(x)) }).cloned().collect::<Vec<_>>());
-        let some = kind("airpods airpodsi airpodsima airpodse slusalice slusalica slusalicama earbuds headphones headset buds airpodsa slusalicu", &["airpod", "bud", "head", "phone", "slušal", "wh-", "wf-", "jbl", "beats"])
+        let some = kind(EARS, &["airpod", "bud", "head", "phone", "slušal", "wh-", "wf-", "jbl", "beats"])
             .or_else(|| kind("mis misa misu mouse", &["mouse", "miš", "mx "]))
+            .or_else(|| kind("kontroler kontrolera kontroleru kontroleri dzojstik dzojstika joystick gamepad gamepada controller controllers dualsense xbox", &["controller", "dualsense", "dualshock", "xbox", "gamepad"]))
             .or_else(|| kind("tipkovnica tipkovnice tipkovnici keyboard", &["keyb", "tipkov", "keys"]))
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| c.batteries.clone());
@@ -2333,6 +2376,7 @@ pub fn sample() -> Ctx {
         dark: false,
         bluetooth: Some(true),
         headphones: Some(("AirPods Pro".into(), false)),
+        hp: Some(Hp { model: "AirPods Pro, 1st generation".into(), cancels: Some(true), voices: Some(true), stem: true }),
         batteries: vec![("AirPods Pro".into(), 82), ("MX Master 3S".into(), 45), ("Keyboard K380".into(), 14)],
         song: Some(Song { title: "Midnight Rail".into(), artist: "The Paper Lanterns".into(), playing: true }),
         sky: Some(sky),
@@ -2348,5 +2392,31 @@ pub fn sample() -> Ctx {
         eq: true,
         preset: "flat".into(),
         bass: 3.0,
+    }
+}
+
+#[cfg(test)]
+mod headphones {
+    use super::*;
+
+    #[test]
+    fn says_what_the_headphones_can_do() {
+        let c = sample();
+        let mut b = Brain::seeded(Lang::En, 7);
+        for s in ["which generation are my airpods", "do my airpods have noise cancellation", "turn on transparency"] {
+            let r = b.ask(s, &c);
+            assert_eq!(r.intent, "hp_info", "{s}");
+            assert!(r.say.contains("1st generation") && r.say.contains("lets voices in") && r.say.contains("stem"), "{}", r.say);
+        }
+        for s in ["koja su generacija moje airpodsice, mislim airpodsi", "imaju li slušalice poništavanje buke"] {
+            let r = b.ask(s, &c);
+            assert!(r.intent == "hp_info" && r.say.contains("1. generacija") && r.say.contains("propušta glasove"), "{s}: {} {}", r.intent, r.say);
+        }
+        // what it knew before is not caught by this
+        for (s, i) in [("connect my airpods", "hp_on"), ("koliko baterije imaju slušalice", "battery"), ("odspoji slušalice", "hp_off")] {
+            assert_eq!(b.ask(s, &c).intent, i, "{s}");
+        }
+        let none = Ctx { hp: None, ..c };
+        assert!(b.ask("do my headphones have noise cancellation", &none).say.contains("can't tell"));
     }
 }

@@ -708,13 +708,21 @@ fn control_height(st: &State) -> f32 {
     if st.info.media.as_ref().map(|m| !m.title.is_empty()).unwrap_or(false) {
         h += 70.0 + 10.0;
     }
-    let nb = st.info.batteries.len().min(5);
-    if nb > 0 {
-        h += 34.0 + nb as f32 * 24.0 + 6.0 + 10.0; // device batteries
+    if !st.info.batteries.is_empty() {
+        h += batteries_height(st) + 10.0;
     }
     h += 84.0 + 10.0; // tiles
     h += 2.0 * 28.0 + 8.0;
     h
+}
+
+/// as many devices fit
+const GEAR: usize = 5;
+fn gear_height(g: &crate::sys::gear::Gear) -> f32 {
+    if g.more.is_empty() { 26.0 } else { 39.0 }
+}
+fn batteries_height(st: &State) -> f32 {
+    34.0 + st.info.batteries.iter().take(GEAR).map(gear_height).sum::<f32>() + 6.0
 }
 
 fn paint_control(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hover: Option<(f32, f32)>) {
@@ -826,19 +834,29 @@ fn paint_control(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hover:
         slider(p, hits, *id, R::new(x + 68.0, ry, w - 68.0 - 12.0 - 58.0, 22.0), *v, st.svgs.g("speaker"), dark);
     }
     y += r.h + 10.0;
-    // batteries of the devices that report one
+    // the batteries of everything that is connected; a click shows what each of them can do
     if !st.info.batteries.is_empty() {
-        let n = st.info.batteries.len().min(5);
-        let r = R::new(x, y, w, 34.0 + n as f32 * 24.0 + 6.0);
+        let r = R::new(x, y, w, batteries_height(st));
         module(p, r, dark);
         title(p, "Batteries", x + 12.0, y + 10.0, dark);
-        for (i, (name, pct)) in st.info.batteries.iter().take(5).enumerate() {
-            let ry = y + 34.0 + i as f32 * 24.0;
-            p.text(name, x + 12.0, ry + 2.0, 12.5, 500, th.text(), w - 24.0 - 80.0);
-            let low = *pct <= 20;
-            p.text_al(&format!("{pct}%"), x + 12.0, ry + 2.0, 12.0, 600, if low { C::hex("#ff453a") } else { th.text2() }, w - 24.0 - 34.0, Align::Right);
-            crate::ui::menubar::battery(p, x + w - 12.0 - 25.0, ry + 4.0, *pct as f32, false, if low { C::hex("#ff453a") } else { th.text() });
+        p.text_in("›", R::new(r.r() - 26.0, y + 7.0, 14.0, 20.0), 16.0, 500, th.text2(), Align::Right);
+        let mut ry = y + 34.0;
+        for g in st.info.batteries.iter().take(GEAR) {
+            let low = g.low();
+            p.svg(st.svgs.g(g.kind.glyph()), R::new(x + 12.0, ry + 2.0, 16.0, 16.0), th.text2());
+            p.text(&g.name, x + 36.0, ry + 2.0, 12.5, 500, th.text(), w - 48.0 - 80.0);
+            if !g.more.is_empty() {
+                p.text(&g.more, x + 36.0, ry + 18.5, 10.5, 400, th.text2(), w - 48.0);
+            }
+            let tone = if low { C::hex("#ff453a") } else { th.text2() };
+            let room = if g.pct.is_some() { 36.0 } else { 0.0 };
+            p.text_al(&g.level(), x + 12.0, ry + 2.0, 12.0, 600, tone, w - 24.0 - room, Align::Right);
+            if let Some(pct) = g.pct {
+                crate::ui::airpods::battery(p, x + w - 12.0 - 27.6, ry + 10.0, pct, g.charging, th.text());
+            }
+            ry += gear_height(g);
         }
+        hits.add(r, H::Act(Act::Open("settings:devices".into())));
         y += r.h + 10.0;
     }
     // now playing

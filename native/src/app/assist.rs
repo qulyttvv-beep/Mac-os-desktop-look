@@ -1,7 +1,7 @@
 // Bagley in the app: what he is told about the PC (Ctx), what comes of his answers (Do), his
 // timers, the weather he asks for and the big model he passes a question to.
 use super::*;
-use crate::bagley::brain::{About, Answer, Brain, Ctx, Do, Media, Power, Side, Sky, Song};
+use crate::bagley::brain::{About, Answer, Brain, Ctx, Do, Hp, Media, Power, Side, Sky, Song};
 use crate::bagley::parse::App as Named;
 use crate::bagley::say::Lang;
 use crate::bagley::timers::{Kind as Due, Timers};
@@ -107,7 +107,8 @@ impl App {
             dark: self.st.dark,
             bluetooth: i.bt,
             headphones: self.pods.pods().first().map(|p| (p.name.clone(), p.connected)),
-            batteries: i.batteries.clone(),
+            hp: i.pods.iter().filter(|p| p.shape != airpods::Shape::Speaker).max_by_key(|p| p.connected).map(airpods::about).filter(|a| !a.model.is_empty()).map(|a| Hp { model: a.model.into(), cancels: a.cancels, voices: a.voices, stem: a.switch.contains("stem") }),
+            batteries: i.batteries.iter().filter_map(|g| g.pct.map(|p| (g.name.clone(), p))).collect(),
             song: i.media.as_ref().map(|m| Song { title: m.title.clone(), artist: m.artist.clone(), playing: m.playing }),
             sky: None,
             cpu: self.cpu.pct,

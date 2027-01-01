@@ -400,12 +400,16 @@ pub fn about() -> About {
 // ------------------------------------------------------------------ device batteries
 /// Battery levels the devices report to Windows (Bluetooth headphones, mice, keyboards,
 /// controllers): (name, percent), one per device. Devices on a vendor receiver that tell
-/// Windows nothing (many 2.4 GHz combos) are not here.
+/// Windows nothing (many 2.4 GHz combos) are not here, and none that is switched off.
 pub fn device_batteries() -> Vec<(String, u8)> {
     use windows::Win32::Devices::DeviceAndDriverInstallation::*;
     use windows::Win32::Devices::Properties::*;
     let battery = DEVPROPKEY { fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5), pid: 2 };
+    // whether a paired Bluetooth device is connected, on the node that carries its address
+    let connected = DEVPROPKEY { fmtid: GUID::from_u128(0x83da6326_97a6_4088_9453_a1923f573b29), pid: 15 };
     let mut out: Vec<(String, u8)> = vec![];
+    let mut found: Vec<(String, String, u8)> = vec![];
+    let mut away: Vec<String> = vec![];
     unsafe {
         let mut len = 0u32;
         if CM_Get_Device_ID_List_SizeW(&mut len, PCWSTR::null(), CM_GETIDLIST_FILTER_PRESENT) != CR_SUCCESS || len == 0 {
@@ -425,6 +429,13 @@ pub fn device_batteries() -> Vec<(String, u8)> {
             let mut ty = DEVPROPTYPE(0);
             let mut b = [0u8; 4];
             let mut sz = b.len() as u32;
+            let id = String::from_utf16_lossy(id).to_uppercase();
+            if let Some(a) = id.strip_prefix("BTHENUM\\DEV_").or_else(|| id.strip_prefix("BTHLE\\DEV_")).and_then(|a| a.get(..12)) {
+                if CM_Get_DevNode_PropertyW(dn, &connected, &mut ty, Some(b.as_mut_ptr()), &mut sz, 0) == CR_SUCCESS && sz == 1 && b[0] == 0 {
+                    away.push(a.into());
+                }
+                (b, sz) = ([0u8; 4], 4);
+            }
             if CM_Get_DevNode_PropertyW(dn, &battery, &mut ty, Some(b.as_mut_ptr()), &mut sz, 0) != CR_SUCCESS || sz == 0 {
                 continue;
             }
@@ -436,9 +447,15 @@ pub fn device_batteries() -> Vec<(String, u8)> {
             }
             let name = from_wide_z(&nb);
             let name = clean_device_name(&name);
-            if !name.is_empty() && !out.iter().any(|o| o.0 == name) {
-                out.push((name, pct));
+            if !name.is_empty() {
+                found.push((id, name, pct));
             }
+        }
+    }
+    // Windows keeps the last level of a device that is switched off: not of use here
+    for (id, name, pct) in found {
+        if !away.iter().any(|a| id.contains(a)) && !out.iter().any(|o| o.0 == name) {
+            out.push((name, pct));
         }
     }
     out.sort();
@@ -451,7 +468,7 @@ fn from_wide_z(w: &[u16]) -> String {
 }
 
 /// "Redmi Buds 6 Active Hands-Free AG" -> "Redmi Buds 6 Active".
-fn clean_device_name(n: &str) -> String {
+pub fn clean_device_name(n: &str) -> String {
     let mut s = n.trim().to_string();
     for suffix in [" Hands-Free AG", " Hands-Free", " Stereo", " Avrcp Transport", " - Find My", " LE"] {
         if let Some(t) = s.strip_suffix(suffix) {

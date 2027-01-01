@@ -18,6 +18,7 @@ pub fn defaults() -> Value {
       "boot": { "on": true, "sound": true },
       "lock": { "mac": true, "picture": true, "afterIdle": false, "windowsAfter": 0 },
       "airpods": { "card": true, "earPause": true, "lowBattery": true },
+      "batteries": { "low": true },
       "brightness": { "keys": true },
       "bagley": { "on": true, "voice": true, "lang": "auto", "local": true, "timers": [] },
       "widgets": {

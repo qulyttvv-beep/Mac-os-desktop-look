@@ -4,6 +4,7 @@ pub mod apps;
 pub mod audio;
 pub mod brightness;
 pub mod games;
+pub mod gear;
 pub mod icons;
 pub mod ident;
 pub mod info;

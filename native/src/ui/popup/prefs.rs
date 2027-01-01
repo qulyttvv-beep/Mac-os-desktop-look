@@ -10,6 +10,12 @@ pub(super) const SIZE: (f32, f32) = (680.0, 560.0);
 enum Row {
     /// a new card, with its heading ("" = none)
     Card(&'static str),
+    /// the same for a real thing, by its name
+    Named(String),
+    /// label, and what it is right now
+    Info(&'static str, String),
+    /// a device: its picture, name, second line, and how full it is
+    Device(&'static str, String, String, String),
     /// label, what it means ("" = clear enough), setting, its default
     Toggle(&'static str, &'static str, &'static str, bool),
     Seg(&'static str, &'static str, &'static [(&'static str, &'static str)]),
@@ -25,6 +31,55 @@ struct Page {
     glyph: &'static str,
     tile: (&'static str, &'static str),
     rows: Vec<Row>,
+}
+
+/// The headphones with what they can do, then everything else that has a battery.
+fn devices(st: &State) -> Vec<Row> {
+    use crate::sys::{airpods, gear, info};
+    use Row::*;
+    let yes = |b: bool| if b { "Yes" } else { "No" }.to_string();
+    let mut v = vec![];
+    let mut pods: Vec<&airpods::Pods> = st.info.pods.iter().filter(|p| p.shape != airpods::Shape::Speaker).collect();
+    pods.sort_by_key(|p| !p.connected);
+    for p in pods.into_iter().take(3) {
+        let (a, b) = (airpods::about(p), gear::parts(p));
+        v.push(Named(info::clean_device_name(&p.name)));
+        if !a.model.is_empty() {
+            v.push(Info("Model", a.model.into()));
+        }
+        v.push(Info("Battery", if b.is_empty() { "Shows when they are on".into() } else { b }));
+        if let (Some(c), Some(t)) = (a.cancels, a.voices) {
+            v.push(Info("Noise cancellation", yes(c)));
+            v.push(Info("Transparency (voices come through)", yes(t)));
+        }
+        if a.adapts {
+            v.push(Info("Adaptive Audio", yes(true)));
+        }
+        if !a.switch.is_empty() {
+            v.push(Info("To switch between them", a.switch.into()));
+            if !a.model.is_empty() {
+                v.push(Note("Switched on the headphones only: Apple keeps Windows out of it."));
+            }
+        }
+    }
+    if let Some(g) = st.info.gear.iter().find(|g| g.name == gear::PULSE_3D) {
+        v.extend([Named(g.name.clone()), Info("Battery", g.more.clone()), Info("Noise cancellation", "Only in its microphones".into()), Info("To hear yourself", "Press MONITOR on it".into())]);
+    }
+    let rest: Vec<Row> = st.info.batteries.iter().filter(|g| g.kind != gear::Kind::Headphones).map(|g| Device(g.kind.glyph(), g.name.clone(), g.more.clone(), if g.charging { format!("{}, charging", g.level()) } else { g.level() })).collect();
+    v.push(Card("Controllers, mouse and keyboard"));
+    if rest.is_empty() {
+        v.push(Info("None that says its battery is on", String::new()));
+    }
+    v.extend(rest);
+    v.extend([
+        Toggle("Tell when one of them is low", "", "batteries.low", true),
+        Card("AirPods and Beats"),
+        Toggle("Show them when the case is opened nearby", "", "airpods.card", true),
+        Toggle("Pause when one leaves the ear", "And go on when it is back", "airpods.earPause", true),
+        Toggle("Tell when the battery is low", "", "airpods.lowBattery", true),
+        Note("They have to be paired with this PC, and Bluetooth has to be on."),
+    ]);
+    v
 }
 
 fn pages(st: &State) -> Vec<Page> {
@@ -112,13 +167,7 @@ fn pages(st: &State) -> Vec<Page> {
             Toggle("Your wallpaper on the Windows lock screen", "Win+L and sleep always use that one", "lock.picture", true),
         ]),
         page("Displays", "display", "#3f9bff", "#0a6fe8", displays),
-        page("Headphones", "headphones", "#ff6482", "#f0284f", vec![
-            Card("AirPods and Beats"),
-            Toggle("Show them when the case is opened nearby", "", "airpods.card", true),
-            Toggle("Pause when one leaves the ear", "And go on when it is back", "airpods.earPause", true),
-            Toggle("Tell when the battery is low", "", "airpods.lowBattery", true),
-            Note("They have to be paired with this PC, and Bluetooth has to be on."),
-        ]),
+        page("Devices", "headphones", "#ff6482", "#f0284f", devices(st)),
         page("Bagley", "orb", "#ff8a4c", "#b5179e", vec![
             Card(""),
             Toggle("Bagley", "In the menu bar, or Win+B", "bagley.on", true),
@@ -208,11 +257,17 @@ pub(super) fn paint(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, pag
     let rows = &list[page].rows;
     let height = |r: &Row| match r {
         Row::Toggle(_, more, ..) if !more.is_empty() => TALL,
+        Row::Device(_, _, more, _) if !more.is_empty() => TALL,
         _ => LINE,
     };
     let mut first = true; // in its card
     for (i, row) in rows.iter().enumerate() {
-        if let Row::Card(name) = row {
+        let head = match row {
+            Row::Card(n) => Some(*n),
+            Row::Named(n) => Some(n.as_str()),
+            _ => None,
+        };
+        if let Some(name) = head {
             if i > 0 {
                 y += 16.0;
             }
@@ -220,7 +275,7 @@ pub(super) fn paint(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, pag
                 p.text(name, x + 2.0, y, 12.0, 600, th.text2(), 0.0);
                 y += 21.0;
             }
-            let h: f32 = rows[i + 1..].iter().take_while(|r| !matches!(r, Row::Card(_) | Row::Note(_))).map(height).sum();
+            let h: f32 = rows[i + 1..].iter().take_while(|r| !matches!(r, Row::Card(_) | Row::Named(_) | Row::Note(_))).map(height).sum();
             module(p, R::new(x, y, w, h), dark);
             first = true;
             continue;
@@ -292,7 +347,22 @@ pub(super) fn paint(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, pag
                     hits.list.extend(tmp.list);
                 }
             }
-            Row::Card(_) | Row::Note(_) => {}
+            Row::Info(name, now) => {
+                let room = p.gpu.measure(name, 13.0, 500).0 + 14.0;
+                label(p, name, 0.0);
+                p.text_in(now, R::new(r.x + room, r.y, r.w - room, LINE), 13.0, 400, th.text2(), Align::Right);
+            }
+            Row::Device(glyph, name, more, now) => {
+                let low = now.trim_end_matches('%').parse::<u8>().is_ok_and(|n| n <= 20);
+                p.svg(st.svgs.g(glyph), R::new(r.x, r.cy() - 9.0, 18.0, 18.0), th.text2());
+                let dy = if more.is_empty() { 0.0 } else { 6.0 };
+                p.text_in(name, R::new(r.x + 28.0, r.y + dy, r.w - 130.0, if more.is_empty() { LINE } else { 21.0 }), 13.0, 500, th.text(), Align::Left);
+                if !more.is_empty() {
+                    p.text_in(more, R::new(r.x + 28.0, r.y + 26.0, r.w - 28.0, 17.0), 11.5, 400, th.text2(), Align::Left);
+                }
+                p.text_in(now, R::new(r.r() - 110.0, r.y, 110.0, h), 13.0, 500, if low { C::hex("#ff453a") } else { th.text2() }, Align::Right);
+            }
+            Row::Card(_) | Row::Named(_) | Row::Note(_) => {}
         }
         y += h;
     }
