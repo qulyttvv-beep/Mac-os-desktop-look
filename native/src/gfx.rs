@@ -516,18 +516,13 @@ impl Gpu {
         }
     }
 
-    /// Inter (variable), the font the Electron build used, from the woff2 files next to us.
+    /// Inter (variable), the font the Electron build used.
     fn load_fonts(&mut self) -> Result<()> {
         unsafe {
             let loader = self.dw.CreateInMemoryFontFileLoader()?;
             self.dw.RegisterFontFileLoader(&loader)?;
             let builder = self.dw.CreateFontSetBuilder()?;
-            let mut n = 0;
-            for name in ["inter-latin-wght-normal.woff2", "inter-latin-ext-wght-normal.woff2"] {
-                let data = match std::fs::read(asset(name)) {
-                    Ok(d) => d,
-                    Err(_) => continue,
-                };
+            for data in crate::assets::FONTS {
                 let stream = self.dw.UnpackFontFile(DWRITE_CONTAINER_TYPE_WOFF2, data.as_ptr() as _, data.len() as u32)?;
                 let size = stream.GetFileSize()?;
                 let mut frag = std::ptr::null_mut();
@@ -536,10 +531,6 @@ impl Gpu {
                 let file = loader.CreateInMemoryFontFileReference(&self.dw, frag, size as u32, None)?;
                 stream.ReleaseFileFragment(ctx);
                 builder.AddFontFile(&file)?;
-                n += 1;
-            }
-            if n == 0 {
-                return Err(Error::from(E_FAIL));
             }
             let set = builder.CreateFontSet()?;
             let coll = self.dw.CreateFontCollectionFromFontSet(&set)?;
@@ -1019,23 +1010,6 @@ impl Gpu {
             self.dc.SetTarget(None);
         }
     }
-}
-
-pub fn asset(name: &str) -> std::path::PathBuf {
-    #[cfg(test)]
-    {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(name);
-        if p.exists() {
-            return p;
-        }
-    }
-    let d = exe_dir();
-    for c in [d.join("assets").join(name), d.join("..").join("..").join("assets").join(name), d.join("..").join("assets").join(name)] {
-        if c.exists() {
-            return c;
-        }
-    }
-    d.join("assets").join(name)
 }
 
 /// Sync interval for the UI windows' Present (leak test switches it).

@@ -5,6 +5,7 @@
 #[macro_use]
 pub mod util;
 pub mod app;
+pub mod assets;
 pub mod bagley;
 pub mod eqhost;
 pub mod gfx;
@@ -224,8 +225,7 @@ fn selftest(out: &str) {
     }
     gpu.set_backdrop(bw, bh, &px, (0.0, 0.0), (800.0, 500.0));
     let off = gpu.offscreen(800, 500).unwrap();
-    let svg = std::fs::read_to_string(asset("svg.json")).unwrap_or_default();
-    let v: serde_json::Value = serde_json::from_str(&svg).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(assets::SVG).unwrap_or_default();
     gpu.paint(&off.rt, 800, 500, (0.0, 0.0), 1.0, false, &mut |p| {
         p.glass(R::new(40.0, 40.0, 400.0, 120.0), &Glass { shadow: 0.3, ..Glass::new(28.0) });
         p.text("Liquid Glass — Inter 22", 70.0, 80.0, 22.0, 600, C::black(0.85), 0.0);

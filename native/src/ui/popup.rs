@@ -1086,7 +1086,7 @@ fn paint_eqsetup(p: &mut Paint, hits: &mut Hits<H>, st: &State, panel: R, hover:
     num(p, y, "3");
     p.text("Click Load unpacked and pick this folder", x + 32.0, y + 1.0, 13.5, 600, th.text(), w - 32.0);
     y += 26.0;
-    let dir = crate::gfx::asset("chrome-eq").to_string_lossy().into_owned();
+    let dir = crate::assets::chrome_eq().to_string_lossy().into_owned();
     let pr = R::new(x + 32.0, y, w - 32.0, 38.0);
     p.rrect(pr, 6.0, if dark { C::black(0.25) } else { C::black(0.05) });
     p.text_box(&dir, R::new(pr.x + 8.0, pr.y + 3.0, pr.w - 16.0, pr.h - 6.0), 11.0, 400, th.text(), Align::Left);

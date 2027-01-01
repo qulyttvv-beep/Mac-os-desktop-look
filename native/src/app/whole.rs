@@ -142,11 +142,13 @@ fn inside() {
     assert!(a.waiting.is_empty() && a.bars.iter().any(|b| b.win.shown));
 
     // the pictures of the Launchpad's other pages do not stay, those of its first one do
-    let first = a.imgs.map.len();
+    // (at the very first start only some of them are made by now)
+    let first: Vec<String> = a.pad.first_page().filter(|s| a.imgs.map.contains_key(*s)).cloned().collect();
     a.imgs.map.extend((0..200).map(|i| (format!("page {i}"), None)));
     a.shed_icons(now() + 60.0);
-    println!("{} of {} pictures stay", a.imgs.map.len(), first + 200);
-    assert!(a.imgs.map.len() > 20 && a.imgs.map.keys().all(|k| !k.starts_with("page ")));
+    println!("{} pictures stay", a.imgs.map.len());
+    assert!(!first.is_empty() && first.iter().all(|s| a.imgs.map.contains_key(s)));
+    assert!(a.imgs.map.keys().all(|k| !k.starts_with("page ")));
 
     // and then it is quiet
     run(&mut a, 3.0);

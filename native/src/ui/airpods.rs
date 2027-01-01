@@ -1135,7 +1135,9 @@ mod tests {
             c.show(&gpu, &m, sample(Shape::Short), t);
             run(&mut c, &mut t, 0.02);
             assert_eq!(c.card.as_ref().map(|c| c.solid), Some(1.0));
-            // another pair, another model, taken away at once
+            // another pair, another model (its shader made before, as at the start of the app),
+            // taken away at once
+            gpu.effect(&source(true)).unwrap();
             c.show(&gpu, &m, PodsInfo { id: GUID::from_u128(9), ..sample(Shape::Max) }, t);
             run(&mut c, &mut t, 0.1);
             assert!(c.fx.as_ref().is_some_and(|m| m.over) && c.card.as_ref().is_some_and(|c| !c.model));

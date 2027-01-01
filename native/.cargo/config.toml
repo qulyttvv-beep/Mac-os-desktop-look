@@ -1,0 +1,3 @@
+# The exe runs on any PC: nothing of the Visual C++ runtime has to be installed for it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -4,11 +4,27 @@ A macOS-style desktop shell for Windows 11: a menu bar with a clock on top, a ma
 auto-hide Dock at the bottom, desktop widgets, Spotlight, Launchpad, a Start menu and live
 wallpapers.
 
-## Native Windows build (Rust)
+## Install
 
-Run **Mac Desktop (Rust).lnk** if you have the local build. Its target is
-`dist\Mac Desktop Native\MacDesktop.exe`. The other shortcut starts the older Electron build.
-Run one version at a time.
+1. Download **`MacDesktop.exe`** from the [latest release](../../releases/latest). It is one
+   file of about 6 MB with everything in it, written in Rust: no installer, no folders, nothing else
+   to install.
+2. Put it where it can stay, for example `Documents\Mac Desktop`: Windows starts it from
+   there when you sign in.
+3. Run it. It isn't code-signed, so Windows may warn the first time: *More info → Run anyway*.
+
+It needs 64-bit **Windows 11**. Windows 10 (1809 or later) is not tested. No admin rights are needed.
+
+- **Quit:** ✦ logo in the menu bar → **Quit Mac Desktop**. The Windows taskbar comes back.
+- **Update:** quit it, replace the file, run it again. Settings stay.
+- **Remove:** in *Desktop Settings → Start-up & Lock* switch off **Open at login** and **Your
+  wallpaper on the Windows lock screen** (your own picture comes back), quit, then delete the
+  exe and the folder `%APPDATA%\Mac Desktop`.
+
+It sends nothing about you anywhere. It goes online only for the weather (Open-Meteo, with the
+city you typed in) and opens web searches in your browser.
+
+## The native version (Rust)
 
 ### What is new on the native desktop
 
@@ -44,26 +60,17 @@ games up with Dock** allows one restore attempt when opening the Dock for a wind
 explicitly made borderless. Ordinary focus changes and minimization never trigger a
 restore. An exclusive fullscreen game can minimize or pause when it loses focus.
 
-Build in `native/` with `cargo build --release --locked`. Keep the `assets` folder next to the packaged
-executable. Run `cargo test --release --locked -- --include-ignored --test-threads=1`
+Build in `native/` with `cargo build --release --locked`. `target/release/MacDesktop.exe` has
+everything in it and runs on its own. Run `cargo test --release --locked -- --include-ignored --test-threads=1`
 to include the hidden wallpaper test and the read-only fullscreen check.
 
-## Install (Electron)
+## The older Electron version (1.0.0)
 
-1. Download **`Mac-Desktop-Setup-x.y.z.exe`** from the [Releases](../../releases/latest) page.
-2. Run it. It installs for your user only (no admin rights needed), adds Desktop and Start
-   menu shortcuts and starts the app.
+**`Mac-Desktop-Setup-1.0.0.exe`** is still there in the [1.0.0 release](../../releases/tag/v1.0.0). Run
+one version at a time. The sections below describe that version; most of it holds for both.
+It installs for your user only and is uninstalled from *Settings → Apps → Installed apps*.
 
-Mac Desktop then runs in the background and starts with Windows. To quit it (which also
-brings the Windows taskbar back), click the ✦ logo in the menu bar → **Quit Mac Desktop**,
-or use the button at the bottom of *Desktop Settings*. Turn off starting with Windows in
-**Desktop Settings → Open Mac Desktop at login**.
-Uninstall from *Settings → Apps → Installed apps*.
-
-The installer isn't code-signed, so Windows SmartScreen may warn the first time:
-click *More info → Run anyway*.
-
-## Build from source
+### Build the Electron version
 
 - Run: `npm install`, then `npm start` (quit with `npm run stop`).
 - Installer: `npm run dist` → `release\Mac-Desktop-Setup-<version>.exe`.
@@ -105,3 +112,9 @@ scripts/       dev launcher and icon generator
 ```
 
 Settings live in `%APPDATA%\Mac Desktop\settings.json`.
+
+## Credits
+
+The typeface is [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1). The native version uses the
+Rust crates `windows`, `serde` and `serde_json` (MIT or Apache-2.0). Mac Desktop is a hobby project and
+has nothing to do with Apple or Microsoft.

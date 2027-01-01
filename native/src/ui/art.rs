@@ -18,7 +18,7 @@ use crate::util::approach;
 use crate::wall::gpu::{Tex, G};
 
 // ------------------------------------------------------------------ the icons
-/// assets/icons/<key>.png, each loaded when it is first drawn.
+/// The pictures in crate::assets, each made when it is first drawn.
 #[derive(Default)]
 pub struct Art {
     map: HashMap<String, Option<Image>>,
@@ -30,9 +30,7 @@ impl Art {
     /// None for a key without a picture (remembered, so it costs nothing to ask again).
     pub fn get(&mut self, gpu: &Gpu, key: &str) -> Option<&Image> {
         if !self.map.contains_key(key) {
-            // keys can come from the settings file: a name, never a path
-            let ok = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric());
-            let img = if ok { gpu.load_image(&crate::gfx::asset("icons").join(format!("{key}.png")), 256) } else { None };
+            let img = crate::assets::icon(key).and_then(|png| gpu.image_from_bytes(png, 256));
             self.map.insert(key.to_string(), img);
         }
         self.map.get(key).and_then(|i| i.as_ref())
@@ -1028,7 +1026,7 @@ mod tests {
         assert_eq!(holders(&many[0].bmp), 2);
         drop(many);
         let last = dot(200);
-        drawn(&gpu, &mut |p| draw_icon(p, &last, AT, &Look::default()));
+        let _ = drawn(&gpu, &mut |p| draw_icon(p, &last, AT, &Look::default()));
         assert_eq!(held(), 1, "nobody else holds the others any more");
         // another device: everything new, nothing mixed up
         let other = Gpu::new().unwrap();

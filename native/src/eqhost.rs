@@ -130,6 +130,7 @@ pub fn register() {
         return;
     }
     use windows::Win32::System::Registry::*;
+    crate::assets::renew_chrome_eq();
     let Ok(exe) = std::env::current_exe() else { return };
     let manifest = crate::util::data_dir().join("chrome-eq-host.json");
     let body = json!({

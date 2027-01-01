@@ -537,8 +537,7 @@ pub struct Svgs {
 }
 impl Svgs {
     pub fn load() -> Svgs {
-        let text = std::fs::read_to_string(crate::gfx::asset("svg.json")).unwrap_or_default();
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(crate::assets::SVG).unwrap_or_default();
         let grab = |k: &str| -> HashMap<String, String> { v[k].as_object().map(|o| o.iter().filter_map(|(a, b)| b.as_str().map(|s| (a.clone(), s.to_string()))).collect()).unwrap_or_default() };
         Svgs { app: grab("app"), glyph: grab("glyph") }
     }

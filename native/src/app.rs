@@ -979,9 +979,9 @@ impl App {
     fn add_tray(&mut self) {
         unsafe {
             let mut nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.msg, uID: 1, uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP, uCallbackMessage: ui::WM_TRAY, ..Default::default() };
-            let ico = crate::util::WStr::new(&crate::gfx::asset("icon.ico").to_string_lossy());
-            let sz = GetSystemMetrics(SM_CXSMICON);
-            nid.hIcon = LoadImageW(None, ico.pcwstr(), IMAGE_ICON, sz, sz, LR_LOADFROMFILE).map(|h| HICON(h.0)).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default();
+            // (the exe's own icon: number 1, see build.rs)
+            let (exe, sz) = (GetModuleHandleW(None).unwrap_or_default(), GetSystemMetrics(SM_CXSMICON));
+            nid.hIcon = LoadImageW(Some(exe.into()), PCWSTR(1 as *const u16), IMAGE_ICON, sz, sz, LR_DEFAULTCOLOR).map(|h| HICON(h.0)).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default();
             let tip: Vec<u16> = "Mac Desktop".encode_utf16().collect();
             nid.szTip[..tip.len()].copy_from_slice(&tip);
             self.tray_added = Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
@@ -1924,7 +1924,7 @@ impl App {
             }
             Act::ClosePopup => self.close_popup(),
             Act::EqSetup(n) => {
-                let dir = crate::gfx::asset("chrome-eq");
+                let dir = crate::assets::chrome_eq();
                 match n {
                     1 => {
                         win::set_clipboard("chrome://extensions");
