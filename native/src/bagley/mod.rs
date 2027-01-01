@@ -14,17 +14,18 @@ pub mod timers;
 /// --bagley-eval [file] measures him on a list of sentences (tools/bagley/test.tsv).
 pub fn cli(args: &[String]) -> bool {
     if let Some(i) = args.iter().position(|a| a == "--bagley-ask") {
-        let c = brain::sample();
+        let mut c = brain::sample();
         let mut b = brain::Brain::seeded(say::Lang::Hr, 7);
         for s in &args[i + 1..] {
             let t = std::time::Instant::now();
             let r = b.ask(s, &c);
             let us = t.elapsed().as_micros();
             println!("> {s}");
-            println!("  {} {:.3}{}{}  ({us} us)", r.intent, r.p, if r.lost { "  lost" } else { "" }, if r.asks { "  asks" } else { "" });
+            println!("  {} {:.3}{}{}  hr {:.1}  ({us} us)", r.intent, r.p, if r.lost { "  lost" } else { "" }, if r.asks { "  asks" } else { "" }, b.croatian(s));
             println!("  {}", r.say.replace('\u{a0}', " "));
             for a in &r.acts {
                 println!("  -> {a:?}");
+                brain::pretend(&mut c, a);
             }
             if let Some(c) = &r.card {
                 println!("  [] {c:?}");

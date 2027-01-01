@@ -274,7 +274,7 @@ mod tests {
         for (s, v) in [("pokazi mi sto sam skinuo", "downloads"), ("otvori dokumente", "documents"), ("isprazni recycle bin", "trash"), ("otvori mapu sa slikama", "pictures"), ("my computer", "pc")] {
             assert_eq!(folder(&toks(s)).map(|x| x.0), Some(v), "{s}");
         }
-        for (s, v) in [("gdje se mijenja jezik tipkovnice", "ms-settings:regionlanguage"), ("otvori bluetooth postavke", "ms-settings:bluetooth"), ("open the control panel", "control"), ("sound settings", "ms-settings:sound"), ("postavke windows updatea", "")] {
+        for (s, v) in [("gdje se mijenja jezik tipkovnice", "ms-settings:regionlanguage"), ("otvori bluetooth postavke", "ms-settings:bluetooth"), ("open the control panel", "control"), ("sound settings", "ms-settings:sound"), ("postavke windows updatea", "ms-settings:windowsupdate"), ("postavke", "")] {
             assert_eq!(page(&toks(s)).map(|x| x.0).unwrap_or(""), v, "{s}");
         }
         let sc: Vec<(String, String)> = [("flux", "Flux"), ("space", "Space"), ("islands", "Islands"), ("ocean", "Ocean"), ("city", "Neon City")].iter().map(|x| (x.0.into(), x.1.into())).collect();

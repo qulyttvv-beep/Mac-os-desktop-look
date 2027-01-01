@@ -976,41 +976,68 @@ fn squeeze(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric() || *c == '+').collect()
 }
 
-/// 0..100: how well what was said (joined, without spaces) names this (joined).
-fn alike(q: &str, k: &str) -> i32 {
-    if q.is_empty() || k.is_empty() {
+/// A name, joined, with what comparing it needs: how it sounds and which letters are in it.
+struct Key {
+    s: String,
+    sound: String,
+    bits: u32,
+}
+impl Key {
+    fn new(s: String) -> Key {
+        let bits = s.bytes().fold(0, |b, c| b | 1 << (c & 31));
+        Key { sound: sound(&s), s, bits }
+    }
+    /// Too many other letters in it for a slip or two.
+    fn far(&self, o: &Key) -> bool {
+        (self.bits ^ o.bits).count_ones() > 4
+    }
+}
+/// What was said, joined, first as it is and then without the endings it may have.
+fn said(q: String) -> Vec<Key> {
+    let st = stems(&q);
+    std::iter::once(q).chain(st).map(Key::new).collect()
+}
+
+/// 0..100: how well what was said names this.
+fn alike(said: &[Key], k: &Key) -> i32 {
+    let q = &said[0];
+    if q.s.is_empty() || k.s.is_empty() {
         return 0;
     }
-    if q == k {
+    if q.s == k.s {
         return 100;
     }
-    let st = stems(q);
-    if k.len() >= 3 && st.iter().any(|s| s == k) {
+    let st = &said[1..];
+    if k.s.len() >= 3 && st.iter().any(|s| s.s == k.s) {
         return 96;
     }
-    let n = q.len().min(k.len());
+    let n = q.s.len().min(k.s.len());
     if n >= 4 {
-        let (a, b) = (sound(q), sound(k));
-        if a == b || st.iter().any(|s| sound(s) == b) {
+        if said.iter().any(|s| s.sound == k.sound) {
             return 93;
         }
-        let d = std::iter::once(q).chain(st.iter().map(|s| s.as_str())).map(|s| slips(s, k)).min().unwrap_or(9);
         let allowed = if n >= 8 { 2 } else { 1 };
-        if d <= allowed && q.as_bytes()[0] == k.as_bytes()[0] {
+        let d = said.iter().filter(|s| s.s.len().abs_diff(k.s.len()) <= allowed && !s.far(k)).map(|s| slips(&s.s, &k.s)).min().unwrap_or(9);
+        if d <= allowed && q.s.as_bytes()[0] == k.s.as_bytes()[0] {
             return 88 - 6 * d as i32;
         }
         if n >= 5 && d <= allowed {
             return 80 - 6 * d as i32;
         }
-        let ds = slips(&a, &b);
-        if n >= 6 && ds <= 1 {
+        if n >= 6 && q.sound.len().abs_diff(k.sound.len()) <= 1 && slips(&q.sound, &k.sound) <= 1 {
             return 78;
         }
     }
-    if q.len() >= 4 && k.starts_with(q) {
-        return 84 - (k.len() - q.len()).min(12) as i32;
+    if q.s.len() >= 4 && k.s.starts_with(&q.s) {
+        return 84 - (k.s.len() - q.s.len()).min(12) as i32;
     }
     0
+}
+
+/// The nicknames, ready to compare.
+fn nicks() -> &'static [(Vec<Key>, Vec<String>)] {
+    static N: std::sync::OnceLock<Vec<(Vec<Key>, Vec<String>)>> = std::sync::OnceLock::new();
+    N.get_or_init(|| NICK.iter().map(|(names, nick)| (nick.split('|').map(|x| Key::new(squeeze(x))).collect(), names.split('|').map(squeeze).collect())).collect())
 }
 
 /// The names an app goes by, joined: whole, without its maker, without a version.
@@ -1050,7 +1077,8 @@ pub struct Named {
 
 /// The app a sentence names, among these: the longest and best fitting run of words.
 pub fn find_app(t: &[Tok], apps: &[App]) -> Option<Named> {
-    let all: Vec<Vec<String>> = apps.iter().map(|a| keys(&a.name)).collect();
+    let all: Vec<Vec<Key>> = apps.iter().map(|a| keys(&a.name).into_iter().map(Key::new).collect()).collect();
+    let edge = ["mi", "molim", "te", "na", "u", "iz", "the", "a", "please", "i", "and"];
     let mut best: Option<(i32, Named)> = None;
     for from in 0..t.len() {
         for n in (1..=4).rev() {
@@ -1059,29 +1087,31 @@ pub fn find_app(t: &[Tok], apps: &[App]) -> Option<Named> {
                 continue;
             }
             let run = &t[from..to];
-            if n == 1 && NOT_APPS.contains(&run[0].w.as_str()) || n > 1 && (["mi", "molim", "te", "na", "u", "iz", "the", "a", "up", "my", "please", "i", "and"].contains(&run[0].w.as_str()) || ["mi", "molim", "te", "na", "u", "iz", "the", "a", "please", "i", "and", "to"].contains(&run[n - 1].w.as_str())) {
+            let (head, tail) = (run[0].w.as_str(), run[n - 1].w.as_str());
+            if n == 1 && NOT_APPS.contains(&head) || n > 1 && (edge.contains(&head) || ["up", "my"].contains(&head) || edge.contains(&tail) || tail == "to") {
                 continue;
             }
             let q: String = run.iter().map(|t| squeeze(&t.w)).collect();
             if q.len() < 2 || n > 1 && run.iter().all(|t| NOT_APPS.contains(&t.w.as_str())) {
                 continue;
             }
+            let len = q.len();
+            let q = said(q);
             // a nickname leads to names, any of which may be installed
-            let said: Vec<&str> = NICK.iter().filter(|(_, nick)| nick.split('|').any(|x| { let x = squeeze(x); alike(&q, &x) >= if x.len() < 4 { 100 } else { 82 } })).flat_map(|(names, _)| names.split('|')).collect();
+            let names: Vec<&String> = nicks().iter().filter(|(nick, _)| nick.iter().any(|x| alike(&q, x) >= if x.s.len() < 4 { 100 } else { 82 })).flat_map(|x| x.1.iter()).collect();
             for (i, ks) in all.iter().enumerate() {
-                let mut s = ks.iter().enumerate().map(|(j, k)| if q.len() < 3 && *k != q { 0 } else { alike(&q, k) - (j as i32).min(2) * 2 }).max().unwrap_or(0);
-                for name in &said {
-                    let k = squeeze(name);
-                    if ks.iter().any(|x| *x == k) {
+                let mut s = ks.iter().enumerate().map(|(j, k)| if len < 3 && k.s != q[0].s { 0 } else { alike(&q, k) - (j as i32).min(2) * 2 }).max().unwrap_or(0);
+                for k in &names {
+                    if ks.iter().any(|x| x.s == **k) {
                         s = s.max(97);
-                    } else if k.len() >= 4 && ks[0].contains(&k) {
-                        s = s.max(90 - (ks[0].len() - k.len()).min(12) as i32);
+                    } else if k.len() >= 4 && ks[0].s.contains(k.as_str()) {
+                        s = s.max(90 - (ks[0].s.len() - k.len()).min(12) as i32);
                     }
                 }
                 if s < 72 {
                     continue;
                 }
-                let rank = s * 10 + q.len() as i32 * 6 - ks[0].len().min(40) as i32;
+                let rank = s * 10 + len as i32 * 6 - ks[0].s.len().min(40) as i32;
                 if best.as_ref().is_none_or(|b| rank > b.0) {
                     best = Some((rank, Named { i, score: s, from, to }));
                 }

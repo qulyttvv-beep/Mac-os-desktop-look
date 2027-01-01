@@ -223,9 +223,20 @@ pub fn acc(name: &str) -> String {
     }
     name.into()
 }
-/// "nije otvoren", "nije otvorena": what the name wants after it.
-pub fn she(name: &str) -> bool {
-    !name.contains(' ') && name.ends_with('a') && name.chars().count() > 3
+/// How people call it: without its maker and its year.
+pub fn brief(name: &str) -> String {
+    let mut s = name.trim();
+    for m in ["Google ", "Microsoft ", "Adobe ", "Mozilla "] {
+        s = s.strip_prefix(m).filter(|r| r.chars().count() > 2 && !["Store", "Play"].contains(r)).unwrap_or(s);
+    }
+    while let Some((a, b)) = s.rsplit_once(' ') {
+        if b.len() >= 2 && b.chars().all(|c| c.is_ascii_digit() || c == '.') && (b.len() == 4 || b.contains('.')) {
+            s = a;
+        } else {
+            break;
+        }
+    }
+    s.into()
 }
 /// A name made longer than a line is no use to anybody.
 pub fn short(s: &str, n: usize) -> String {
@@ -490,6 +501,7 @@ mod tests {
         assert_eq!(moment(20818 * 86400 + 19 * 3600, 20818 * 86400, En, false), "at 7:00 pm");
         assert_eq!((every(0x7f, Hr), every(0x3e, Hr), every(0b10, Hr), every(0b1000, Hr), every(0b10010, Hr), every(0b10010, En)), ("svaki dan".into(), "radnim danom".into(), "svaki ponedjeljak".into(), "svaku srijedu".into(), "u ponedjeljak i četvrtak".into(), "every Monday and Thursday".into()));
         assert_eq!((acc("Opera"), acc("Chrome"), acc("Upravljačka ploča"), acc("Opera GX"), acc("Dota")), ("Operu".into(), "Chrome".into(), "Upravljačku ploču".into(), "Opera GX".into(), "Dotu".into()));
+        assert_eq!((brief("Google Chrome"), brief("Adobe Photoshop 2026"), brief("Counter-Strike 2"), brief("Microsoft Store"), brief("Word")), ("Chrome".into(), "Photoshop".into(), "Counter-Strike 2".into(), "Microsoft Store".into(), "Word".into()));
     }
 
     #[test]

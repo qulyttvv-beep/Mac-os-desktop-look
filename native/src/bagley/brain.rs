@@ -380,7 +380,12 @@ impl Brain {
         let text = call(text);
         let t = toks(text);
         let g = self.guess(text);
-        self.lang = self.only.unwrap_or(if g.hr > 0.6 { Lang::Hr } else if g.hr < -0.6 { Lang::En } else { self.lang });
+        self.lang = self.only.unwrap_or(match g.hr {
+            _ if both(&t, c) => self.lang,
+            h if h > 0.6 => Lang::Hr,
+            h if h < -0.6 => Lang::En,
+            _ => self.lang,
+        });
         let l = self.lang;
         // only his name was called
         if t.is_empty() {
@@ -722,6 +727,16 @@ impl Brain {
                 }
             }
         }
+        // "koliko još" and "otkaži sve" after a timer are about timers
+        if matches!(intent, "timer_set" | "alarm_set" | "remind_set" | "timer_list" | "timer_cancel") && !self.timers.items.is_empty() && t.len() <= 4 {
+            let now = |r: &str| has_row(t, r);
+            if now("koliko jos") || now("kolko jos") || now("how much longer") || now("how long left") || now("how much time") || now("time left") || now("jos koliko") {
+                return go(self, "timer_list", "");
+            }
+            if ["otkazi", "ponisti", "obrisi", "makni", "cancel", "delete", "clear", "stop", "prekini"].contains(&first) && (t.len() == 1 || has(t, &["sve", "svi", "all", "ga", "ih", "to", "it", "them", "that"])) {
+                return go(self, "timer_cancel", text);
+            }
+        }
         let no = NO.contains(&first) || ["krivo", "wrong", "nisam", "not"].contains(&first);
         let and = ["i", "and", "a", "pa", "te", "also", "takoder", "takodjer", "what", "how", "sto", "jos"].contains(&first);
         if !(no || and) || t.len() < 2 || t.len() > 8 {
@@ -785,10 +800,20 @@ impl Brain {
 
     // -------------------------------------------------------------- what it can do
     fn run(&mut self, intent: &'static str, a: &Ask) -> Answer {
-        let (l, c) = (a.l, a.c);
-        if !matches!(intent, "undo" | "time" | "date" | "weather" | "thanks" | "yes" | "no" | "help" | "now_playing" | "battery" | "timer_list" | "sysinfo") {
-            self.back = Back::default();
+        if matches!(intent, "undo" | "repeat" | "more" | "less") {
+            return self.go(intent, a);
         }
+        // what can be taken back is the last thing that was done, not the last thing said
+        let before = std::mem::take(&mut self.back);
+        let r = self.go(intent, a);
+        if r.acts.iter().all(|d| matches!(d, Do::Sky { .. } | Do::Url(_))) {
+            self.back = before;
+        }
+        r
+    }
+
+    fn go(&mut self, intent: &'static str, a: &Ask) -> Answer {
+        let (l, c) = (a.l, a.c);
         match intent {
             "app_open" => self.app_open(a),
             "app_close" => self.app_close(a),
@@ -800,7 +825,7 @@ impl Brain {
                 }
                 let mut s = self.pick(a, &["Zatvaram sve.", "Zatvaram sve. Tko nije spremio, sad će ga pitati."], &["Closing everything.", "Closing everything. Anything unsaved will speak up."]);
                 if let Some(b) = &but {
-                    s = l.of("Zatvaram sve, {} ostaje.", "Closing everything but {}.").replace("{}", &b.name);
+                    s = l.of("Zatvaram sve, {} ostaje.", "Closing everything but {}.").replace("{}", &brief(&b.name));
                 }
                 say(l, s).act(Do::CloseAll(but))
             }
@@ -1061,20 +1086,20 @@ impl Brain {
         if let Some(f) = run.filter(|r| r.score >= 82 && !fresh && all.as_ref().is_none_or(|x| x.score <= r.score + 4)) {
             let app = c.running[f.i].clone();
             if same(&app.name, &c.front) {
-                return say(l, self.pick(a, &["{} je već ispred tebe.", "Gledaš u njega: {}."], &["{} is right in front of you.", "You're looking at it: {}."]).replace("{}", &app.name)).card(Card::App(app, l.of("Već otvoreno", "Already open").into()));
+                return say(l, self.pick(a, &["{} je već ispred tebe.", "Gledaš u njega: {}."], &["{} is right in front of you.", "You're looking at it: {}."]).replace("{}", &brief(&app.name))).card(Card::App(app, l.of("Već otvoreno", "Already open").into()));
             }
-            let s = self.pick(a, &["Prebacujem na {}."], &["Switching to {}.", "Back to {}."]).replace("{}", &acc(&app.name));
+            let s = self.pick(a, &["Prebacujem na {}."], &["Switching to {}.", "Back to {}."]).replace("{}", &acc(&brief(&app.name)));
             return say(l, s).act(Do::Switch(app.clone())).card(Card::App(app, l.of("Otvoreno", "Open").into()));
         }
         if let Some(f) = all {
             let app = c.apps[f.i].clone();
             if f.score < 82 {
-                self.wait = Some((Wait::Sure { acts: vec![Do::Open(app.clone())], done: l.of("Otvaram {}.", "Opening {}.").replace("{}", &acc(&app.name)), bad: false }, c.now));
-                let s = l.of("Misliš na {}?", "Do you mean {}?").replace("{}", &acc(&app.name));
+                self.wait = Some((Wait::Sure { acts: vec![Do::Open(app.clone())], done: l.of("Otvaram {}.", "Opening {}.").replace("{}", &acc(&brief(&app.name))), bad: false }, c.now));
+                let s = l.of("Misliš na {}?", "Do you mean {}?").replace("{}", &acc(&brief(&app.name)));
                 return Answer { asks: true, ..say(l, s).chip(l, "Da", "Yes").chip(l, "Ne", "No") };
             }
             self.back.acts = vec![Do::Close(app.clone())];
-            let s = self.pick(a, &["Otvaram {}.", "{n}, stiže.", "{n}. Izvoli."], &["Opening {n}.", "{n}, coming up.", "{n}. There you go."]).replace("{}", &acc(&app.name)).replace("{n}", &app.name);
+            let s = self.pick(a, &["Otvaram {}.", "{n}, stiže.", "{n}. Izvoli."], &["Opening {n}.", "{n}, coming up.", "{n}. There you go."]).replace("{}", &acc(&brief(&app.name))).replace("{n}", &brief(&app.name));
             return say(l, s).act(Do::Open(app.clone())).card(Card::App(app, l.of("Otvoreno", "Opened").into()));
         }
         // it opens, but it is no program
@@ -1108,10 +1133,10 @@ impl Brain {
             let app = c.running[f.i].clone();
             // to open it again, it must be one of those that can be started
             self.back.acts = find_app(&toks(&app.name), &c.apps).map(|f| Do::Open(c.apps[f.i].clone())).into_iter().collect();
-            let s = self.pick(a, &["Zatvaram {}.", "Zatvaram {}. Pitat će ako ima nešto nespremljeno."], &["Closing {}.", "Closing {}. It'll ask if anything is unsaved."]).replace("{}", &acc(&app.name));
+            let s = self.pick(a, &["Zatvaram {}.", "Zatvaram {}. Pitat će ako ima nešto nespremljeno."], &["Closing {}.", "Closing {}. It'll ask if anything is unsaved."]).replace("{}", &acc(&brief(&app.name)));
             return say(l, s).act(Do::Close(app.clone())).card(Card::App(app, l.of("Zatvoreno", "Closed").into()));
         }
-        if let Some(n) = find_app(&a.t, &c.apps).filter(|f| f.score >= 82).map(|f| c.apps[f.i].name.clone()).or(known_app(&a.t).map(capital)) {
+        if let Some(n) = find_app(&a.t, &c.apps).filter(|f| f.score >= 82).map(|f| brief(&c.apps[f.i].name)).or(known_app(&a.t).map(capital)) {
             return say(l, self.pick(a, &["{} ionako ne radi."], &["{} isn't running anyway."]).replace("{}", &n));
         }
         // "ovo", "taj program", "igricu"
@@ -1123,7 +1148,7 @@ impl Brain {
             return say(l, l.of("Ispred nema nijednog prozora.", "There's no window in front."));
         }
         self.back.acts = find_app(&toks(&c.front), &c.apps).map(|f| Do::Open(c.apps[f.i].clone())).into_iter().collect();
-        say(l, l.of("Zatvaram {}.", "Closing {}.").replace("{}", &acc(&c.front))).act(Do::CloseFront)
+        say(l, l.of("Zatvaram {}.", "Closing {}.").replace("{}", &acc(&brief(&c.front)))).act(Do::CloseFront)
     }
 
     fn app_hide(&mut self, a: &Ask) -> Answer {
@@ -1134,18 +1159,18 @@ impl Brain {
         if let Some(f) = find_app(&a.t, &c.running).filter(|f| f.score >= 82) {
             let app = c.running[f.i].clone();
             self.back.acts = vec![Do::Switch(app.clone())];
-            return say(l, l.of("Sakrivam {}.", "Hiding {}.").replace("{}", &acc(&app.name))).act(Do::Hide(app));
+            return say(l, l.of("Sakrivam {}.", "Hiding {}.").replace("{}", &acc(&brief(&app.name)))).act(Do::Hide(app));
         }
         if a.has("sve all everything") {
             return self.run("show_desktop", a);
         }
         if let Some(f) = find_app(&a.t, &c.apps).filter(|f| f.score >= 82) {
-            return say(l, l.of("{} ionako ne radi.", "{} isn't running anyway.").replace("{}", &c.apps[f.i].name));
+            return say(l, l.of("{} ionako ne radi.", "{} isn't running anyway.").replace("{}", &brief(&c.apps[f.i].name)));
         }
         if c.front.is_empty() {
             return say(l, l.of("Ispred nema nijednog prozora.", "There's no window in front."));
         }
-        say(l, l.of("Sakrivam {}.", "Hiding {}.").replace("{}", &acc(&c.front))).act(Do::HideFront)
+        say(l, l.of("Sakrivam {}.", "Hiding {}.").replace("{}", &acc(&brief(&c.front)))).act(Do::HideFront)
     }
 
     fn window(&mut self, a: &Ask, side: Side) -> Answer {
@@ -1153,7 +1178,7 @@ impl Brain {
         let app = find_app(&a.t, &c.running).filter(|f| f.score >= 82).map(|f| c.running[f.i].clone());
         if app.is_none() {
             if let Some(f) = find_app(&a.t, &c.apps).filter(|f| f.score >= 90) {
-                return say(l, l.of("{} ionako ne radi.", "{} isn't running.").replace("{}", &c.apps[f.i].name));
+                return say(l, l.of("{} ionako ne radi.", "{} isn't running.").replace("{}", &brief(&c.apps[f.i].name)));
             }
             if c.front.is_empty() && !a.many {
                 return say(l, l.of("Ispred nema nijednog prozora.", "There's no window in front."));
@@ -1166,7 +1191,7 @@ impl Brain {
             Side::Min => self.pick(a, &["Spušteno u Dock."], &["Down in the Dock."]),
         };
         let s = match &app {
-            Some(x) if !same(&x.name, &c.front) => format!("{}: {}", x.name, lower(&s)),
+            Some(x) if !same(&x.name, &c.front) => format!("{}: {}", brief(&x.name), lower(&s)),
             _ => s,
         };
         say(l, s).act(Do::Window(side, app))
@@ -2115,6 +2140,10 @@ impl Brain {
     pub fn answered(&mut self) {
         self.wait = None;
     }
+    /// How Croatian a sentence is (0 = cannot tell); for the switches.
+    pub fn croatian(&self, text: &str) -> f64 {
+        self.guess(text).hr
+    }
     pub fn waits(&self) -> bool {
         self.wait.is_some()
     }
@@ -2125,6 +2154,17 @@ impl Answer {
         self.say = s;
         self
     }
+}
+
+/// A word or two that people say in either language ("timer", "chrome", "i discord"): the talk goes
+/// on in the one it was in.
+fn both(t: &[Tok], c: &Ctx) -> bool {
+    const SHARED: [&str; 40] = ["i", "a", "stop", "ok", "okej", "timer", "alarm", "mute", "unmute", "play", "pause", "next", "bluetooth", "screenshot", "restart", "reset", "reboot", "shutdown", "sleep", "lock", "wifi", "desktop", "youtube", "google", "netflix", "facebook", "instagram", "random", "volume", "max", "min", "spotify", "x", "party", "bye", "hi", "da", "no", "undo", "help"];
+    if t.len() > 3 || t.iter().any(|w| ["da", "no"].contains(&w.w.as_str())) {
+        return false;
+    }
+    let app = find_app(t, &c.apps).filter(|f| f.score >= 90).map(|f| f.from..f.to).unwrap_or(0..0);
+    t.iter().enumerate().all(|(i, w)| app.contains(&i) || SHARED.contains(&w.w.as_str()) || w.w.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// The first letter small, for the middle of a sentence.
@@ -2217,6 +2257,50 @@ fn week(day: i64) -> i64 {
     let thu = day - (weekday(day) + 6) % 7 + 3;
     let (y, _, _) = date_of(thu);
     (thu - days_of(y, 1, 1)) / 7 + 1
+}
+
+/// What the made-up PC looks like after this.
+pub fn pretend(c: &mut Ctx, d: &Do) {
+    match d {
+        Do::Volume(v) => c.volume = Some(*v),
+        Do::Mute(m) => c.muted = *m,
+        Do::MicMute(m) => c.mic_muted = Some(*m),
+        Do::Brightness(v) => c.brightness = Some(*v),
+        Do::Dark(d) => c.dark = *d,
+        Do::Bluetooth(b) => c.bluetooth = Some(*b),
+        Do::Headphones(h) => c.headphones.iter_mut().for_each(|x| x.1 = *h),
+        Do::Media(m) => c.song.iter_mut().for_each(|s| s.playing = *m != Media::Pause),
+        Do::Scene(s) => (c.scene, c.wall) = (s.clone(), true),
+        Do::Wall(w) => c.wall = *w,
+        Do::Bass(b) => c.bass = *b,
+        Do::Eq(on, p) => {
+            c.eq = *on;
+            if let Some(p) = p {
+                c.preset = p.to_string();
+            }
+        }
+        Do::Open(a) | Do::Switch(a) => {
+            if !c.running.iter().any(|r| r.name == a.name) {
+                c.running.push(App { id: a.id.replacen("i:", "r:", 1), name: a.name.clone() });
+            }
+            c.front = a.name.clone();
+        }
+        Do::Close(a) => {
+            c.running.retain(|r| r.name != a.name);
+            if c.front == a.name {
+                c.front.clear();
+            }
+        }
+        Do::CloseFront => {
+            let f = std::mem::take(&mut c.front);
+            c.running.retain(|r| r.name != f);
+        }
+        Do::CloseAll(but) => {
+            c.running.retain(|r| Some(r) == but.as_ref());
+            c.front.clear();
+        }
+        _ => {}
+    }
 }
 
 /// A made-up PC on the last evening of 2026, for the tests, the switches and the previews.
