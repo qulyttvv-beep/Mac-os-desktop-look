@@ -454,6 +454,24 @@ pub fn same(a: &str, b: &str) -> bool {
     plain(a).trim() == plain(b).trim()
 }
 
+/// What something is called, from how it is said after "za": "pizzu" → "pizza", "crnu kavu" →
+/// "crna kava"; what comes after another preposition stays ("odlazak u školu").
+pub fn nominative(s: &str) -> String {
+    const STAY: [&str; 9] = ["intervju", "menu", "tabu", "tofu", "ragu", "iglu", "kakadu", "emu", "gnu"];
+    let mut on = true;
+    s.split(' ')
+        .map(|w| {
+            let low = w.to_lowercase();
+            on &= !matches!(low.as_str(), "u" | "na" | "o" | "po" | "pri" | "kroz" | "niz" | "uz" | "pred" | "za" | "s" | "sa" | "od" | "do" | "iz");
+            match w.strip_suffix('u') {
+                Some(r) if on && r.chars().count() > 2 && !STAY.contains(&low.as_str()) => format!("{r}a"),
+                _ => w.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The words of a sentence without those at `spans`.
 pub fn without(text: &str, t: &[Tok], spans: &[(usize, usize)]) -> String {
     let mut out: Vec<&str> = vec![];
@@ -482,6 +500,13 @@ mod tests {
     use super::super::parse::toks;
     use super::*;
     use Lang::*;
+
+    #[test]
+    fn what_it_is_called() {
+        for (a, b) in [("pizzu", "pizza"), ("crnu kavu", "crna kava"), ("jaja", "jaja"), ("kruh", "kruh"), ("odlazak u školu", "odlazak u školu"), ("intervju", "intervju"), ("kavu za mamu", "kava za mamu")] {
+            assert_eq!(nominative(a), b);
+        }
+    }
 
     #[test]
     fn it_speaks_croatian() {

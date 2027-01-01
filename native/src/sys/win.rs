@@ -335,6 +335,29 @@ pub fn set_clipboard(text: &str) -> bool {
     }
 }
 
+/// The text on the clipboard.
+pub fn get_clipboard() -> Option<String> {
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::*;
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let s = (|| {
+            let h = HGLOBAL(GetClipboardData(13).ok()?.0);
+            let p = GlobalLock(h) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let most = (GlobalSize(h) / 2).min(4096);
+            let w = std::slice::from_raw_parts(p, most);
+            let s = String::from_utf16_lossy(&w[..w.iter().position(|c| *c == 0).unwrap_or(most)]);
+            let _ = GlobalUnlock(h);
+            Some(s)
+        })();
+        let _ = CloseClipboard();
+        s
+    }
+}
+
 /// Whether `h` is the active window right now.
 pub fn is_foreground(h: HWND) -> bool {
     unsafe { GetForegroundWindow() == h }
@@ -755,6 +778,10 @@ pub fn recycle_bin_items() -> i64 {
     }
     0
 }
+pub fn maximized(h: HWND) -> bool {
+    unsafe { IsZoomed(h).as_bool() }
+}
+
 pub fn empty_recycle_bin() {
     unsafe {
         let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0);

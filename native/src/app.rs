@@ -17,6 +17,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+mod assist;
+
 use crate::gfx::Gpu;
 use crate::settings::Settings;
 use crate::sys::apps::{self, Apps, DockItem, IndexApp};
@@ -171,6 +173,7 @@ pub enum Bg {
     IdleMedia(Option<info::Media>),
     Batteries(Vec<(String, u8)>),
     Pins(Vec<(Value, apps::Mend)>),
+    Bagley(Box<assist::Heard>),
     Done,
 }
 
@@ -392,11 +395,14 @@ mod tests {
 
     #[test]
     fn keys_are_taken_one_by_one() {
-        set_hot(&[0x31, 0x70, 0xff]);
-        assert!(is_hot(0x31) && is_hot(0x70) && is_hot(0xff));
-        assert!(!is_hot(0x30) && !is_hot(0x32) && !is_hot(0x4c) && !is_hot(0x100 + 0x31));
-        set_hot(&[]);
-        assert!(!is_hot(0x31));
+        let win = |k: u32| is_hot(WITH_WIN, k);
+        set_hot(WITH_WIN, &[0x31, 0x70, 0xff]);
+        assert!(win(0x31) && win(0x70) && win(0xff));
+        assert!(!win(0x30) && !win(0x32) && !win(0x4c) && !win(0x100 + 0x31));
+        // with Ctrl as well, or alone, they are other keys
+        assert!(!is_hot(WITH_CTRL, 0x31) && !is_hot(ALONE, 0x31));
+        set_hot(WITH_WIN, &[]);
+        assert!(!win(0x31));
     }
 
     #[test]
@@ -493,6 +499,13 @@ pub struct App {
     hud: ui::hud::Hud,
     pods: airpods::Airpods,
     card: ui::airpods::PodsCard,
+    bagley: ui::bagley::BagleyPanel,
+    brain: Option<crate::bagley::brain::Brain>,
+    /// what he said when a timer went off, until he is opened
+    rang: Option<(crate::bagley::brain::Answer, f64)>,
+    alarm_until: f64,
+    /// a window to be put somewhere as soon as it is there (until when)
+    place_next: Option<(crate::bagley::parse::App, crate::bagley::brain::Side, f64)>,
     lock: ui::lock::Lock,
     /// everything else is behind the lock screen
     covered: bool,
@@ -662,6 +675,11 @@ impl App {
             hud: ui::hud::Hud::new(),
             pods,
             card: ui::airpods::PodsCard::new(),
+            bagley: ui::bagley::BagleyPanel::new(),
+            brain: None,
+            rang: None,
+            alarm_until: 0.0,
+            place_next: None,
             lock: ui::lock::Lock::new(msg, M_LOCK),
             covered: false,
             waiting: vec![],
@@ -1000,7 +1018,7 @@ impl App {
     }
 
     fn animating(&self) -> bool {
-        self.docks.iter().any(|d| d.animating()) || self.popup.animating() || self.spot.animating() || self.pad.animating() || self.widgets.animating() || self.banners.animating() || self.hud.animating() || self.card.animating() || self.lock.animating()
+        self.docks.iter().any(|d| d.animating()) || self.popup.animating() || self.spot.animating() || self.pad.animating() || self.widgets.animating() || self.banners.animating() || self.hud.animating() || self.card.animating() || self.bagley.animating() || self.lock.animating()
     }
 
     fn next_timeout(&self) -> u32 {
@@ -1335,6 +1353,8 @@ impl App {
                 if let Some(id) = self.banners.event(&e, now()) {
                     self.open_from(&id);
                 }
+            } else if self.bagley.is(h) {
+                self.bagley_event(&e);
             } else if self.card.is(h) {
                 if let Some(ui::airpods::CardAct::Connect(id)) = self.card.event(&e, now()) {
                     self.pods.connect(id, true);
@@ -1396,6 +1416,7 @@ impl App {
                     self.popup.relayout(&self.gpu, &self.st);
                 }
             }
+            Bg::Bagley(h) => self.bagley_heard(*h),
             Bg::About(a) => {
                 self.st.info.about = Some(a);
                 self.popup.relayout(&self.gpu, &self.st);
@@ -1508,6 +1529,10 @@ impl App {
 
     /// The app a notification is from: its window, or the app itself.
     fn open_from(&mut self, id: &str) {
+        if id == "bagley" {
+            self.toggle_bagley();
+            return;
+        }
         if let Some(h) = self.apps.window_for_id(id) {
             win::focus(h);
         } else if self.apps.find_index(id).is_some() {
@@ -1575,7 +1600,7 @@ impl App {
             return;
         }
         let t = now();
-        let icon = self.apps.find_index(id).map(|a| a.icon_src.clone());
+        let icon = if id == "bagley" { Some("art:bagley".into()) } else { self.apps.find_index(id).map(|a| a.icon_src.clone()) };
         self.banners.push(app, id, icon, title, body, t);
         if let Some(m) = self.mons.first().copied() {
             self.banners.place(&self.gpu, &m, ui::menubar::H);
@@ -1667,6 +1692,7 @@ impl App {
                     self.close_popup();
                 }
                 match what {
+                    "bagley" => self.toggle_bagley(),
                     "spotlight" => {
                         if self.spot.win.shown {
                             self.spot.hide();
@@ -1722,6 +1748,8 @@ impl App {
                     _ => {}
                 }
             }
+            Act::ToggleMenu { kind, .. } if kind == "bagley" => self.toggle_bagley(),
+            Act::HoverMenu { kind, .. } if kind == "bagley" => {}
             Act::ToggleMenu { kind, x, y, right, mon } => {
                 let same = self.popup.is_open() && self.popup.key() == kind && self.bars.get(mon).map(|b| b.open.as_deref() == Some(kind.as_str())).unwrap_or(false);
                 self.close_popup();
@@ -2251,6 +2279,7 @@ impl App {
         if t >= self.t_health {
             self.t_health = t + 1.0;
             session::guard::watch();
+            self.bagley_second();
             if self.gpu.is_lost() {
                 self.take_over("the graphics driver was reset");
                 return;
@@ -2305,6 +2334,7 @@ impl App {
         self.tick_cover(t);
         self.tick_lock(t);
         self.hud.tick(t);
+        self.tick_bagley(t);
         if self.card.animating() {
             // above the Dock while that is there
             if let Some(m) = self.mons.first() {
@@ -2658,6 +2688,9 @@ impl App {
         if self.settings.get("brightness.keys").as_bool().unwrap_or(true) {
             keys.extend([VK_F1.0 as u32, VK_F2.0 as u32]); // where a Mac has them
         }
+        if on("bagley.on") && !self.gaming {
+            keys.push(b'B' as u32);
+        }
         set_hot(WITH_WIN, &keys);
     }
 
@@ -2708,7 +2741,7 @@ impl App {
             glass: self.st.liquid_glass,
             media: self.st.info.media.clone(),
             notes: self.waiting.clone(),
-            timers: vec![],
+            timers: self.lock_timers(),
             battery: self.st.power.percent.filter(|_| self.st.power.has_battery).map(|p| (p as u32, self.st.power.charging)),
             live: self.wall.is_some() && !self.gaming,
             windows_after: self.settings.f("lock.windowsAfter", 0.0) as u32,
@@ -2722,6 +2755,8 @@ impl App {
                     self.spot.hide();
                     self.pad.hide();
                     self.card.hide();
+                    self.bagley.vanish();
+                    crate::bagley::voice::hush();
                     self.idle.on = false;
                 }
                 Unlocked => {
@@ -2820,6 +2855,12 @@ impl App {
         if how == WITH_CTRL {
             if !again {
                 acts.push(Act::Power("lock".into()));
+            }
+            return;
+        }
+        if vk == b'B' as u32 {
+            if !again {
+                acts.push(Act::Open("bagley".into()));
             }
             return;
         }
@@ -3017,6 +3058,7 @@ impl App {
             return painted;
         }
         painted |= self.card.paint(&self.gpu, &self.st);
+        painted |= self.paint_bagley();
         for b in &mut self.bars {
             if b.win.dirty && b.win.shown {
                 b.paint(&self.gpu, &self.st);

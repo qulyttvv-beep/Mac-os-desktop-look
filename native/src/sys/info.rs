@@ -151,6 +151,8 @@ pub fn media_cmd(cmd: &str) {
         let _ = match cmd {
             "prev" => s.TrySkipPreviousAsync()?.join(),
             "next" => s.TrySkipNextAsync()?.join(),
+            "play" => s.TryPlayAsync()?.join(),
+            "pause" => s.TryPauseAsync()?.join(),
             _ => s.TryTogglePlayPauseAsync()?.join(),
         };
         Ok(())
@@ -212,7 +214,7 @@ pub fn http_get(host: &str, path: &str) -> Option<String> {
     }
 }
 
-fn url_enc(s: &str) -> String {
+pub fn url_enc(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),

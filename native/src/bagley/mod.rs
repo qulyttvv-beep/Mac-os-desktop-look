@@ -3,14 +3,17 @@
 // what he does (brain.rs) and how he says it (say.rs), and what he keeps an eye on (timers.rs).
 pub mod brain;
 mod eval;
+pub mod llm;
 pub mod model;
 pub mod names;
 pub mod parse;
 pub mod say;
 pub mod timers;
+pub mod voice;
 
 /// Switches for a look at him from the outside, with a made-up PC (brain::sample):
 /// --bagley-ask "<sentence>" ["<next one>" ...] prints what was understood, said and would be done;
+/// --bagley-voices says in which languages he can speak aloud here;
 /// --bagley-eval [file] measures him on a list of sentences (tools/bagley/test.tsv).
 pub fn cli(args: &[String]) -> bool {
     if let Some(i) = args.iter().position(|a| a == "--bagley-ask") {
@@ -34,6 +37,11 @@ pub fn cli(args: &[String]) -> bool {
                 println!("  () {}", r.chips.join(" | "));
             }
         }
+        return true;
+    }
+    if args.iter().any(|a| a == "--bagley-voices") {
+        let [hr, en] = voice::known();
+        println!("Croatian: {hr}, English: {en}");
         return true;
     }
     if let Some(i) = args.iter().position(|a| a == "--bagley-eval") {

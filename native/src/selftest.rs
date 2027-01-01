@@ -438,35 +438,7 @@ pub fn leak_test() {
     data["widgets"]["notes"]["on"] = serde_json::json!(false);
     data["widgets"]["notes"]["text"] = serde_json::json!("");
     let pinned = data["dock"]["pinned"].as_array().cloned().filter(|a| !a.is_empty()).unwrap_or_else(|| apps::default_pinned().as_array().cloned().unwrap_or_default());
-    let mut st = State {
-        dark: info::dark_mode(),
-        liquid_glass: true,
-        svgs: Svgs::load(),
-        fg_name: "Finder".into(),
-        fg_finder: true,
-        clock: String::new(),
-        wifi: info::wifi(),
-        online: true,
-        power: win::power_status(),
-        show_battery: true,
-        dock: apps.dock_model(&pinned),
-        trash_full: false,
-        dock_size: 52.0,
-        dock_mag: 1.75,
-        dock_magnify: true,
-        dock_autohide: false,
-        user: win::user_name(),
-        widget_glass: true,
-        clock24: false,
-        info: Info::default(),
-        settings: data.clone(),
-        wall_kind: None,
-        music: Default::default(),
-        fg_fills: false,
-        extras: vec![],
-        input: "HR".into(),
-        layouts: vec![],
-    };
+    let mut st = State { wifi: info::wifi(), power: win::power_status(), dock: apps.dock_model(&pinned), user: win::user_name(), settings: data.clone(), ..state() };
     let mut icons = Icons::new(msg);
     let mut imgs = IconImages::new();
     let m0 = mons[0];
@@ -965,4 +937,37 @@ pub fn layer_test() {
     let hit_back = hit(win.hwnd);
     win.show(false);
     crate::log!("layer test: red {:.2} green {:.2} | hit solid {} through {} back {}", red, green, hit_solid, hit_through, hit_back);
+}
+
+/// A State for the previews: nothing of this PC or its user in it.
+pub fn state() -> State {
+    State {
+        dark: true,
+        liquid_glass: true,
+        svgs: Svgs::load(),
+        fg_name: "Finder".into(),
+        fg_finder: true,
+        clock: String::new(),
+        wifi: Default::default(),
+        online: true,
+        power: Default::default(),
+        show_battery: true,
+        dock: vec![],
+        trash_full: false,
+        dock_size: 52.0,
+        dock_mag: 1.75,
+        dock_magnify: true,
+        dock_autohide: false,
+        user: "User".into(),
+        widget_glass: true,
+        clock24: true,
+        info: Info::default(),
+        settings: serde_json::json!({}),
+        wall_kind: None,
+        music: Default::default(),
+        fg_fills: false,
+        extras: vec![],
+        input: "HR".into(),
+        layouts: vec![],
+    }
 }

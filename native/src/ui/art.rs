@@ -966,7 +966,7 @@ mod tests {
         let gpu = gpu();
         let mut art = Art::new();
         let img = art.get(&gpu, "calendar").unwrap();
-        let mut shot = |x: f32, y: f32, move_by: f32| {
+        let shot = |x: f32, y: f32, move_by: f32| {
             let at = drawn(&gpu, &mut |p| {
                 p.translate(move_by, 0.0);
                 draw_icon(p, img, R::new(x, y, 52.0, 52.0), &Look::default());
@@ -985,7 +985,7 @@ mod tests {
         let gpu = gpu();
         let mut art = Art::new();
         let img = art.get(&gpu, "terminal").unwrap();
-        let mut shot = |look: Look| {
+        let shot = |look: Look| {
             drawn(&gpu, &mut |p| {
                 draw_icon(p, img, AT, &look);
                 // whatever comes after a leaning icon has to be drawn as well

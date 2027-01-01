@@ -584,7 +584,11 @@ impl IconImages {
     pub fn new() -> Self {
         IconImages { map: HashMap::new(), art: art::Art::new() }
     }
+    /// `src`: where an app's icon comes from (sys::icons), or "art:" and one of our pictures.
     pub fn get(&mut self, gpu: &Gpu, icons: &mut crate::sys::icons::Icons, src: &str) -> Option<&Image> {
+        if let Some(k) = src.strip_prefix("art:") {
+            return self.art.get(gpu, k);
+        }
         if !self.map.contains_key(src) {
             match icons.get(src) {
                 Some(path) => {

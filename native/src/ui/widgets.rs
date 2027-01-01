@@ -439,7 +439,7 @@ fn paint_clock(p: &mut Paint, card: R, pal: &Pal) {
     p.circle(cx, cy, 1.3 * k * 0.62, C::hex("#ff9500"));
 }
 
-fn weather_glyph(p: &mut Paint, r: R, code: i32, day: bool, c: C) {
+pub(super) fn weather_glyph(p: &mut Paint, r: R, code: i32, day: bool, c: C) {
     let (cx, cy) = (r.cx(), r.cy());
     let s = r.w;
     let clear = code <= 1;

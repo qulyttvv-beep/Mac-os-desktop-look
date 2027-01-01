@@ -1337,7 +1337,7 @@ impl Brain {
             let st = toks(&s);
             let s = rest(&s, &st, &polite, &polite);
             if !s.is_empty() {
-                return s;
+                return if a.l.hr() && a.t[i].w == "za" { nominative(&s) } else { s };
             }
         }
         // a word right before "timer"

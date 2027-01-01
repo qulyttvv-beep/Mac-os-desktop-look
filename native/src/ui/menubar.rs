@@ -273,6 +273,9 @@ impl MenuBar {
             };
             icon_item(p, hits, Item::Menu("control".into()), st.svgs.g("control"), &mut rx);
             icon_item(p, hits, Item::Spotlight, st.svgs.g("search"), &mut rx);
+            if st.settings["bagley"]["on"].as_bool().unwrap_or(true) {
+                icon_item(p, hits, Item::Menu("bagley".into()), st.svgs.g("orb"), &mut rx);
+            }
             let net = if st.wifi.has_wifi {
                 if st.wifi.connected {
                     "wifi"
