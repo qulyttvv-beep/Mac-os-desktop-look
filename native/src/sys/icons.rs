@@ -1,15 +1,17 @@
-// App icons: the shell's jumbo icon of an app (shortcut, exe or AppsFolder item),
-// normalized to the Dock's squircle and cached as PNG in %APPDATA%\Mac Desktop\icons2 —
-// the same files (same names) as the Electron build, so its cache is reused as is.
-// Extraction runs on a worker thread; the UI is told when an icon is ready.
+// App icons: the shell's jumbo icon of an app (shortcut, exe or AppsFolder item), made into a
+// solid Mac icon (sys::relief) and cached as PNG in %APPDATA%\Mac Desktop\icons3. All of it on
+// a worker thread; the UI is told when an icon is ready. Pictures the caller already has (a
+// window's own icon) come in through store().
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
@@ -58,8 +60,9 @@ pub fn sha1_hex(data: &[u8]) -> String {
     h.iter().map(|x| format!("{x:08x}")).collect()
 }
 
+/// (icons2 belongs to the builds with flat icons)
 pub fn dir() -> std::path::PathBuf {
-    let d = crate::util::data_dir().join("icons2");
+    let d = crate::util::data_dir().join("icons3");
     let _ = std::fs::create_dir_all(&d);
     d
 }
@@ -67,8 +70,8 @@ pub fn file_for(src: &str) -> std::path::PathBuf {
     dir().join(format!("{}.png", sha1_hex(src.to_lowercase().as_bytes())))
 }
 
-/// The shell's 256 px icon as straight-alpha BGRA.
-unsafe fn jumbo(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+/// Which icon the shell has for a name, as a number in its list.
+unsafe fn number(name: &str) -> Option<i32> {
     let n = WStr::new(name);
     let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
     SHParseDisplayName(n.pcwstr(), None, &mut pidl, 0, None).ok()?;
@@ -78,14 +81,36 @@ unsafe fn jumbo(name: &str) -> Option<(u32, u32, Vec<u8>)> {
     let mut info = SHFILEINFOW::default();
     let r = SHGetFileInfoW(PCWSTR(pidl as *const u16), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_PIDL);
     CoTaskMemFree(Some(pidl as _));
-    if r == 0 {
-        return None;
-    }
+    (r != 0).then_some(info.iIcon)
+}
+unsafe fn by_number(i: i32) -> Option<(u32, u32, Vec<u8>)> {
     let il: IImageList = SHGetImageList(SHIL_JUMBO as i32).ok()?;
-    let hicon = il.GetIcon(info.iIcon, ILD_TRANSPARENT.0).ok()?;
+    let hicon = il.GetIcon(i, ILD_TRANSPARENT.0).ok()?;
     let res = icon_pixels(hicon);
     let _ = DestroyIcon(hicon);
     res
+}
+/// The shell's 256 px icon as straight-alpha BGRA.
+pub unsafe fn jumbo(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    by_number(number(name)?)
+}
+
+/// The same through the item itself: for a Store app whose jumbo icon is only a small sign on
+/// a coloured tile, this one sometimes has the real picture.
+unsafe fn factory(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let n = WStr::new(name);
+    let f: IShellItemImageFactory = SHCreateItemFromParsingName(n.pcwstr(), None).ok()?;
+    let hb = f.GetImage(SIZE { cx: 256, cy: 256 }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+    let mut bm = BITMAP::default();
+    GetObjectW(hb.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as _));
+    let (w, h) = (bm.bmWidth.max(1) as u32, bm.bmHeight.unsigned_abs().max(1));
+    let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w as i32, biHeight: -(h as i32), biPlanes: 1, biBitCount: 32, biCompression: 0, ..Default::default() }, ..Default::default() };
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let dc = GetDC(None);
+    let n = GetDIBits(dc, hb, 0, h, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
+    ReleaseDC(None, dc);
+    let _ = DeleteObject(hb.into());
+    (n != 0 && bm.bmBitsPixel == 32 && px.chunks_exact(4).any(|p| p[3] != 0)).then_some((w, h, px))
 }
 
 pub unsafe fn icon_pixels(hicon: HICON) -> Option<(u32, u32, Vec<u8>)> {
@@ -125,146 +150,149 @@ pub unsafe fn icon_pixels(hicon: HICON) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
-const CANVAS: usize = 256;
-const SHAPE: f32 = 0.92;
-const GLYPH: f32 = 0.62;
-
-fn sample(px: &[u8], w: usize, h: usize, x: f32, y: f32) -> [f32; 4] {
-    // bilinear, premultiplied
-    let x = x - 0.5;
-    let y = y - 0.5;
-    let x0 = x.floor();
-    let y0 = y.floor();
-    let fx = x - x0;
-    let fy = y - y0;
-    let mut acc = [0f32; 4];
-    for (dx, dy, wt) in [(0, 0, (1.0 - fx) * (1.0 - fy)), (1, 0, fx * (1.0 - fy)), (0, 1, (1.0 - fx) * fy), (1, 1, fx * fy)] {
-        let xi = x0 as i32 + dx;
-        let yi = y0 as i32 + dy;
-        if xi < 0 || yi < 0 || xi >= w as i32 || yi >= h as i32 {
-            continue;
-        }
-        let i = (yi as usize * w + xi as usize) * 4;
-        let a = px[i + 3] as f32 / 255.0;
-        acc[0] += px[i] as f32 / 255.0 * a * wt;
-        acc[1] += px[i + 1] as f32 / 255.0 * a * wt;
-        acc[2] += px[i + 2] as f32 / 255.0 * a * wt;
-        acc[3] += a * wt;
-    }
-    acc
-}
-
-/// |x|^5 + |y|^5 = R^5, as a pseudo distance in px (negative inside).
-fn squircle_d(x: f32, y: f32, r: f32) -> f32 {
-    let ax = x.abs() / r;
-    let ay = y.abs() / r;
-    ((ax.powi(5) + ay.powi(5)).powf(0.2) - 1.0) * r
-}
-
-/// Bring any icon to the Dock's shape: square-ish opaque icons fill the squircle, others
-/// sit on a light (or, for white logos, dark) squircle plate. Premultiplied BGRA out.
-pub fn normalize(w: usize, h: usize, px: &[u8]) -> Option<Vec<u8>> {
-    let (mut minx, mut miny, mut maxx, mut maxy) = (w, h, 0usize, 0usize);
-    let mut any = false;
-    for y in 0..h {
-        for x in 0..w {
-            if px[(y * w + x) * 4 + 3] > 8 {
-                any = true;
-                minx = minx.min(x);
-                maxx = maxx.max(x);
-                miny = miny.min(y);
-                maxy = maxy.max(y);
-            }
-        }
-    }
-    if !any {
+/// The white letter for an app without an icon of its own: (width, height, coverage).
+unsafe fn glyph(c: char) -> Option<(usize, usize, Vec<u8>)> {
+    let mut u = [0u16; 2];
+    if c.encode_utf16(&mut u).len() > 1 {
         return None;
     }
-    let (bw, bh) = (maxx - minx + 1, maxy - miny + 1);
-    let (mut solid, mut lum, mut lum_n) = (0u64, 0f64, 0u64);
-    for y in miny..=maxy {
-        for x in minx..=maxx {
-            let i = (y * w + x) * 4;
-            if px[i + 3] > 200 {
-                solid += 1;
-                lum += (px[i + 2] as f64 * 0.2126 + px[i + 1] as f64 * 0.7152 + px[i] as f64 * 0.0722) / 255.0;
-                lum_n += 1;
+    let dc = CreateCompatibleDC(None);
+    let face = WStr::new("Segoe UI Semibold");
+    let font = CreateFontW(-172, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_ONLY_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, face.pcwstr());
+    let old = SelectObject(dc, font.into());
+    let one = FIXED { fract: 0, value: 1 };
+    let same = MAT2 { eM11: one, eM22: one, ..Default::default() };
+    let mut gm = GLYPHMETRICS::default();
+    let n = GetGlyphOutlineW(dc, u[0] as u32, GGO_GRAY8_BITMAP, &mut gm, 0, None, &same);
+    let mut res = None;
+    if n != u32::MAX && n > 0 {
+        let mut px = vec![0u8; n as usize];
+        if GetGlyphOutlineW(dc, u[0] as u32, GGO_GRAY8_BITMAP, &mut gm, n, Some(px.as_mut_ptr() as _), &same) != u32::MAX {
+            let (w, h) = (gm.gmBlackBoxX as usize, gm.gmBlackBoxY as usize);
+            let step = (w + 3) & !3;
+            if w > 0 && h > 0 && px.len() >= step * h {
+                // (65 shades)
+                res = Some((w, h, (0..w * h).map(|i| (px[i / w * step + i % w] as u32 * 255 / 64).min(255) as u8).collect()));
             }
         }
     }
-    let fill = solid as f64 / (bw * bh) as f64;
-    let aspect = bw as f64 / bh as f64;
-    let avg_lum = if lum_n > 0 { lum / lum_n as f64 } else { 0.0 };
-    let side = bw.max(bh) as f32;
-    let low_res = side <= 64.0;
-    let tile = !low_res && fill > 0.86 && aspect > 0.88 && aspect < 1.14;
-    let c = CANVAS as f32 / 2.0;
-    let r = CANVAS as f32 * SHAPE / 2.0;
-    let mut out = vec![0u8; CANVAS * CANVAS * 4];
-    let (s, dw, dh) = if tile {
-        let s = (2.0 * r + 2.0) / side;
-        (s, bw as f32 * s, bh as f32 * s)
-    } else {
-        let mut s = CANVAS as f32 * GLYPH / side;
-        if low_res {
-            s = s.min(2.5);
+    SelectObject(dc, old);
+    let _ = DeleteObject(font.into());
+    let _ = DeleteDC(dc);
+    res
+}
+
+/// The name in a path or an id: C:\Tools\swipl.exe -> swipl.
+fn stem(src: &str) -> &str {
+    let s = src.rsplit(['\\', '/']).next().unwrap_or(src);
+    match s.rsplit_once('.') {
+        Some((a, b)) if !a.is_empty() && b.len() <= 4 => a,
+        _ => s,
+    }
+}
+
+/// The number of the blank window that programs without an icon get.
+unsafe fn blank() -> Option<i32> {
+    let mut i = SHSTOCKICONINFO { cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
+    SHGetStockIconInfo(SIID_APPLICATION, SHGSI_SYSICONINDEX, &mut i).ok()?;
+    Some(i.iSysImageIndex)
+}
+
+/// What there is to make an app's icon from.
+pub enum Raw {
+    Picture(u32, u32, Vec<u8>),
+    /// no picture of its own: a letter (name, width, height, coverage)
+    Letter(String, usize, usize, Vec<u8>),
+}
+impl Raw {
+    /// Ask the shell. On a thread with COM.
+    pub unsafe fn of(src: &str) -> Option<Raw> {
+        let n = number(src);
+        if n.is_some() && n == blank() {
+            let name = stem(src);
+            let c = name.chars().find(|c| c.is_alphanumeric()).and_then(|c| c.to_uppercase().next());
+            if let Some((w, h, px)) = c.and_then(|c| glyph(c)) {
+                return Some(Raw::Letter(name.to_string(), w, h, px));
+            }
         }
-        (s, bw as f32 * s, bh as f32 * s)
+        let own = n.and_then(|n| by_number(n));
+        // (the item of a packaged app: package!app)
+        let better = match &own {
+            Some((w, h, px)) if src.contains('!') => super::relief::meagre(*w as usize, *h as usize, px),
+            Some(_) => false,
+            None => true,
+        };
+        if better {
+            if let Some((w, h, px)) = factory(src) {
+                if own.is_none() || !super::relief::meagre(w as usize, h as usize, &px) {
+                    return Some(Raw::Picture(w, h, px));
+                }
+            }
+        }
+        own.map(|(w, h, px)| Raw::Picture(w, h, px))
+    }
+    /// The finished icon: relief::N square, premultiplied BGRA.
+    pub fn finish(&self) -> Option<Vec<u8>> {
+        match self {
+            Raw::Picture(w, h, px) => super::relief::normalize(*w as usize, *h as usize, px),
+            Raw::Letter(name, w, h, px) => Some(super::relief::letter(name, *w, *h, px)),
+        }
+    }
+}
+
+/// Write a finished icon under a key. Nobody ever sees half a file.
+fn put(wic: &IWICImagingFactory, key: &str, px: &[u8]) -> bool {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let path = file_for(key);
+    let part = path.with_extension(format!("{}-{}.part", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let n = super::relief::N as u32;
+    let ok = crate::gfx::save_png(wic, &part, n, n, px, true).is_ok() && std::fs::rename(&part, &path).is_ok();
+    if !ok {
+        let _ = std::fs::remove_file(&part);
+    }
+    ok
+}
+
+/// Who wants to know about finished icons (a window), and those finished since it asked last;
+/// "!" in front of one that could not be made.
+static NEWS: Mutex<(isize, Vec<String>)> = Mutex::new((0, vec![]));
+fn tell(s: String) {
+    let h = {
+        let mut n = NEWS.lock().unwrap_or_else(|e| e.into_inner());
+        n.1.push(s);
+        n.0
     };
-    let dark_plate = avg_lum > 0.82;
-    let (top, bottom) = if dark_plate { ([78.0, 72.0, 72.0], [40.0, 36.0, 36.0]) } else { ([255.0, 255.0, 255.0], [234.0, 228.0, 228.0]) }; // BGR
-    for y in 0..CANVAS {
-        for x in 0..CANVAS {
-            // coverage of the squircle (4x4 samples)
-            let mut cov = 0.0;
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    let px_ = x as f32 + (sx as f32 + 0.5) / 4.0 - c;
-                    let py_ = y as f32 + (sy as f32 + 0.5) / 4.0 - c;
-                    if squircle_d(px_, py_, r) <= 0.0 {
-                        cov += 1.0 / 16.0;
-                    }
-                }
-            }
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let sxp = minx as f32 + (fx - (c - dw / 2.0)) / s;
-            let syp = miny as f32 + (fy - (c - dh / 2.0)) / s;
-            let img = if sxp >= minx as f32 - 1.0 && sxp <= maxx as f32 + 2.0 && syp >= miny as f32 - 1.0 && syp <= maxy as f32 + 2.0 { sample(px, w, h, sxp, syp) } else { [0.0; 4] };
-            let mut o = [0f32; 4];
-            if tile {
-                for k in 0..4 {
-                    o[k] = img[k] * cov;
-                }
-            } else {
-                let t = ((fy - (c - r)) / (2.0 * r)).clamp(0.0, 1.0);
-                for k in 0..3 {
-                    o[k] = (top[k] + (bottom[k] - top[k]) * t) / 255.0 * cov;
-                }
-                o[3] = cov;
-                // the logo over the plate
-                for k in 0..4 {
-                    o[k] = img[k] + o[k] * (1.0 - img[3]);
-                }
-            }
-            // hairline rim
-            let d = squircle_d(fx - c, fy - c, r).abs();
-            let rim = (1.0 - (d - 0.25).max(0.0) / 0.75).clamp(0.0, 1.0) * (46.0 / 255.0);
-            for k in 0..3 {
-                o[k] *= 1.0 - rim;
-            }
-            o[3] = o[3] * (1.0 - rim) + rim;
-            let i = (y * CANVAS + x) * 4;
-            for k in 0..4 {
-                out[i + k] = (o[k].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            }
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP + 2, WPARAM(0), LPARAM(0));
         }
     }
-    Some(out)
+}
+
+/// Make an icon from pixels the caller has (straight-alpha BGRA, a window's own icon) and keep
+/// it under `key`, where get(key) finds it. From any thread but the UI's (it takes as long as
+/// any icon); the window given to Icons::new() hears about it like about the others.
+pub fn store(key: &str, w: u32, h: u32, px: &[u8]) -> bool {
+    if w == 0 || h == 0 || w > 1024 || h > 1024 || px.len() < (w * h * 4) as usize {
+        return false;
+    }
+    let Some(out) = super::relief::normalize(w as usize, h as usize, px) else { return false };
+    let ok = unsafe {
+        let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let ok = CoCreateInstance::<_, IWICImagingFactory>(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).is_ok_and(|wic| put(&wic, key, &out));
+        if com {
+            CoUninitialize();
+        }
+        ok
+    };
+    if ok {
+        tell(key.to_string());
+    }
+    ok
 }
 
 pub struct Icons {
     tx: Sender<String>,
-    pub done: Arc<Mutex<Vec<String>>>,
     queued: std::collections::HashSet<String>,
     failed: std::collections::HashMap<String, f64>,
 }
@@ -273,36 +301,28 @@ impl Icons {
     /// `notify`: a window that gets WM_APP+2 when icons are ready.
     pub fn new(notify: HWND) -> Icons {
         let (tx, rx): (Sender<String>, Receiver<String>) = channel();
-        let done = Arc::new(Mutex::new(vec![]));
-        let d2 = done.clone();
-        let n = notify.0 as isize;
+        NEWS.lock().unwrap_or_else(|e| e.into_inner()).0 = notify.0 as isize;
         let _ = std::thread::Builder::new().name("icons".into()).stack_size(1 << 20).spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            let wic: Option<windows::Win32::Graphics::Imaging::IWICImagingFactory> = CoCreateInstance(&windows::Win32::Graphics::Imaging::CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok();
+            // (the first start makes all of them)
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            let wic: Option<IWICImagingFactory> = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok();
             while let Ok(src) = rx.recv() {
-                let path = file_for(&src);
-                let mut ok = path.exists();
-                if !ok {
-                    if let (Some((w, h, px)), Some(wic)) = (jumbo(&src), &wic) {
-                        if let Some(out) = normalize(w as usize, h as usize, &px) {
-                            ok = crate::gfx::save_png(wic, &path, CANVAS as u32, CANVAS as u32, &out, true).is_ok();
-                        }
-                    }
-                }
-                d2.lock().unwrap().push(if ok { src } else { format!("!{src}") });
-                let _ = PostMessageW(Some(HWND(n as *mut _)), WM_APP + 2, WPARAM(0), LPARAM(0));
+                let ok = file_for(&src).exists() || wic.as_ref().is_some_and(|wic| Raw::of(&src).and_then(|r| r.finish()).is_some_and(|px| put(wic, &src, &px)));
+                tell(if ok { src } else { format!("!{src}") });
             }
         });
-        Icons { tx, done, queued: Default::default(), failed: Default::default() }
+        Icons { tx, queued: Default::default(), failed: Default::default() }
     }
 
-    /// The PNG for `src` if it is cached; otherwise queues it and returns None.
+    /// The PNG for `src` if it is cached; otherwise queues it and returns None. A key that
+    /// starts with "win:" is no name the shell knows: its picture comes through store().
     pub fn get(&mut self, src: &str) -> Option<std::path::PathBuf> {
         let p = file_for(src);
         if p.exists() {
             return Some(p);
         }
-        if self.queued.contains(src) {
+        if src.starts_with("win:") || self.queued.contains(src) {
             return None;
         }
         if let Some(&t) = self.failed.get(src) {
@@ -317,7 +337,7 @@ impl Icons {
 
     /// Icons finished since the last call (failed ones are remembered for 10 minutes).
     pub fn take_done(&mut self) -> Vec<String> {
-        let list: Vec<String> = std::mem::take(&mut *self.done.lock().unwrap());
+        let list: Vec<String> = std::mem::take(&mut NEWS.lock().unwrap_or_else(|e| e.into_inner()).1);
         let mut ok = vec![];
         for s in list {
             if let Some(f) = s.strip_prefix('!') {
@@ -325,9 +345,47 @@ impl Icons {
                 self.failed.insert(f.to_string(), crate::util::now());
             } else {
                 self.queued.remove(&s);
+                self.failed.remove(&s);
                 ok.push(s);
             }
         }
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_come_out_of_paths() {
+        for (src, name) in [("C:\\Tools\\swipl.exe", "swipl"), ("C:\\a.b\\Visual Studio 2022.lnk", "Visual Studio 2022"), ("shell:AppsFolder\\Some.App_x!App", "Some.App_x!App"), ("x", "x"), ("C:\\p\\.exe", ".exe")] {
+            assert_eq!(stem(src), name);
+        }
+        unsafe {
+            let (w, h, px) = glyph('A').unwrap();
+            assert!(w > 60 && h > 80 && px.len() == w * h && px.contains(&255) && px.contains(&0));
+            assert!(glyph(' ').is_none());
+        }
+    }
+
+    #[test]
+    fn stored_pictures_are_found_again() {
+        let key = format!("win:aumid:chrome._crx_test{}", std::process::id());
+        let mut icons = Icons::new(HWND::default());
+        // not there yet: no name the shell could be asked for, so nothing is queued or given up
+        assert!(icons.get(&key).is_none() && icons.queued.is_empty());
+        let px: Vec<u8> = [40u8, 80, 220, 255].repeat(32 * 32);
+        assert!(store(&key, 32, 32, &px));
+        let p = icons.get(&key).unwrap();
+        assert!(p.starts_with(dir()) && dir().ends_with("icons3"));
+        assert_eq!(&std::fs::read(&p).unwrap()[1..4], b"PNG");
+        assert!(icons.take_done().contains(&key));
+        assert!(icons.failed.is_empty() && icons.queued.is_empty());
+        // (again, over the file that is there)
+        assert!(store(&key, 32, 32, &px));
+        let _ = std::fs::remove_file(&p);
+        assert!(!store("win:x", 0, 0, &[]) && !store("win:x", 32, 32, &px[4..]) && !store("win:x", 32, 32, &vec![0; 4096]));
+        assert!(!std::fs::read_dir(dir()).unwrap().flatten().any(|f| f.path().extension().is_some_and(|e| e == "part")));
     }
 }
