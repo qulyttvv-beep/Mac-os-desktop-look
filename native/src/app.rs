@@ -266,6 +266,9 @@ unsafe extern "system" fn kb_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             hot_down(k, ALONE, held(VK_SHIFT));
             return LRESULT(1);
         }
+        if !down && is_hot(ALONE, k.vkCode) && HOT_DOWN.compare_exchange(k.vkCode, 0, Relaxed, Relaxed).is_ok() {
+            return LRESULT(1);
+        }
         if k.flags.0 & 0x10 == 0 {
             if k.vkCode == 0x5b || k.vkCode == 0x5c {
                 if down {
@@ -1608,7 +1611,8 @@ impl App {
             }
             return;
         }
-        if !self.settings.get("notifications.mac").as_bool().unwrap_or(true) || self.locked || self.fullscreen_mon.first().copied().unwrap_or(false) {
+        // (a timer of Bagley's is wanted in any case)
+        if id != "bagley" && !self.settings.get("notifications.mac").as_bool().unwrap_or(true) || self.locked || self.fullscreen_mon.first().copied().unwrap_or(false) {
             return;
         }
         let t = now();

@@ -124,6 +124,7 @@ fn inside() {
     assert_eq!(a.lock_timers().len(), 1);
     a.toggle_bagley();
     until(&mut a, 4.0, "the timer went off", |a| a.rang.is_some());
+    assert!(a.banners.animating(), "it says so, also where other banners are off");
     assert_eq!(a.settings.get("bagley.timers").as_array().map(|v| v.len()), Some(0));
 
     // the lock: everything else is covered and waits, and comes back
